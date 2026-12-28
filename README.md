@@ -11,6 +11,26 @@ Scint is a Rust 1.100.0 toolchain for testing changes to Cargo and the compiler.
 
 RC1 is for functional testing. There are no validated performance claims for either archive. The Mac build uses Cargo's compatibility path with stock rustc. It does not have the compiler optimizations of the Linux build.
 
+## Test the native Scint compiler on Apple Silicon
+
+The `macos-compiler` branch adds an optimized build of Scint rustc, the standard library, rustdoc, Clippy, rustfmt and the proc-macro server. It uses LLVM and the Apple linker. The x86-64 generator, Wild, Linux worker processes and Linux training data are excluded.
+
+Install the Mac RC1 below first for its Cargo and platform utilities. From this branch, use a recent Git with `clone --revision`, Python 3 and the Xcode Command Line Tools. Choose unused paths and a free toolchain name. The default is an optimized stage 1 build. Set `SCINT_STAGE=2` for a self-hosted build.
+
+```sh
+(
+  set -eu
+  build="$HOME/honey/scint-compiler-build"
+  dest="$HOME/.local/share/scint/native-rc1"
+  bash scripts/build-macos-compiler.sh "$build"
+  bash scripts/assemble-macos-compiler.sh "$build/toolchain" "$dest"
+  rustup toolchain link scint "$dest"
+  bash scripts/test-macos-rc1.sh scint
+)
+```
+
+Run `cargo +scint test` in your project. The smoke test also needs upstream Rust 1.100.0 installed through rustup for comparison.
+
 ## Install
 
 You need rustup and a native C toolchain. On macOS install the Xcode Command Line Tools. The Mac binaries are not notarized. Run the commands below in a shell with an unused `scint-rc1` toolchain name.

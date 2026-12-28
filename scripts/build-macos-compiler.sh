@@ -10,6 +10,7 @@ git init -q rust
 git init -q rust/src/tools/cargo
 bash "$repo/toolchain/dist-opt/apply-all-scint-patches.sh"
 cd rust
+git apply --index "$repo/toolchain/patches/v1/rustc-macos.patch"
 git -C src/tools/cargo apply --index "$repo/toolchain/patches/v1/cargo-macos.patch"
 [[ $(git -C src/tools/cargo write-tree) == "$(awk '$1=="cargo-macos" {print $2}' "$repo/toolchain/patches/v1/TREES")" ]]
 git submodule update --init --depth 1 library/backtrace
@@ -39,7 +40,7 @@ deny-warnings = false
 lld = false
 remap-debuginfo = true
 TOML
-stage=${SCINT_STAGE:-2}
+stage=${SCINT_STAGE:-1}
 [[ $stage == 1 || $stage == 2 ]]
 df -h .
 python3 x.py build --stage "$stage" compiler/rustc library src/tools/rustdoc src/tools/clippy \

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 toolchain=${1:-scint-rc1}
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/scint-mac.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 cargo "+$toolchain" -V | grep 683074907
