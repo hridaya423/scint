@@ -43,7 +43,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 300
     env:
-      SCINT_PGO: "0"
+      SCINT_PGO: "1"
       SCINT_STAGE: "2"
     steps:
       - uses: actions/checkout@v4

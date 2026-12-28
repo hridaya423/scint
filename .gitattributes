@@ -1,0 +1,4 @@
+# The generator pin and upstream patch indexes are byte-sensitive on Windows.
+*.rs text eol=lf
+*.patch text eol=lf
+*.sh text eol=lf

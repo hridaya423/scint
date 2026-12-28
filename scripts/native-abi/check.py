@@ -44,6 +44,7 @@ def compile_c(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sysroot", type=Path)
+    parser.add_argument("--backend", type=Path, help="Load an experimental dev backend from this file")
     parser.add_argument("--require-backend", action="store_true")
     args = parser.parse_args()
     bindir = args.sysroot.resolve() / "bin"
@@ -69,11 +70,17 @@ debug = false
             if not k.startswith(("CARGO_", "SCINT_", "RUSTC", "RUSTFLAGS", "RUSTDOC", "FILL_"))
         }
         env.update(
-            CARGO_ENCODED_RUSTFLAGS=f"-Clink-arg={root / obj}",
             PATH=str(bindir) + os.pathsep + env["PATH"],
             CARGO_HOME=str(root / "home"),
         )
         for profile, flags in [("debug", []), ("release", ["--release"])]:
+            settings = [f"-Clink-arg={root / obj}"]
+            if profile == "debug" and args.backend:
+                settings.append(f"-Zcodegen-backend={args.backend.resolve(strict=True)}")
+                env["RUSTC_BOOTSTRAP"] = "1"
+            else:
+                env.pop("RUSTC_BOOTSTRAP", None)
+            env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(settings)
             trace = root / (profile + ".log")
             env["FILL_LOG"] = str(trace)
             subprocess.run([cargo, "build", "--offline", *flags], cwd=root, env=env, check=True)
@@ -86,6 +93,8 @@ debug = false
                 if why == "ours"
             )
             print(f"{profile} Scint functions emitted {emitted}")
+            if profile == "debug" and args.backend and not lines:
+                raise RuntimeError("Requested backend did not record a code generation decision")
             if profile == "debug" and args.require_backend and not emitted:
                 raise RuntimeError(f"Missing fast backend coverage. Log sample {lines[:5]}")
 

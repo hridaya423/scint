@@ -8,15 +8,25 @@ case "${1:?expected cargo or rustc}" in
 esac
 test ! -e "$module"
 git apply --index "$patches/native/$1-loader.patch"
-cp "$patches/native/host_codegen_image.rs" "$module"
+install -m 0644 "$patches/native/host_codegen_image.rs" "$module"
 git add "$module"
-if [[ $1 == cargo && $(uname -s) == Darwin ]]; then
-    [[ $(git write-tree) == "$(awk '$1=="cargo-macos-loader" {print $2}' "$patches/TREES")" ]]
+case "$(uname -sm)" in
+    'Darwin arm64') platform=macos ;;
+    'Linux x86_64') platform=linux ;;
+    *) echo "Unsupported build host $(uname -sm)" >&2; exit 2 ;;
+esac
+tree=$(git write-tree)
+actual=$tree
+if [[ $1 == rustc ]]; then
+    actual=$(git ls-tree -r "$tree" | grep -v $'\tsrc/tools/cargo$' | git hash-object --stdin)
 fi
+key=$1-$platform-loader
+expected=$(awk -v key="$key" '$1 == key {print $2}' "$patches/TREES")
+[[ $actual == "$expected" ]] || { echo "$key is $actual, expected $expected" >&2; exit 1; }
 # rustc and Cargo both use the reported commit to identify cached results.
 stamp=$(git show -s --format=%cI HEAD)
 export GIT_AUTHOR_DATE="$stamp" GIT_COMMITTER_DATE="$stamp"
 export GIT_AUTHOR_NAME=Scint GIT_COMMITTER_NAME=Scint
 export GIT_AUTHOR_EMAIL=scint@users.noreply.github.com GIT_COMMITTER_EMAIL=scint@users.noreply.github.com
-revision=$(git commit-tree "$(git write-tree)" -p HEAD -m "Scint $1 for $(uname -sm)")
+revision=$(git commit-tree "$tree" -p HEAD -m "Scint $1 for $(uname -sm)")
 git checkout -q --detach "$revision"

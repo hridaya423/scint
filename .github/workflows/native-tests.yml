@@ -24,3 +24,13 @@ jobs:
           python3 scripts/test-training.py
           python3 scripts/test-native-loader.py toolchain/patches/v1/native/host_codegen_image.rs
           python3 scripts/native-abi/check.py "$(rustc +1.100.0 --print sysroot)"
+      - name: Load the host backend and test Rust and C calls
+        shell: bash
+        run: |
+          rustup component add rustc-dev llvm-tools --toolchain 1.100.0
+          tc=$(rustc +1.100.0 --print sysroot)
+          cargo=$(rustup which --toolchain 1.100.0 cargo)
+          python3 toolchain/dist-opt/build-backend.py "$tc" "$cargo" backend --release
+          checks=()
+          if [[ "$RUNNER_OS" == Linux ]]; then checks+=(--require-backend); fi
+          python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* "${checks[@]}"

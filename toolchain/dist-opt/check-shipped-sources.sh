@@ -7,8 +7,10 @@ fail=0
 want() { awk -v n="$1" '$1 == n {print $2}' "$trees"; }
 same() { if [[ $2 == "$(want "$1")" ]]; then echo "same $1 $2"; else echo "DIFFERS $1: got $2, shipped $(want "$1")" >&2; fail=1; fi; }
 if [[ $1 != - ]]; then
-    same rustc "$(git -C "$1" ls-tree -r HEAD | grep -v $'\tsrc/tools/cargo$' | git hash-object --stdin)"
-    same cargo "$(git -C "$1/src/tools/cargo" rev-parse 'HEAD^{tree}')"
+    suffix=
+    if [[ -n ${3:-} ]]; then suffix=-linux-loader; fi
+    same "rustc$suffix" "$(git -C "$1" ls-tree -r HEAD | grep -v $'\tsrc/tools/cargo$' | git hash-object --stdin)"
+    same "cargo$suffix" "$(git -C "$1/src/tools/cargo" rev-parse 'HEAD^{tree}')"
 fi
 if [[ $2 != - ]]; then
     idx=$(mktemp -u)
