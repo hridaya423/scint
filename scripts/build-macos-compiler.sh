@@ -55,14 +55,13 @@ TOML
 stage=${SCINT_STAGE:-1}
 [[ $stage == 1 || $stage == 2 ]]
 df -h .
-options=()
 if [[ ${SCINT_PGO:-0} == 1 ]]; then
     stage=2
     bash "$repo/scripts/train-macos-compiler.sh" 2>&1 | tee "$repo/bootstrap.log"
-    options=(--set build.profiler=true --set "pgo.rustc.use=$PWD/../pgo/rustc.profdata")
+else
+    python3 x.py build --stage "$stage" compiler/rustc library src/tools/rustdoc src/tools/clippy \
+        src/tools/rustfmt rust-analyzer-proc-macro-srv 2>&1 | tee -a "$repo/bootstrap.log"
 fi
-python3 x.py build --stage "$stage" ${options[@]+"${options[@]}"} compiler/rustc library src/tools/rustdoc src/tools/clippy \
-    src/tools/rustfmt rust-analyzer-proc-macro-srv 2>&1 | tee -a "$repo/bootstrap.log"
 host=aarch64-apple-darwin
 dist="$PWD/build/$host/stage$stage"
 for tool in rustc rustdoc clippy-driver cargo-clippy rustfmt cargo-fmt; do

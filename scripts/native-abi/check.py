@@ -1,0 +1,95 @@
+"""Exercise C and Rust ABI boundaries against one complete native toolchain."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+WIN = os.name == "nt"
+
+
+def compile_c(root):
+    if not WIN:
+        subprocess.run(["cc", "-O2", "-c", HERE / "calls.c", "-o", "calls.o"], cwd=root, check=True)
+        return "calls.o"
+    if shutil.which("cl"):
+        command = ["cl", "/nologo", "/O2", "/MD", "/c", HERE / "calls.c"]
+    else:
+        vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+        vs = subprocess.check_output(
+            [
+                vswhere,
+                "-latest",
+                "-products",
+                "*",
+                "-requires",
+                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                "-property",
+                "installationPath",
+            ],
+            text=True,
+        ).strip()
+        vcvars = Path(vs) / "VC/Auxiliary/Build/vcvars64.bat"
+        shutil.copyfile(HERE / "calls.c", root / "calls.c")
+        (root / "build.cmd").write_text(
+            f'@call "{vcvars}" >nul || exit /b 1\ncl /nologo /O2 /MD /c calls.c\n'
+        )
+        command = ["cmd.exe", "/d", "/c", "build.cmd"]
+    subprocess.run(command, cwd=root, check=True)
+    return "calls.obj"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sysroot", type=Path)
+    parser.add_argument("--require-backend", action="store_true")
+    args = parser.parse_args()
+    bindir = args.sysroot.resolve() / "bin"
+    cargo = bindir / ("cargo.exe" if WIN else "cargo")
+    with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="abi probe ") as work:
+        root = Path(work)
+        obj = compile_c(root)
+        (root / "src").mkdir()
+        shutil.copyfile(HERE / "main.rs", root / "src/main.rs")
+        (root / "Cargo.toml").write_text("""[workspace]
+[package]
+name = "probe"
+version = "0.1.0"
+edition = "2024"
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+""")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CARGO_", "SCINT_", "RUSTC", "RUSTFLAGS", "RUSTDOC", "FILL_"))
+        }
+        env.update(
+            CARGO_ENCODED_RUSTFLAGS=f"-Clink-arg={root / obj}",
+            PATH=str(bindir) + os.pathsep + env["PATH"],
+            CARGO_HOME=str(root / "home"),
+        )
+        for profile, flags in [("debug", []), ("release", ["--release"])]:
+            trace = root / (profile + ".log")
+            env["FILL_LOG"] = str(trace)
+            subprocess.run([cargo, "build", "--offline", *flags], cwd=root, env=env, check=True)
+            exe = root / "target" / profile / ("probe.exe" if WIN else "probe")
+            subprocess.run([exe], cwd=root, env=env, check=True, timeout=30)
+            lines = trace.read_text().splitlines() if trace.exists() else []
+            emitted = sum(
+                int(count)
+                for name, count, why in (line.split("\t", 2) for line in lines)
+                if why == "ours"
+            )
+            print(f"{profile} Scint functions emitted {emitted}")
+            if profile == "debug" and args.require_backend and not emitted:
+                raise RuntimeError(f"Missing fast backend coverage. Log sample {lines[:5]}")
+
+
+if __name__ == "__main__":
+    main()

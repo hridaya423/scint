@@ -37,53 +37,17 @@ if [[ ! -e src/llvm-project/compiler-rt ]]; then
     mkdir -p src/llvm-project
     ln -s "$llvm/compiler-rt" src/llvm-project/compiler-rt
 fi
-train() {
-    local manifest=$1 target status=0
-    shift
-    target=$(mktemp -d "$work/target.XXXXXXXX")
-    RUSTC="$compiler" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' \
-        CARGO_INCREMENTAL=0 SCINT_TARGET_SEED=0 SCINT_SHARED_CACHE=0 \
-        cargo +1.100.0 "$@" --locked -j "$jobs" --manifest-path "$manifest" --target-dir "$target" || status=$?
-    rm -rf "$target"
-    return "$status"
-}
-# Every project in training.txt: check, dev build, tests' build, release, then a build, an edit and the
-# rebuild with incremental compilation. A command that fails is reported and the rest still train.
 workloads() {
-    local name repository commit edit extra projects target failed=0 done=0
-    # Outside the checkout, whose workspace would claim a project that declares none.
+    local name repository commit edit extra projects
     projects=$(mktemp -d)
+    python3 "$here/workloads.py" "$compiler" "$stock/bin/cargo" "$TRAINING_DIR" "$projects" "$jobs"
     while read -r name repository commit edit extra <&3; do
         [[ $name == \#* || -z $name ]] && continue
         cp -a "$TRAINING_DIR/$name" "$projects/$name"
-        local manifest=$projects/$name/Cargo.toml
-        for command in check build "test --no-run" "build --release"; do
-            # shellcheck disable=SC2086
-            if train "$manifest" $command $extra; then done=$((done + 1)); else
-                echo "training failed: $name $command" >&2; failed=$((failed + 1)); fi
-        done
-        target=$(mktemp -d "$work/target.XXXXXXXX")
-        # shellcheck disable=SC2086
-        if incremental "$manifest" "$target" $extra &&
-            printf '\n#[allow(dead_code)]\nfn scint_training_edit() {}\n' >>"$projects/$name/$edit" &&
-            incremental "$manifest" "$target" $extra; then done=$((done + 1)); else
-            echo "training failed: $name edited rebuild" >&2; failed=$((failed + 1)); fi
-        rm -rf "$target"
-        # A fresh copy: the edit above is not part of the next commands.
-        rm -rf "$projects/$name" && cp -a "$TRAINING_DIR/$name" "$projects/$name"
         more_commands "$projects/$name"
     done 3<"$here/training.txt"
     more_doctests
     rm -rf "$projects"
-    echo "training: $done commands ran, $failed failed"
-    (( done > 4 * failed ))
-}
-incremental() {
-    local manifest=$1 target=$2
-    shift 2
-    RUSTC="$compiler" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' \
-        CARGO_INCREMENTAL=1 SCINT_TARGET_SEED=0 SCINT_SHARED_CACHE=0 \
-        cargo +1.100.0 build "$@" --locked -j "$jobs" --manifest-path "$manifest" --target-dir "$target"
 }
 
 source "$here/training-more.sh"
