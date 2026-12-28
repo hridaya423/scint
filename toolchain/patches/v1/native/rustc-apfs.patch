@@ -1,0 +1,194 @@
+--- a/compiler/rustc_session/src/session.rs
++++ b/compiler/rustc_session/src/session.rs
+@@ -1956,6 +1956,8 @@
+     /// The directory to which cached data for the current session can be
+     /// written to.
+     pub new_session_directory: flock::LockedDir,
++    /// Whether `new_session_directory` was cloned from the previous session.
++    pub cloned_session_directory: bool,
+ }
+ 
+ /// A wrapper around an [`DiagCtxt`] that is used for early error emissions.
+--- a/compiler/rustc_incremental/src/persist/fs.rs
++++ b/compiler/rustc_incremental/src/persist/fs.rs
+@@ -276,7 +276,107 @@
+         None
+     };
+ 
+-    IncrCompSession { old_session_directory, new_session_directory, check_seed: None }
++    IncrCompSession {
++        old_session_directory,
++        new_session_directory,
++        check_seed: None,
++        cloned_session_directory: false,
++    }
++}
++
++/// Clones a directory tree in one copy-on-write operation when the filesystem supports it.
++/// The destination must not exist.
++#[cfg(target_os = "macos")]
++fn clone_directory(from: &Path, to: &Path) -> bool {
++    use std::ffi::CString;
++    use std::os::unix::ffi::OsStrExt;
++
++    unsafe extern "C" {
++        fn clonefile(
++            src: *const std::ffi::c_char,
++            dst: *const std::ffi::c_char,
++            flags: std::ffi::c_int,
++        ) -> std::ffi::c_int;
++    }
++
++    let Ok(from) = CString::new(from.as_os_str().as_bytes()) else { return false };
++    let Ok(to) = CString::new(to.as_os_str().as_bytes()) else { return false };
++    // SAFETY: Both paths are live and NUL-terminated for the duration of the call.
++    unsafe { clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 }
++}
++
++/// Keeps only files a check session may inherit from a cloned session directory.
++/// Any symlink or non-regular entry makes the whole clone unusable.
++#[cfg(target_os = "macos")]
++fn prune_cloned_session(
++    clone_dir: &Path,
++    work_products: &rustc_middle::dep_graph::WorkProductMap,
++) -> bool {
++    use rustc_data_structures::fx::FxHashSet;
++
++    use rustc_session::THIN_LTO_KEYS_INCR_COMP_FILE_NAME;
++
++    let mut keep = FxHashSet::default();
++    for (_, product) in work_products.to_sorted_stable_ord() {
++        if !product.cgu_name.starts_with("metadata") {
++            for (_, name) in product.saved_files.to_sorted_stable_ord() {
++                keep.insert(name.as_str());
++            }
++        }
++    }
++
++    let Ok(entries) = std_fs::read_dir(clone_dir) else { return false };
++    for entry in entries {
++        let Ok(entry) = entry else { return false };
++        let path = entry.path();
++        let Ok(metadata) = std_fs::symlink_metadata(&path) else { return false };
++        if !metadata.file_type().is_file() {
++            return false;
++        }
++        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { return false };
++        let keep = keep.remove(name.as_str())
++            || name.starts_with("ohm-build-")
++            || name == THIN_LTO_KEYS_INCR_COMP_FILE_NAME;
++        if !keep && std_fs::remove_file(&path).is_err() {
++            return false;
++        }
++    }
++    keep.is_empty()
++}
++
++/// Clones the previous session directory into a fresh sibling and atomically
++/// replaces the still-empty working directory only after pruning succeeds.
++#[cfg(target_os = "macos")]
++pub(super) fn clone_session_directory(
++    old: &Path,
++    new: &Path,
++    work_products: &rustc_middle::dep_graph::WorkProductMap,
++) -> bool {
++    let Some(name) = new.file_name().and_then(|name| name.to_str()) else { return false };
++    let tmp = new.with_file_name(format!(".{name}.clone"));
++    // Never reuse or clean up an entry that already existed at the temporary path.
++    match std_fs::symlink_metadata(&tmp) {
++        Err(err) if err.kind() == ErrorKind::NotFound => {}
++        _ => return false,
++    }
++    if !clone_directory(old, &tmp) {
++        // A failed clonefile may have left a partial directory at `tmp`. It is
++        // outside the session directory and must never be published or cleaned
++        // up without knowing that this call created it.
++        return false;
++    }
++    let cloned_dir = std_fs::symlink_metadata(&tmp).is_ok_and(|meta| meta.file_type().is_dir());
++    if !cloned_dir || !prune_cloned_session(&tmp, work_products) {
++        if cloned_dir {
++            let _ = std_fs::remove_dir_all(&tmp);
++        }
++        return false;
++    }
++    if std_fs::rename(&tmp, new).is_err() {
++        let _ = std_fs::remove_dir_all(&tmp);
++        return false;
++    }
++    true
+ }
+ 
+ /// Use the first 16 bytes of the already computed source hash to rank checks.
+--- a/compiler/rustc_incremental/src/persist/load.rs
++++ b/compiler/rustc_incremental/src/persist/load.rs
+@@ -354,6 +354,27 @@
+         checkpoint.map(|(_, cache)| cache).or(query_cache).unwrap_or_else(OnDiskCache::new_empty),
+     );
+ 
++    // Check sessions otherwise carry every previous work product forward with one
++    // hard link per file, which is expensive on APFS. Clone the immutable files in
++    // one operation instead; the work-product index below is still rebuilt normally.
++    #[cfg(target_os = "macos")]
++    {
++        let cloned = !should_codegen
++            && sess.opts.unstable_opts.ohm_shared_stages
++            && prev_work_products.len() >= 12
++            && prev_work_products.items()
++                .any(|(_, product)| !product.cgu_name.starts_with("metadata"))
++            && {
++                let old = incr_comp_session.old_session_directory.as_deref();
++                let new = &*incr_comp_session.new_session_directory;
++                old.is_some_and(|old| clone_session_directory(old, new, &prev_work_products))
++            };
++        if cloned {
++            incr_comp_session.cloned_session_directory = true;
++            debug!("cloned previous session directory for check work products");
++        }
++    }
++
+     // Stream the dep-graph to an alternate file, to avoid overwriting anything in case of errors.
+     let path_buf = staging_dep_graph_path(&incr_comp_session);
+ 
+--- a/compiler/rustc_incremental/src/persist/save.rs
++++ b/compiler/rustc_incremental/src/persist/save.rs
+@@ -140,16 +140,20 @@
+     debug!("save_work_product_index()");
+     dep_graph.assert_ignored();
+     if sess.opts.unstable_opts.ohm_shared_stages && !sess.opts.output_types.should_codegen() {
++        let session = incr_comp_session.unwrap();
++        // A cloned session directory was pruned to the previous nonmetadata work
++        // products and preserved build checkpoint files, so no linking is needed.
++        let cloned = session.cloned_session_directory;
+         for (id, product) in dep_graph.previous_work_products().to_sorted_stable_ord() {
+-            let session = incr_comp_session.unwrap();
+             if !product.cgu_name.starts_with("metadata")
+                 && !new_work_products.contains_key(id)
+-                && product.saved_files.items().all(|(_, name)| {
+-                    in_old_incr_comp_dir_sess(session, name).is_some_and(|old| {
+-                        rustc_fs_util::link_or_copy(old, in_incr_comp_dir_sess(session, name))
+-                            .is_ok()
+-                    })
+-                })
++                && (cloned
++                    || product.saved_files.items().all(|(_, name)| {
++                        in_old_incr_comp_dir_sess(session, name).is_some_and(|old| {
++                            rustc_fs_util::link_or_copy(old, in_incr_comp_dir_sess(session, name))
++                                .is_ok()
++                        })
++                    }))
+             {
+                 new_work_products.insert(*id, product.clone());
+             }
+@@ -228,7 +232,10 @@
+     let Some(session) = session else { return };
+     // A new session starts with an empty directory. Preserve the other stage's checkpoint
+     // before publishing this one, so repeated checks can still lead back to the last build.
+-    if let Some(old) = &session.old_session_directory {
++    // A cloned check session already contains these files from pruning.
++    if !session.cloned_session_directory
++        && let Some(old) = &session.old_session_directory
++    {
+         let preserve_build = !sess.opts.output_types.should_codegen();
+         let (prefix, graph) = if preserve_build {
+             ("ohm-build-", BUILD_DEP_GRAPH)

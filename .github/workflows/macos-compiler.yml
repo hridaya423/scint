@@ -6,6 +6,32 @@ on:
 permissions:
   contents: read
 jobs:
+  cargo:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test native Cargo
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          OPENSSL_DIR=$(brew --prefix openssl)
+          export OPENSSL_DIR
+          mkdir -p "$HOME/honey"
+          bash scripts/build-macos.sh "$HOME/honey/native-cargo"
+          cd "$HOME/honey/native-cargo"
+          cargo +1.100.0 test -p cargo-util --locked
+          target/release/cargo -vV | grep -Fx "commit-hash: $(git rev-parse HEAD)"
+          tar -czf "$GITHUB_WORKSPACE/scint-cargo.tar.gz" -C target/release cargo
+          shasum -a 256 "$GITHUB_WORKSPACE/scint-cargo.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scint-cargo-aarch64-apple-darwin
+          path: scint-cargo.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
   compiler:
     runs-on: macos-26
     timeout-minutes: 300
@@ -22,6 +48,18 @@ jobs:
         with:
           name: scint-compiler-aarch64-apple-darwin
           path: scint-compiler.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Save matching private libraries for code generator builds
+        run: |
+          cd "$HOME/honey/scint-build/rust"
+          python3 "$GITHUB_WORKSPACE/scripts/package-compiler-libs.py" build/aarch64-apple-darwin "$GITHUB_WORKSPACE/scint-rustc-dev.tar.gz"
+          shasum -a 256 "$GITHUB_WORKSPACE/scint-rustc-dev.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scint-rustc-dev-aarch64-apple-darwin
+          path: scint-rustc-dev.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

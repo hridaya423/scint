@@ -11,8 +11,9 @@ git apply --index "$patches/cargo.patch"
 [[ $(git write-tree) == "$(awk '$1=="cargo" {print $2}' "$patches/TREES")" ]]
 git apply --index "$patches/cargo-macos.patch"
 [[ $(git write-tree) == "$(awk '$1=="cargo-macos" {print $2}' "$patches/TREES")" ]]
+bash "$patches/../../../scripts/apply-native-loader.sh" cargo
 export OPENSSL_STATIC=1 OPENSSL_DIR=${OPENSSL_DIR:-$(brew --prefix openssl@4)}
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_STRIP=debuginfo
 export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$PWD=/scint/cargo --remap-path-prefix=$HOME=/build"
-cargo +1.100.0 build --release --locked --features vendored-libgit2 --bin cargo
+CFG_RELEASE_CHANNEL=stable cargo +1.100.0 build --release --locked --features vendored-libgit2 --bin cargo
 target/release/cargo -vV

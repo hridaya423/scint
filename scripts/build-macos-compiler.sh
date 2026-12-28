@@ -11,8 +11,12 @@ git init -q rust/src/tools/cargo
 bash "$repo/toolchain/dist-opt/apply-all-scint-patches.sh"
 cd rust
 git apply --index "$repo/toolchain/patches/v1/rustc-macos.patch"
+git apply --index "$repo/toolchain/patches/v1/native/rustc-apfs.patch"
 git -C src/tools/cargo apply --index "$repo/toolchain/patches/v1/cargo-macos.patch"
 [[ $(git -C src/tools/cargo write-tree) == "$(awk '$1=="cargo-macos" {print $2}' "$repo/toolchain/patches/v1/TREES")" ]]
+(cd src/tools/cargo && bash "$repo/scripts/apply-native-loader.sh" cargo)
+git update-index --cacheinfo "160000,$(git -C src/tools/cargo rev-parse HEAD),src/tools/cargo"
+bash "$repo/scripts/apply-native-loader.sh" rustc
 git submodule update --init --depth 1 library/backtrace
 llvm=$(git rev-parse HEAD:src/llvm-project)
 git init -q src/llvm-project
@@ -60,6 +64,7 @@ for tool in rustc rustdoc clippy-driver cargo-clippy rustfmt cargo-fmt; do
     "$dist/bin/$tool" --version
 done
 "$dist/bin/rustc" --scint=public-api-hash --print sysroot
+"$dist/bin/rustc" -vV | grep -Fx "commit-hash: $(git rev-parse HEAD)"
 for path in "$dist/lib/rustlib/"{src,rustc-src}/rust; do
     if [[ -L $path ]]; then unlink "$path"; fi
 done

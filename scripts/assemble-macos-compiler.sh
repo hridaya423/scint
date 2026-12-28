@@ -1,9 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-[[ $(uname -sm) == 'Darwin arm64' && $# == 2 ]] || { echo "Usage on Apple Silicon: $0 COMPILER_SYSROOT NEW_DIRECTORY" >&2; exit 2; }
+[[ $(uname -sm) == 'Darwin arm64' && ( $# == 2 || $# == 3 ) ]] || { echo "Usage on Apple Silicon: $0 COMPILER_SYSROOT NEW_DIRECTORY [CARGO_BINARY]" >&2; exit 2; }
 host=aarch64-apple-darwin
 old=$(rustc +scint-rc1 --print sysroot)
 "$old/bin/cargo" -V | grep 683074907
+cargo=${3:-$old/bin/cargo}
+"$cargo" -vV | grep -Fx 'host: aarch64-apple-darwin'
 src=$(cd "$1" && pwd)
 out=$2
 for tool in rustc rustdoc rustfmt cargo-fmt clippy-driver cargo-clippy; do
@@ -14,7 +16,8 @@ test -x "$src/libexec/rust-analyzer-proc-macro-srv"
 mkdir "$out"
 mkdir -p "$out/bin" "$out/lib/rustlib/$host/lib" "$out/libexec"
 cp -cR "$old/etc" "$old/share" "$out/"
-cp -c "$old/bin/"{cargo,rust-gdb,rust-gdbgui,rust-lldb} "$out/bin/"
+cp -c "$old/bin/"{rust-gdb,rust-gdbgui,rust-lldb} "$out/bin/"
+cp -c "$cargo" "$out/bin/cargo"
 cp -cR "$old/lib/rustlib/etc" "$out/lib/rustlib/"
 cp -cR "$old/lib/rustlib/$host/bin" "$out/lib/rustlib/$host/"
 cp -c "$old/lib/rustlib/$host/lib"/librustc-stable_rt.* "$out/lib/rustlib/$host/lib/"
