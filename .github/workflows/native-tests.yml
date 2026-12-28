@@ -21,18 +21,13 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install 1.100.0 --profile minimal --no-self-update
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            tc=$(rustc +1.100.0 --print sysroot)
-            llvm="$tc/lib/rustlib/aarch64-apple-darwin/lib/libLLVM.dylib"
-            [[ -e "$llvm" ]] || ln "$tc/lib/libLLVM.dylib" "$llvm"
-          fi
+          rustup component add rustc-dev llvm-tools --toolchain 1.100.0
           python3 scripts/test-training.py
           python3 scripts/test-native-loader.py toolchain/patches/v1/native/host_codegen_image.rs
           python3 scripts/native-abi/check.py "$(rustc +1.100.0 --print sysroot)"
       - name: Load the host backend and test Rust and C calls
         shell: bash
         run: |
-          rustup component add rustc-dev llvm-tools --toolchain 1.100.0
           tc=$(rustc +1.100.0 --print sysroot)
           cargo=$(rustup which --toolchain 1.100.0 cargo)
           "$cargo" fetch --locked --manifest-path codegen/fill/Cargo.toml
