@@ -34,3 +34,6 @@ jobs:
           checks=()
           if [[ "$RUNNER_OS" == Linux ]]; then checks+=(--require-backend); fi
           python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* "${checks[@]}"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* --no-debug-info --require-backend
+          fi

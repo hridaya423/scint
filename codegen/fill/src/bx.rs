@@ -328,6 +328,13 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
 
     /// Calls a function of compiler-builtins or libm.
     pub fn runtime(&mut self, name: &str, args: &[Val], ret: T) -> Val {
+        #[cfg(target_os = "windows")]
+        let name = if name == "bcmp" { "memcmp" } else { name };
+        #[cfg(target_os = "windows")]
+        if args.iter().any(|a| a.ty == T::Int(128)) || ret == T::Int(128) {
+            self.refuse("a 128-bit runtime call on Windows");
+            return Val::undef(ret);
+        }
         let types: Vec<T> = args.iter().map(|a| a.ty).collect();
         let sig = self.plain_signature(&types, ret, NO_UNWIND);
         let f = Val::sym(self.outside(name, Kind::Function));
@@ -747,6 +754,11 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
     }
     /// Calls `f(data)`; if it unwinds, calls `caught(data, exception)`. Says whether it unwound.
     pub fn catch(&mut self, f: Val, data: Val, caught: Val) -> Val {
+        #[cfg(target_os = "windows")]
+        {
+            self.refuse("catching an exception on Windows");
+            return Val::undef(T::BOOL);
+        }
         if self.tcx.sess.opts.optimize != rustc_session::config::OptLevel::No || !self.tcx.sess.panic_strategy().unwinds() {
             return self.catch_here(f, data, caught);
         }
@@ -768,6 +780,11 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
         self.call_with(SigId(sig), Val::sym(sym), &[f, data, caught])
     }
     fn catch_here(&mut self, f: Val, data: Val, caught: Val) -> Val {
+        #[cfg(target_os = "windows")]
+        {
+            self.refuse("catching an exception on Windows");
+            return Val::undef(T::BOOL);
+        }
         let one = SigId(self.plain_signature(&[T::Ptr], T::Void, 0));
         if !self.tcx.sess.panic_strategy().unwinds() {
             self.call_with(one, f, &[data]);
@@ -793,6 +810,14 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
     }
     fn invoke_with(&mut self, sig: SigId, f: Val, args: &[Val], then: u32, landing: u32) -> Val {
         if self.cx.sigs.borrow()[sig.0 as usize].flags & NO_UNWIND != 0 {
+            let v = self.call_with(sig, f, args);
+            self.br(then);
+            return v;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Unwinding leaves the call through the system unwinder; cleanups that do more than resume are refused once filled.
+            let _ = landing;
             let v = self.call_with(sig, f, args);
             self.br(then);
             return v;
@@ -1388,13 +1413,28 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
         self.landing(HANDLER);
     }
     fn resume(&mut self, e: Val, _: Val) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = e;
+            self.refuse("unwinding on Windows");
+            return;
+        }
         let e = self.pointer(e);
         self.emit(Op::Resume, M::None, 0, e, N, 0);
     }
     fn cleanup_pad(&mut self, _: Option<Val>, _: &[Val]) {
+        #[cfg(target_os = "windows")]
+        return;
+        #[cfg(not(target_os = "windows"))]
         self.refuse("a funclet");
     }
     fn cleanup_ret(&mut self, _: &(), _: Option<u32>) {
+        #[cfg(target_os = "windows")]
+        {
+            self.emit(Op::Never, M::None, 0, N, N, 0);
+            return;
+        }
+        #[cfg(not(target_os = "windows"))]
         self.refuse("a funclet");
     }
     fn catch_pad(&mut self, _: Val, _: &[Val]) {

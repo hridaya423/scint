@@ -46,15 +46,31 @@ const NONE: u32 = u32::MAX;
 const TEMP: u32 = u32::MAX - 1;
 const NO: u8 = 255;
 const R11: Reg = Reg(11);
-const X15: Xmm = Xmm(15);
+#[cfg(not(target_os = "windows"))]
+const SCRATCH_XMM: Xmm = Xmm(15);
+#[cfg(target_os = "windows")]
+const SCRATCH_XMM: Xmm = Xmm(4);
+const SCRATCH_REG: u8 = 16 + SCRATCH_XMM.0;
 /// Registers 0 to 15 are whole numbers, 16 to 31 xmm.
 const INTS: u32 = 0xffff & !(1 << 4) & !(1 << 11);
+#[cfg(not(target_os = "windows"))]
 const FLOATS: u32 = 0x7fff << 16;
+#[cfg(target_os = "windows")]
+const FLOATS: u32 = 0xf << 16;
+#[cfg(not(target_os = "windows"))]
 pub(crate) const KEPT: u32 = 1 << 3 | 1 << 5 | 0xf << 12;
+#[cfg(target_os = "windows")]
+pub(crate) const KEPT: u32 = 1 << 3 | 1 << 5 | 1 << 6 | 1 << 7 | 0xf << 12;
+#[cfg(not(target_os = "windows"))]
 const ARGS: [u8; 6] = [7, 6, 2, 1, 8, 9];
+#[cfg(target_os = "windows")]
+const ARGS: [u8; 4] = [1, 2, 8, 9];
 const RSP_BASE: Reg = RSP;
-/// Room for the longest epilogue: add, six pops, ret.
+/// Room for the longest epilogue: add, pops, ret.
+#[cfg(not(target_os = "windows"))]
 const EPILOGUE: u32 = 18;
+#[cfg(target_os = "windows")]
+const EPILOGUE: u32 = 32;
 const PROLOGUE: u32 = 64;
 /// Stands for a distance that is known only once the frame is.
 const LATER: i32 = 0x7000_0000;
@@ -406,6 +422,7 @@ fn float_cond(c: Cond) -> (bool, [Option<Cc>; 2], bool) {
 }
 
 /// Where the arguments of a signature go; returns the bytes on the stack, and how many are in xmm registers.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn places(b: &Body, s: &Sig, given: &[u32], mut f: impl FnMut(usize, Where, Arg)) -> Result<(u32, u8), Refusal> {
     if !matches!(s.conv, Conv::C | Conv::Rust | Conv::SysV64) {
         return Err("another calling convention");
@@ -465,6 +482,50 @@ pub(crate) fn places(b: &Body, s: &Sig, given: &[u32], mut f: impl FnMut(usize, 
                 ints += 1;
             }
             half = false;
+        }
+    }
+    Ok((stack, floats))
+}
+
+/// Win64: each argument position 0..3 is a register (integer or float by its type), then the caller's shadow
+/// space of 32 bytes and stack arguments.
+#[cfg(target_os = "windows")]
+pub(crate) fn places(b: &Body, s: &Sig, _given: &[u32], mut f: impl FnMut(usize, Where, Arg)) -> Result<(u32, u8), Refusal> {
+    if !matches!(s.conv, Conv::C | Conv::Rust | Conv::Win64) {
+        return Err("another calling convention on Windows");
+    }
+    if s.flags & VARIADIC != 0 {
+        return Err("a variable number of arguments on Windows");
+    }
+    let (mut floats, mut stack) = (0u8, 32u32);
+    for (k, a) in b.sig_args(s).iter().copied().enumerate() {
+        if matches!(a.ty, Ty::V128 | Ty::V256) {
+            return Err("a vector in a signature on Windows");
+        }
+        if a.how == How::Stack {
+            if a.align > 4 {
+                return Err("an argument on the stack with more than 16 bytes alignment");
+            }
+            let align = (1u32 << a.align).max(8);
+            stack = stack.next_multiple_of(align);
+            f(k, Where::Bytes(stack, a.size), a);
+            stack += a.size.next_multiple_of(8);
+        } else if k < 4 {
+            if is_float(a.ty) {
+                floats += 1;
+                f(k, Where::Reg(16 + k as u8), a);
+            } else {
+                f(k, Where::Reg(ARGS[k]), a);
+            }
+        } else {
+            if is_float(a.ty) {
+                floats += 1;
+            }
+            if a.align >= 4 {
+                stack = stack.next_multiple_of(16);
+            }
+            f(k, Where::Stack(stack), a);
+            stack += 8;
         }
     }
     Ok((stack, floats))
@@ -1079,10 +1140,16 @@ impl Compiler {
         for i in self.calls.iter().map(|&k| &b.insts[k as usize]).filter(|i| matches!(i.op, Op::Call | Op::Invoke)) {
             let s = b.sig(i);
             // Up to six arguments all find a register.
+            #[cfg(not(target_os = "windows"))]
             if s.args <= 6 && s.flags & VARIADIC == 0 && matches!(s.conv, Conv::Rust | Conv::C) && b.sig_args(s).iter().all(|a| a.how != How::Stack && a.align != 4) {
                 continue;
             }
             out = out.max(places(b, s, given_to(b, i), |_, _, _| {})?.0);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Shadow space for calls. Keeping it always also covers memcpy/memset calls that `begin` does not list.
+            out = out.max(32);
         }
         let mut end = out.next_multiple_of(16);
         self.slot_at.clear();
@@ -1334,7 +1401,7 @@ impl Compiler {
             }
             Kind::Sym(s) => {
                 let g = global(b, s);
-                if (u.is_local)(g as u64) {
+                if (u.is_local)(g as u64) || cfg!(target_os = "windows") {
                     self.asm.lea(Size::Q, Reg(to), Mem::sym(g, Fix::Rel, 0));
                 } else {
                     self.asm.load(Size::Q, Reg(to), Mem::sym(g, Fix::Got, 0));
@@ -1372,8 +1439,8 @@ impl Compiler {
         if high == low && low != 0 {
             self.asm.vec_rr(Vec2::PUnpckLQdq, to, to);
         } else if high != 0 {
-            self.float_constant(X15, high);
-            self.asm.vec_rr(Vec2::PUnpckLQdq, to, X15);
+            self.float_constant(SCRATCH_XMM, high);
+            self.asm.vec_rr(Vec2::PUnpckLQdq, to, SCRATCH_XMM);
         }
     }
     /// The operand's bits in exactly this register, whoever owns that.
@@ -1525,7 +1592,7 @@ impl Compiler {
         if let Kind::Sym(s) = a.base.kind()
             && a.index.is_none()
             && a.far.unsigned_abs() < 1 << 24
-            && (u.is_local)(global(b, s) as u64)
+            && ((u.is_local)(global(b, s) as u64) || cfg!(target_os = "windows"))
         {
             return Mem::sym(global(b, s), Fix::Rel, a.far);
         }
@@ -1589,8 +1656,8 @@ impl Compiler {
                     (Place::Stack(x), Place::Reg(y)) => self.to_stack(x, y, t),
                     (Place::Stack(x), Place::Stack(y)) => {
                         let v = if room(t) > 8 { t } else { Ty::F64 };
-                        self.from_stack(31, y, v);
-                        self.to_stack(x, 31, v);
+                        self.from_stack(SCRATCH_REG, y, v);
+                        self.to_stack(x, SCRATCH_REG, v);
                     }
                 }
                 m.swap_remove(k);
@@ -1619,8 +1686,8 @@ impl Compiler {
                             Place::Reg(r) => self.to_stack(self.spare, r, if self.long { Ty::V256 } else { Ty::V128 }),
                             Place::Stack(s) => {
                                 let v = m.iter().filter(|o| o.from == to && room(o.ty) > 8).map(|o| o.ty).max_by_key(|t| room(*t)).unwrap_or(Ty::F64);
-                                self.from_stack(31, s, v);
-                                self.to_stack(self.spare, 31, v);
+                                self.from_stack(SCRATCH_REG, s, v);
+                                self.to_stack(self.spare, SCRATCH_REG, v);
                             }
                         }
                         Place::Stack(self.spare)
@@ -2255,8 +2322,8 @@ impl Compiler {
                 self.asm.from_int(FromInt::MovD, Size::Q, Xmm(d - 16), Reg(low));
                 if number(b, i.b) != Some(0) {
                     let high = self.get(b, u, i.b, Ty::I64);
-                    self.asm.from_int(FromInt::MovD, Size::Q, X15, Reg(high));
-                    self.asm.vec_rr(Vec2::PUnpckLQdq, Xmm(d - 16), X15);
+                    self.asm.from_int(FromInt::MovD, Size::Q, SCRATCH_XMM, Reg(high));
+                    self.asm.vec_rr(Vec2::PUnpckLQdq, Xmm(d - 16), SCRATCH_XMM);
                 }
                 self.release();
                 self.define(n, d);
@@ -2274,8 +2341,8 @@ impl Compiler {
                     self.asm.sized(from).mask(Mask::PMovMskB, d, x);
                 } else {
                     if i.aux == 1 {
-                        self.asm.vec_rri(Vec3::PShufD, X15, x, 0xee);
-                        x = X15;
+                        self.asm.vec_rri(Vec3::PShufD, SCRATCH_XMM, x, 0xee);
+                        x = SCRATCH_XMM;
                     }
                     self.asm.bits(Size::Q, d, x);
                 }
@@ -2659,8 +2726,8 @@ impl Compiler {
                     return Err("arithmetic on vectors");
                 }
                 let d = self.start_with(b, u, n, i.a, t, 0);
-                self.float_constant(X15, if t == Ty::F32 { 1 << 31 } else { 1 << 63 });
-                self.asm.vec_rr(Vec2::XorPs, Xmm(d - 16), X15);
+                self.float_constant(SCRATCH_XMM, if t == Ty::F32 { 1 << 31 } else { 1 << 63 });
+                self.asm.vec_rr(Vec2::XorPs, Xmm(d - 16), SCRATCH_XMM);
                 self.release();
                 self.define(n, d);
                 return Ok(());
@@ -2845,6 +2912,9 @@ impl Compiler {
                 return Ok(());
             }
             Op::ThreadAddr => {
+                #[cfg(target_os = "windows")]
+                return Err("a thread-local address on Windows");
+                #[allow(unreachable_code)]
                 let Kind::Sym(y) = i.a.kind() else { return Err("a thread-local address of a value") };
                 self.save(b);
                 self.clear_upper();
@@ -2931,13 +3001,13 @@ impl Compiler {
                     if size > 0 {
                         let m = self.mem(b, u, i.a, 0);
                         if size >= 16 {
-                            self.float_constant(X15, pattern);
+                            self.float_constant(SCRATCH_XMM, pattern);
                             if pattern != 0 {
-                                self.asm.vec_rr(Vec2::PUnpckLQdq, X15, X15);
+                                self.asm.vec_rr(Vec2::PUnpckLQdq, SCRATCH_XMM, SCRATCH_XMM);
                             }
                             // The last one may cover some bytes twice.
                             for at in (0..size - 15).step_by(16).chain((size % 16 != 0).then_some(size - 16)) {
-                                self.asm.vec_store(VecStore::MovUps, Mem { disp: m.disp + at as i32, ..m }, X15);
+                                self.asm.vec_store(VecStore::MovUps, Mem { disp: m.disp + at as i32, ..m }, SCRATCH_XMM);
                             }
                         } else {
                             self.asm.mov_ri(R11, pattern);
@@ -3213,8 +3283,8 @@ impl Compiler {
         pieces(size, |at, n| {
             let (f, t) = (Mem { disp: from.disp + at as i32, ..from }, Mem { disp: to.disp + at as i32, ..to });
             if n == 16 {
-                self.asm.vec_rm(Vec2::MovUps, X15, f);
-                self.asm.vec_store(VecStore::MovUps, t, X15);
+                self.asm.vec_rm(Vec2::MovUps, SCRATCH_XMM, f);
+                self.asm.vec_store(VecStore::MovUps, t, SCRATCH_XMM);
             } else {
                 self.asm.load(piece(n), R11, f);
                 self.asm.store(piece(n), t, R11);
@@ -3325,13 +3395,13 @@ impl Compiler {
         // 2^63 and 2^64.
         let limit = |c: &mut Self, power: u32| {
             let v = if single { ((127 + power) as u64) << 23 } else { ((1023 + power) as u64) << 52 };
-            c.float_constant(X15, v)
+            c.float_constant(SCRATCH_XMM, v)
         };
         let q = Size::Q;
         if size(t) == q && !signed {
             let (large, end) = (self.asm.label(), self.asm.label());
             limit(self, 63);
-            self.asm.vec_rr(cmp, x, X15);
+            self.asm.vec_rr(cmp, x, SCRATCH_XMM);
             self.asm.jcc(Cc::Ae, large);
             // Below 2^63, or no number: the smallest integer then, which counts as negative like all that must become 0.
             self.asm.to_int(cvt, q, to, x);
@@ -3343,9 +3413,9 @@ impl Compiler {
             // No number sets the carry, so it never comes here.
             let half = if single { 0x5f00_0000u64 } else { 0x43e0_0000_0000_0000 };
             self.asm.mov_ri(R11, half ^ if single { 1 << 31 } else { 1 << 63 });
-            self.asm.from_int(FromInt::MovD, q, Xmm(15), R11);
-            self.asm.vec_rr(if single { Vec2::AddSs } else { Vec2::AddSd }, X15, x);
-            self.asm.to_int(cvt, q, to, X15);
+            self.asm.from_int(FromInt::MovD, q, SCRATCH_XMM, R11);
+            self.asm.vec_rr(if single { Vec2::AddSs } else { Vec2::AddSd }, SCRATCH_XMM, x);
+            self.asm.to_int(cvt, q, to, SCRATCH_XMM);
             self.asm.mov_ri(h, 1 << 63);
             self.asm.alu_rr(Alu::Xor, q, to, h);
             // 2^64 and more gave the smallest integer, which is now 0; everything else has its highest bit.
@@ -3356,7 +3426,7 @@ impl Compiler {
         } else {
             self.asm.to_int(cvt, q, to, x);
             limit(self, 63);
-            self.asm.vec_rr(cmp, x, X15);
+            self.asm.vec_rr(cmp, x, SCRATCH_XMM);
             self.asm.mov_ri(h, i64::MAX as u64);
             self.asm.cmov_rr(Cc::Ae, q, to, h);
             self.asm.vec_rr(cmp, x, x);
@@ -3434,8 +3504,8 @@ impl Compiler {
                     Src::At(Place::Reg(r)) => self.to_stack(off, r, t),
                     Src::At(Place::Stack(from)) => {
                         let t = if t == Ty::V128 { t } else { Ty::F64 };
-                        self.from_stack(31, from, t);
-                        self.to_stack(off, 31, t);
+                        self.from_stack(SCRATCH_REG, from, t);
+                        self.to_stack(off, SCRATCH_REG, t);
                     }
                     Src::Make(r) => {
                         self.make(b, u, 11, r, if is_float(t) { Ty::I64 } else { t });
@@ -3456,14 +3526,14 @@ impl Compiler {
                     }
                     // Whole words, all through xmm15, because r11 may be the address. Nothing is read beyond the end.
                     for at in (0..size / 8 * 8).step_by(8) {
-                        self.asm.vec_load(VecLoad::MovSd, X15, Mem { disp: at as i32, ..from });
-                        self.to_stack(off + at, 31, Ty::F64);
+                        self.asm.vec_load(VecLoad::MovSd, SCRATCH_XMM, Mem { disp: at as i32, ..from });
+                        self.to_stack(off + at, SCRATCH_REG, Ty::F64);
                     }
                     let (mut at, mut left) = (size / 8 * 8, size % 8);
                     if left > 0 && size > 8 {
                         // The last eight bytes once more reach back into what is already there.
-                        self.asm.vec_load(VecLoad::MovSd, X15, Mem { disp: size as i32 - 8, ..from });
-                        self.to_stack(off + size - 8, 31, Ty::F64);
+                        self.asm.vec_load(VecLoad::MovSd, SCRATCH_XMM, Mem { disp: size as i32 - 8, ..from });
+                        self.to_stack(off + size - 8, SCRATCH_REG, Ty::F64);
                         left = 0;
                     }
                     while left > 0 {
@@ -3771,6 +3841,9 @@ impl Compiler {
                 self.asm.room(EPILOGUE);
             }
             Op::Resume => {
+                #[cfg(target_os = "windows")]
+                return Err("unwinding on Windows");
+                #[allow(unreachable_code)]
                 self.moves.clear();
                 let from = self.source(i.a);
                 self.moves.push(Move::new(Place::Reg(7), from, Ty::Ptr));
@@ -3783,6 +3856,9 @@ impl Compiler {
             }
             Op::Never | Op::Trap => self.asm.plain(Plain::Ud2),
             Op::Invoke => {
+                #[cfg(target_os = "windows")]
+                return Err("exception handling on Windows");
+                #[allow(unreachable_code)]
                 let l = b.list(i.c);
                 let count = l[0] as usize;
                 let args = &l[1..1 + count];
@@ -4079,7 +4155,10 @@ impl Compiler {
     }
 
     fn end(&mut self, start: u32, relocs: usize) -> Result<u32, Refusal> {
+        #[cfg(not(target_os = "windows"))]
         const ORDER: [u8; 6] = [5, 15, 14, 13, 12, 3];
+        #[cfg(target_os = "windows")]
+        const ORDER: [u8; 8] = [5, 6, 7, 15, 14, 13, 12, 3];
         const DWARF: [u8; 16] = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
         let saved = ORDER.into_iter().filter(|r| self.used_kept >> r & 1 == 1);
         let count = saved.clone().count() as u32;
@@ -4104,6 +4183,11 @@ impl Compiler {
             self.frame.push((p.len(), Frame::Size(far)));
             self.frame.push((p.len(), Frame::Saved(DWARF[r as usize], far)));
         }
+        #[cfg(target_os = "windows")]
+        if size >= 4096 {
+            return Err("a frame of 4096 bytes or more on Windows");
+        }
+        #[cfg(not(target_os = "windows"))]
         if size >= 4096 {
             // Each page is touched in turn, so that the guard page is not jumped over.
             p.mov_rr(Size::Q, Reg(11), RSP);
@@ -4123,6 +4207,10 @@ impl Compiler {
                 p.alu_ri(Alu::Sub, Size::Q, RSP, (size % 4096) as i32);
             }
         } else if size > 0 {
+            p.alu_ri(Alu::Sub, Size::Q, RSP, size as i32);
+        }
+        #[cfg(target_os = "windows")]
+        if size > 0 {
             p.alu_ri(Alu::Sub, Size::Q, RSP, size as i32);
         }
         if size > 0 {
@@ -4357,7 +4445,7 @@ fn reaches(b: &Body, i: &Inst) -> bool {
 /// Where the caller of a C function wants a large result. Its address goes back in rax.
 pub(crate) fn large_result(b: &Body) -> Option<Ref> {
     let own = b.sigs[0];
-    if own.conv == Conv::Rust {
+    if own.conv == Conv::Rust && !cfg!(target_os = "windows") {
         return None;
     }
     let at = b.sig_args(&own).iter().position(|a| a.how == How::Result)?;

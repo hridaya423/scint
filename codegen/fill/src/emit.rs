@@ -111,6 +111,34 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
     if unit.assembly > 0 {
         return Err("assembly outside of functions".into());
     }
+    #[cfg(target_os = "windows")]
+    {
+        if !unit.raw.is_empty() {
+            return Err("assembly on Windows".into());
+        }
+        if unit.debug.is_some() {
+            return Err("debug info on Windows".into());
+        }
+        for n in &unit.symbols {
+            if n.kind == Kind::Thread {
+                return Err("thread-local data on Windows".into());
+            }
+            if n.weak && n.linkage.is_none() {
+                return Err("an undefined weak reference on Windows".into());
+            }
+            if let Some(d) = &n.data {
+                if d.section.is_some() {
+                    return Err("a variable in a named section on Windows".into());
+                }
+                if d.kept {
+                    return Err("a kept variable on Windows".into());
+                }
+                if d.align > 8192 {
+                    return Err("an alignment above 8192 bytes on Windows".into());
+                }
+            }
+        }
+    }
     if let Some(why) = unit.functions.iter().find_map(|f| f.body.as_ref().err()) {
         return Err(why.clone());
     }
@@ -399,6 +427,10 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
         size[2] += code.len() - begin as usize;
         let rels = relocs.iter().map(|r| {
             let sym = if r.sym >= LIB { s.library(&mut o, plain::LIBS[(r.sym - LIB) as usize])? } else if let Some(&t) = (r.sym as usize).checked_sub(unit.symbols.len()).and_then(|k| own.get(k)) { t } else { s.get(&mut o, r.sym)? };
+            #[cfg(target_os = "windows")]
+            if matches!(r.fix, Fix::Got | Fix::TpOff | Fix::GotTpOff | Fix::TlsGd) {
+                return Err("a GOT or TLS relocation on Windows".into());
+            }
             let kind = match r.fix {
                 Fix::Rel => RelKind::Pc32,
                 Fix::Call => RelKind::Plt32,
@@ -502,6 +534,10 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
         if d.kept {
             o.keep(at);
         }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(e) = o.error() {
+        return Err(e);
     }
     Ok(o.finish(&unit.types, &unit.spaces))
 }

@@ -193,6 +193,42 @@ pub struct Cx<'tcx> {
     pub llvm: Cell<Option<&'static str>>,
 }
 
+/// Windows has no funclets here: blocks that only the unwinder would enter may only jump or stop. Anything else in them
+/// (a drop, a call, a store) needs LLVM.
+#[cfg(target_os = "windows")]
+fn unwinding_cleanups_are_trivial(b: &Body) -> bool {
+    let mut seen = vec![false; b.blocks.len()];
+    let mut work = vec![0usize];
+    if seen.is_empty() {
+        return true;
+    }
+    seen[0] = true;
+    while let Some(k) = work.pop() {
+        let block = b.blocks[k];
+        if block.start == block.end {
+            continue;
+        }
+        let last = &b.insts[block.end as usize - 1];
+        b.edges(last, |to, _, _, _| {
+            if let Some(s) = seen.get_mut(to as usize) && !*s {
+                *s = true;
+                work.push(to as usize);
+            }
+        });
+    }
+    for (k, block) in b.blocks.iter().enumerate() {
+        if seen[k] {
+            continue;
+        }
+        for i in &b.insts[block.start as usize..block.end as usize] {
+            if !matches!(i.op, form::Op::Jump | form::Op::Branch | form::Op::Switch | form::Op::Never | form::Op::Live | form::Op::Dead) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl<'tcx> Cx<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Self {
         Cx {
@@ -488,6 +524,13 @@ impl<'tcx> Cx<'tcx> {
             None => {
                 let mut b = Body::default();
                 f.draft.finish(&mut b);
+                #[cfg(target_os = "windows")]
+                if !unwinding_cleanups_are_trivial(&b) {
+                    Err("a cleanup that does more than resume on Windows".into())
+                } else {
+                    Ok(b)
+                }
+                #[cfg(not(target_os = "windows"))]
                 Ok(b)
             }
         };

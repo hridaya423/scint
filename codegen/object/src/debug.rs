@@ -717,6 +717,7 @@ impl Tables {
         places
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub fn finish(mut self, o: &mut Object, types: &[(u32, Arc<Type>)], spaces: &[(u32, Arc<Space>)]) {
         // The functions' entries go behind the unit's own and the tree, which are made now.
         let (mut own, own_rels, own_strings, own_entries) =

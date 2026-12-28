@@ -1717,9 +1717,13 @@ impl Follow<'_> {
                 if target.is_none_or(|r| r.sym != want) {
                     return wrong("calls the wrong function of the library".into());
                 }
-                args = vec![(x.a, Where::Reg(7), Ty::Ptr, false), (x.b, Where::Reg(6), if x.op == Op::Set { Ty::I8 } else { Ty::Ptr }, false), (Ref(x.c), Where::Reg(2), Ty::I64, false)];
+                let r: [u8; 3] = if cfg!(target_os = "windows") { [1, 2, 8] } else { [7, 6, 2] };
+                args = vec![(x.a, Where::Reg(r[0]), Ty::Ptr, false), (x.b, Where::Reg(r[1]), if x.op == Op::Set { Ty::I8 } else { Ty::Ptr }, false), (Ref(x.c), Where::Reg(r[2]), Ty::I64, false)];
             }
-            Op::Resume => args = vec![(x.a, Where::Reg(7), Ty::Ptr, false)],
+            Op::Resume => {
+                let r = if cfg!(target_os = "windows") { 1 } else { 7 };
+                args = vec![(x.a, Where::Reg(r), Ty::Ptr, false)];
+            }
             Op::ThreadAddr => back = [0, 0xff],
             _ => return wrong(format!("a call for {}", x.op.name())),
         }

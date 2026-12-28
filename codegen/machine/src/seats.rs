@@ -204,25 +204,46 @@ impl Compiler {
             let i = &b.insts[n as usize];
             match i.op {
                 Op::Call | Op::Invoke => {
-                    let (mut ints, mut floats) = (0, 0);
-                    for &a in given_to(b, i) {
-                        let Kind::Value(v) = Ref(a).kind() else {
-                            ints += 1;
-                            continue;
-                        };
-                        let r = if is_float(b.insts[v as usize].result()) {
-                            floats += 1;
-                            15 + floats
-                        } else {
-                            ints += 1;
-                            if ints > 6 { NONE } else { ARGS[ints - 1] as u32 }
-                        };
-                        let own = &self.v[v as usize];
-                        if r >= 24 {
-                        } else if own.global != NONE {
-                            s.hints.push((own.global, r, often));
-                        } else if own.last == n && !self.crosses(v, n) {
-                            s.becomes[v as usize] = REGISTER + r;
+                    #[cfg(target_os = "windows")]
+                    {
+                        let sig = b.sig(i);
+                        let given = given_to(b, i);
+                        let _ = places(b, &sig, given, |k, w, _| {
+                            if let Where::Reg(r) = w
+                                && let Some(&a) = given.get(k)
+                                && let Kind::Value(v) = Ref(a).kind()
+                            {
+                                let own = &self.v[v as usize];
+                                if own.global != NONE {
+                                    s.hints.push((own.global, r as u32, often));
+                                } else if own.last == n && !self.crosses(v, n) {
+                                    s.becomes[v as usize] = REGISTER + r as u32;
+                                }
+                            }
+                        });
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let (mut ints, mut floats) = (0, 0);
+                        for &a in given_to(b, i) {
+                            let Kind::Value(v) = Ref(a).kind() else {
+                                ints += 1;
+                                continue;
+                            };
+                            let r = if is_float(b.insts[v as usize].result()) {
+                                floats += 1;
+                                15 + floats
+                            } else {
+                                ints += 1;
+                                if ints > 6 { NONE } else { ARGS[ints - 1] as u32 }
+                            };
+                            let own = &self.v[v as usize];
+                            if r >= 24 {
+                            } else if own.global != NONE {
+                                s.hints.push((own.global, r, often));
+                            } else if own.last == n && !self.crosses(v, n) {
+                                s.becomes[v as usize] = REGISTER + r;
+                            }
                         }
                     }
                     if i.op == Op::Call && own.global != NONE {

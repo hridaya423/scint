@@ -25,6 +25,10 @@ pub const SECTION: &str = ".scint.form";
 
 /// Whether this compile could take part: a library that only LTO will read, or a program whose own compile does LTO.
 pub fn wanted(o: &Options, types: &[CrateType]) -> bool {
+    if cfg!(target_os = "windows") {
+        // Forms travel in ELF objects, which a COFF link cannot use; LLVM makes the whole crate instead.
+        return false;
+    }
     let library = matches!(types, [CrateType::Rlib]);
     let whole = matches!(o.cg.lto, LtoCli::Yes | LtoCli::NoParam | LtoCli::Fat | LtoCli::Thin);
     (form::SHIPPED || form::switch("FILL_LTO").as_deref() == Ok("1")) && o.incremental.is_none() && if library { o.cg.linker_plugin_lto.enabled() } else { whole }

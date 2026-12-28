@@ -131,7 +131,8 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (lto && o.debuginfo != rustc_session::config::DebugInfo::None && !o.working_dir.path(rustc_span::RemapPathScopeComponents::DEBUGINFO).is_absolute(), "whole crate: lines with a relative directory, for LTO"),
         // Such crates want small code first, which our optimizer does not know how to weigh.
         (matches!(o.optimize, OptLevel::Size | OptLevel::SizeMin), "whole crate: opt-level s or z"),
-        (o.target_triple.tuple() != "x86_64-unknown-linux-gnu", "whole crate: another target"),
+        (o.target_triple.tuple() != if cfg!(target_os = "windows") { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" }, "whole crate: another target"),
+        (cfg!(target_os = "windows") && o.debuginfo != rustc_session::config::DebugInfo::None, "whole crate: debug info on Windows"),
         (form::switch_os("FILL_LLVM").is_some(), "whole crate: FILL_LLVM"),
     ];
     reasons.iter().find(|r| r.0).map(|r| r.1).or_else(|| changed(o))
@@ -615,11 +616,18 @@ impl WriteBackendMethods for Fill {
     }
 }
 
-/// An ELF file for x86-64 without sections, until machine code exists.
+/// An object file without sections, until machine code exists.
+#[cfg(not(target_os = "windows"))]
 fn empty_object() -> Vec<u8> {
     let mut o = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x01\0\x3e\0\x01\0\0\0".to_vec();
     o.resize(52, 0);
     o.extend([64, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0]);
+    o
+}
+#[cfg(target_os = "windows")]
+fn empty_object() -> Vec<u8> {
+    let mut o = vec![0u8; 20];
+    o[0..2].copy_from_slice(&0x8664u16.to_le_bytes());
     o
 }
 
