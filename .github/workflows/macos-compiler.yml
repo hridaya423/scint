@@ -7,14 +7,16 @@ on:
       - 'scripts/build-macos*.sh'
       - 'scripts/train-macos-compiler.sh'
       - 'scripts/apply-native-loader.sh'
-      - 'toolchain/patches/v1/**'
+      - 'toolchain/patches/v1/*.patch'
+      - 'toolchain/patches/v1/native/**'
+      - '.github/workflows/macos-compiler.yml'
       - 'toolchain/dist-opt/train-native.py'
       - 'toolchain/dist-opt/workloads.py'
 permissions:
   contents: read
 jobs:
   cargo:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +42,7 @@ jobs:
           compression-level: 0
           retention-days: 7
   compiler:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 300
     env:
       SCINT_PGO: "1"
