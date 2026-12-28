@@ -1,0 +1,1651 @@
+//! Baseline AArch64 lowering for a final Scint form body.
+//!
+//! Every value lives in its own stack home; each instruction loads operands into volatile
+//! registers, works there, and stores its result. The frame has a standard fp/lr prologue so
+//! Apple's compact-unwind table can describe it with one FRAME entry.
+use crate::arm64::{Asm, Cond as Ac, Fix, Label, Size as Asz, SP, X9, X10, X11, X12, X13, X14, X16, X17};
+use crate::compile::Unit;
+use form::{Atomic, Body, Change, Cond, Const, Conv, How, Inst, Kind, Mem as Bits, Op, Ref, Sig, Sym, Ty, VARIADIC, order};
+
+
+pub type Refusal = &'static str;
+pub const LIB: u32 = 0xffff_ff00;
+/// Library symbols by index. `LIB + i` in a relocation names `LIBS[i]`.
+pub const LIBS: [&str; 5] = ["memcpy", "memmove", "memset", "_Unwind_Resume", "__tlv_bootstrap"];
+
+const NONE: u32 = u32::MAX;
+const X0R: u8 = 0;
+const X1R: u8 = 1;
+const X8R: u8 = 8;
+const X15R: u8 = 15;
+
+fn is_float(t: Ty) -> bool {
+    matches!(t, Ty::F32 | Ty::F64 | Ty::V128 | Ty::V256)
+}
+fn is64(t: Ty) -> bool {
+    matches!(t, Ty::I64 | Ty::Ptr)
+}
+fn bytes(t: Ty) -> u32 {
+    t.bytes()
+}
+fn mem_size(t: Ty) -> Asz {
+    match t {
+        Ty::I8 => Asz::B,
+        Ty::I16 => Asz::H,
+        Ty::I32 | Ty::F32 => Asz::W,
+        _ => Asz::X,
+    }
+}
+fn fp_code(t: Ty) -> u8 {
+    match t {
+        Ty::F32 => 2,
+        Ty::F64 => 3,
+        Ty::V128 => 4,
+        _ => 3,
+    }
+}
+
+/// Where a signature argument travels.
+#[derive(Clone, Copy, Debug)]
+enum Where {
+    Int(u8),
+    Float(u8),
+    Stack(u32),
+    Bytes(u32, u32),
+    Result,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    pub start: u32,
+    pub end: u32,
+    pub pad: Option<(u32, bool)>,
+}
+
+/// Argument placement for the Darwin AArch64 ABI (AAPCS64 + Darwin PCS extensions decided by rustc's FnAbi).
+fn places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<u32, Refusal> {
+    if s.flags & VARIADIC != 0 {
+        return Err("a variadic signature needs fixed-count ABI information");
+    }
+    let (mut ints, mut floats, mut stack) = (0usize, 0usize, 0u32);
+    let mut rest: Option<bool> = None;
+    for (k, a) in b.sig_args(s).iter().enumerate() {
+        if a.how == How::Result {
+            f(k, Where::Result);
+            continue;
+        }
+        if a.how == How::Stack {
+            if a.align > 4 {
+                return Err("an argument on the stack with more than 16 bytes alignment");
+            }
+            stack = stack.next_multiple_of(8.max(1 << a.align));
+            f(k, Where::Bytes(stack, a.size));
+            stack += a.size.next_multiple_of(8);
+        } else if a.ty == Ty::V256 {
+            return Err("a vector of 32 bytes");
+        } else if is_float(a.ty) {
+            if floats < 8 {
+                f(k, Where::Float(floats as u8));
+                floats += 1;
+            } else {
+                let n = if a.ty == Ty::V128 && a.size != 8 { 16u32 } else { 8u32 };
+                stack = stack.next_multiple_of(n);
+                f(k, Where::Stack(stack));
+                stack += n;
+            }
+        } else {
+            let first = rest.is_none() && a.ty == Ty::I64 && a.align == 4;
+            let on_stack = rest.take().unwrap_or(ints + first as usize >= 8);
+            if first {
+                rest = Some(on_stack);
+                if on_stack {
+                    stack = stack.next_multiple_of(16);
+                }
+            }
+            if on_stack {
+                f(k, Where::Stack(stack));
+                stack += 8;
+            } else {
+                if ints >= 8 {
+                    return Err("too many integer arguments");
+                }
+                f(k, Where::Int(ints as u8));
+                ints += 1;
+            }
+        }
+    }
+    Ok(stack)
+}
+
+fn result_places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<(), Refusal> {
+    let results = b.sig_results(s);
+    if s.conv == Conv::C {
+        // What clang makes of a C aggregate with up to two words: an HFA of identical
+        // floats uses d0/d1; every other pair is returned as two integer words in x0/x1.
+        // rustc casts C aggregates to one integer unit before a signature reaches us.
+        let hfa = !results.is_empty() && results.iter().all(|a| is_float(a.ty) && a.ty == results[0].ty);
+        let (mut ints, mut floats) = (0u8, 0u8);
+        for k in 0..results.len() {
+            if hfa {
+                if floats >= 2 {
+                    return Err("more than two floating results");
+                }
+                f(k, Where::Float(floats));
+                floats += 1;
+            } else {
+                if ints >= 2 {
+                    return Err("more than two integer results");
+                }
+                f(k, Where::Int(ints));
+                ints += 1;
+            }
+        }
+        return Ok(());
+    }
+    // LLVM lowers each scalar result of a Rust ABI pair in its own register class:
+    // integers and pointers use x0/x1, floats and vectors use d0/d1.
+    let (mut ints, mut floats) = (0u8, 0u8);
+    for k in 0..results.len() {
+        let ty = results[k].ty;
+        if is_float(ty) {
+            if ty == Ty::V256 {
+                return Err("a vector of 32 bytes");
+            }
+            if floats >= 2 {
+                return Err("more than two floating results");
+            }
+            f(k, Where::Float(floats));
+            floats += 1;
+        } else {
+            if ints >= 2 {
+                return Err("more than two integer results");
+            }
+            f(k, Where::Int(ints));
+            ints += 1;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct Compiler {
+    pub asm: Asm,
+    pub rows: Vec<Row>,
+    pub lines: Vec<(u32, u32)>,
+    pub slot_at: Vec<u32>,
+    /// Bytes reserved below x29 (excluding the 16-byte fp/lr save area).
+    pub frame_size: u32,
+    /// Offset from function start to the end of the prologue.
+    pub prologue: u32,
+    out_size: u32,
+    wait_base: u32,
+    wait_size: u32,
+    uses: Vec<u32>,
+    home: Vec<u32>,
+    blocks: Vec<Label>,
+    calls: Vec<Row>,
+    line_at: Vec<(u32, u32)>,
+}
+
+impl Compiler {
+    pub fn compile(&mut self, b: &Body, u: &Unit) -> Result<u32, Refusal> {
+        self.asm.clear();
+        self.rows.clear();
+        self.lines.clear();
+        self.slot_at.clear();
+        self.calls.clear();
+        self.line_at.clear();
+        let own = b.sigs[0];
+        if !matches!(own.conv, Conv::C | Conv::Rust | Conv::Cold) {
+            return Err("another calling convention");
+        }
+        if b.needs != 0 {
+            return Err("processor features beyond the baseline");
+        }
+        self.arrange(b)?;
+        self.asm.forget_labels();
+        self.blocks.clear();
+        for _ in &b.blocks {
+            let l = self.asm.label();
+            self.blocks.push(l);
+        }
+        self.begin(b, u)?;
+        let mut line = u32::MAX;
+        for k in 0..b.blocks.len() {
+            let l = self.blocks[k];
+            self.asm.place(l);
+            let q = b.blocks[k];
+            for n in q.start + q.params as u32..q.end {
+                let i = &b.insts[n as usize];
+                // A slot address is setup, not source work: without it the line starts at
+                // the first real instruction after debug slots are initialized.
+                let p = if i.op == Op::SlotAddr { 0 } else { b.place.get(n as usize).copied().unwrap_or(0) };
+                if p != line {
+                    line = p;
+                    self.line_at.push((self.asm.len(), p));
+                }
+                if self.uses[n as usize] == 0
+                    && !i.op.acts()
+                    && !(i.op == Op::Load && i.aux & (Bits::ORDER | Bits::VOLATILE) != 0)
+                {
+                    continue;
+                }
+                self.one(b, u, n, k as u32 + 1)?;
+            }
+        }
+        self.asm.resolve();
+        self.rows = self.calls.clone();
+        self.lines = self.line_at.clone();
+        Ok(0)
+    }
+
+    fn arrange(&mut self, b: &Body) -> Result<(), Refusal> {
+        let n = b.insts.len();
+        b.count_uses(&mut self.uses);
+        let mut out = 0u32;
+        let mut most = 0u32;
+        for i in &b.insts {
+            if matches!(i.op, Op::Call | Op::Invoke) {
+                let s = *b.sig(i);
+                let stack = places(b, &s, |_, _| {})?;
+                out = out.max(stack);
+            }
+            if matches!(i.op, Op::Invoke | Op::Jump | Op::Branch | Op::Switch) {
+                b.edges(i, |_, args, _, _| most = most.max(args.len() as u32));
+            }
+        }
+        let out_size = out.next_multiple_of(16);
+        let wait_size = most * 16;
+        self.out_size = out_size;
+        self.wait_base = out_size;
+        self.wait_size = wait_size;
+        let mut top = out_size + wait_size;
+        self.home.clear();
+        self.home.resize(n, NONE);
+        for (v, i) in b.insts.iter().enumerate() {
+            let t = i.result();
+            if t == Ty::None {
+                continue;
+            }
+            if t == Ty::V256 {
+                return Err("a vector of 32 bytes");
+            }
+            let big = t == Ty::V128;
+            if big {
+                top = top.next_multiple_of(16);
+            }
+            self.home[v] = top;
+            top = top.checked_add(if big { 16 } else { 8 }).ok_or("a frame of more than 1 GB")?;
+        }
+        self.slot_at.clear();
+        for s in &b.slots {
+            let (Const::Bits(size), Const::Bits(align)) = (s.size, s.align) else {
+                return Err("a template");
+            };
+            if size + align + top as u64 > 1 << 30 {
+                return Err("a frame of more than 1 GB");
+            }
+            top = top.next_multiple_of(16);
+            self.slot_at.push(top);
+            top = top.checked_add(size as u32 + if align > 16 { align as u32 } else { 0 }).ok_or("a frame of more than 1 GB")?;
+        }
+        self.frame_size = top.next_multiple_of(16);
+        Ok(())
+    }
+
+    fn begin(&mut self, b: &Body, _u: &Unit) -> Result<(), Refusal> {
+        // Standard frame: FP/LR are saved immediately, x29 points at them.
+        self.asm.word(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+        self.asm.add_imm(29, SP, 0, true); // mov x29, sp
+        let fs = self.frame_size;
+        if fs <= 4095 {
+            if fs != 0 {
+                self.asm.sub_imm(SP, SP, fs, true);
+            }
+        } else {
+            // Touch every page in the new frame before moving sp.
+            self.asm.mov_imm(X9, fs as u64, true);
+            self.asm.add_imm(X10, SP, 0, true);
+            self.asm.sub_reg(X10, X10, X9, true);
+            self.asm.add_imm(X11, SP, 0, true);
+            let loop_l = self.asm.label();
+            let done = self.asm.label();
+            self.asm.place(loop_l);
+            self.asm.sub_imm(X11, X11, 4096, true);
+            self.asm.cmp_reg(X11, X10, true);
+            self.asm.b_cond(Ac::Lo, done);
+            self.asm.load(31, X11, 0, Asz::X);
+            self.asm.b(loop_l);
+            self.asm.place(done);
+            self.asm.load(31, X10, 0, Asz::X);
+            self.asm.add_imm(SP, X10, 0, true);
+        }
+        self.prologue = self.asm.len();
+        let mut all = vec![];
+        places(b, &b.sigs[0], |k, w| all.push((k, w)))?;
+        let first = b.blocks[0].start;
+        let params = b.blocks[0].params as u32;
+        for n in first..first + params {
+            let inst = b.insts[n as usize];
+            let (c, t) = (inst.c, inst.ty);
+            let (_, w) = all.get(c as usize).copied().ok_or("a parameter without an argument")?;
+            let off = self.home[n as usize] as i64;
+            let arg = &b.sig_args(&b.sigs[0])[c as usize];
+            match w {
+                Where::Int(r) => self.store_at(Asz::X, r, SP, off),
+                Where::Float(fp) => {
+                    if arg.ty == Ty::V128 {
+                        let code = if arg.size == 8 { 3 } else { 4 };
+                        self.store_fp_at(code, fp, SP, off);
+                    } else if t == Ty::F64 {
+                        self.store_fp_at(3, fp, SP, off);
+                    } else if t == Ty::F32 {
+                        self.store_fp_at(2, fp, SP, off);
+                    } else {
+                        return Err("an argument type that is not a machine value");
+                    }
+                }
+                Where::Stack(o) => {
+                    if t == Ty::V128 {
+                        self.addr_into(29, 16 + o as i64, X9);
+                        self.load_at(Asz::X, X10, X9, 0);
+                        self.store_at(Asz::X, X10, SP, off);
+                        self.load_at(Asz::X, X10, X9, 8);
+                        self.store_at(Asz::X, X10, SP, off + 8);
+                    } else {
+                        self.addr_into(29, 16 + o as i64, X9);
+                        self.load_at(Asz::X, X10, X9, 0);
+                        self.store_at(Asz::X, X10, SP, off);
+                    }
+                }
+                Where::Bytes(o, _) => {
+                    self.addr_into(29, 16 + o as i64, X9);
+                    self.store_at(Asz::X, X9, SP, off);
+                }
+                Where::Result => self.store_at(Asz::X, X8R, SP, off),
+            }
+        }
+        Ok(())
+    }
+
+    fn epilogue(&mut self) {
+        self.asm.add_imm(SP, 29, 0, true); // mov sp, x29
+        self.asm.word(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+        self.asm.ret();
+    }
+
+    // ---- Frame and register helpers ----
+    fn addr_into(&mut self, base: u8, off: i64, dst: u8) {
+        if off == 0 {
+            if dst != base {
+                if base == SP {
+                    self.asm.add_imm(dst, SP, 0, true);
+                } else {
+                    self.asm.mov(dst, base, true);
+                }
+            }
+        } else if (1..4096).contains(&off) {
+            self.asm.add_imm(dst, base, off as u32, true);
+        } else if (-4095..0).contains(&off) {
+            self.asm.sub_imm(dst, base, (-off) as u32, true);
+        } else {
+            let tmp = if dst == X16 { X17 } else { X16 };
+            self.asm.mov_imm(tmp, off as u64, true);
+            if base == SP {
+                self.asm.add_sp_base(dst, tmp);
+            } else {
+                self.asm.add_reg(dst, base, tmp, true);
+            }
+        }
+    }
+    fn mem_fits(size: Asz, off: i64) -> bool {
+        let scale = 1i64 << (size as u32);
+        (off >= 0 && off % scale == 0 && off / scale < 4096) || (-256..=255).contains(&off)
+    }
+    fn load_at(&mut self, size: Asz, rt: u8, base: u8, off: i64) {
+        if Self::mem_fits(size, off) {
+            self.asm.load(rt, base, off, size);
+        } else {
+            let tmp = if base == X16 { X17 } else { X16 };
+            self.addr_into(base, off, tmp);
+            self.asm.load(rt, tmp, 0, size);
+        }
+    }
+    fn store_at(&mut self, size: Asz, rt: u8, base: u8, off: i64) {
+        if Self::mem_fits(size, off) {
+            self.asm.store(rt, base, off, size);
+        } else {
+            let tmp = if base == X16 { X17 } else { X16 };
+            self.addr_into(base, off, tmp);
+            self.asm.store(rt, tmp, 0, size);
+        }
+    }
+    fn load_fp_at(&mut self, code: u8, fp: u8, base: u8, off: i64) {
+        let scale = 1i64 << code;
+        if off >= 0 && off % scale == 0 && off / scale < 4096 {
+            self.asm.load_fp(fp, base, off, code);
+        } else {
+            let tmp = if base == X16 { X17 } else { X16 };
+            self.addr_into(base, off, tmp);
+            self.asm.load_fp(fp, tmp, 0, code);
+        }
+    }
+    fn store_fp_at(&mut self, code: u8, fp: u8, base: u8, off: i64) {
+        let scale = 1i64 << code;
+        if off >= 0 && off % scale == 0 && off / scale < 4096 {
+            self.asm.store_fp(fp, base, off, code);
+        } else {
+            let tmp = if base == X16 { X17 } else { X16 };
+            self.addr_into(base, off, tmp);
+            self.asm.store_fp(fp, tmp, 0, code);
+        }
+    }
+
+    fn get(&mut self, b: &Body, u: &Unit, r: Ref, to: u8) {
+        match r.kind() {
+            Kind::Value(v) => {
+                let m = self.home[v as usize];
+                debug_assert!(m != NONE, "a value without a home");
+                self.load_at(Asz::X, to, SP, m as i64);
+            }
+            Kind::Int(v) => self.asm.mov_imm(to, v as i64 as u64, true),
+            Kind::Const(c) => {
+                let Const::Bits(v) = b.consts[c as usize] else { unreachable!("a template") };
+                self.asm.mov_imm(to, v, true);
+            }
+            Kind::Sym(s) => {
+                let Sym::Global(g) = b.syms[s as usize] else { unreachable!("a template") };
+                if (u.is_local)(g) {
+                    self.asm.adrp(to, g as u32, Fix::Page21);
+                    self.asm.add_pageoff(to, to, g as u32);
+                } else {
+                    self.asm.adrp(to, g as u32, Fix::GotPage21);
+                    self.ldr_pageoff(to, to, g as u32, Fix::GotPageOff12);
+                }
+            }
+        }
+    }
+    fn ldr_pageoff(&mut self, rt: u8, rn: u8, sym: u32, fix: Fix) {
+        self.asm.ldr_pageoff(rt, rn, sym, fix);
+    }
+    fn get_zero(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
+        self.get(b, u, r, to);
+        match t {
+            Ty::I8 => self.asm.uxtb(to, to),
+            Ty::I16 => self.asm.uxth(to, to),
+            Ty::I32 => self.asm.mov(to, to, false),
+            _ => {}
+        }
+    }
+    fn get_signed(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
+        self.get(b, u, r, to);
+        match t {
+            Ty::I8 => self.asm.sbfm(to, to, 0, 7, true),
+            Ty::I16 => self.asm.sbfm(to, to, 0, 15, true),
+            Ty::I32 => self.asm.sbfm(to, to, 0, 31, true),
+            _ => {}
+        }
+    }
+    fn get_float(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
+        if let Kind::Value(v) = r.kind() {
+            let off = self.home[v as usize] as i64;
+            self.load_fp_at(fp_code(t), to, SP, off);
+        } else {
+            self.get(b, u, r, X9);
+            match t {
+                Ty::F32 => self.asm.fmov_s_w(to, X9),
+                Ty::F64 => self.asm.fmov_d_x(to, X9),
+                _ => {}
+            }
+        }
+    }
+    fn put_int(&mut self, v: u32, t: Ty, reg: u8) {
+        let off = self.home[v as usize];
+        if off == NONE {
+            return;
+        }
+        match t {
+            Ty::I8 => self.asm.uxtb(reg, reg),
+            Ty::I16 => self.asm.uxth(reg, reg),
+            Ty::I32 => self.asm.mov(reg, reg, false),
+            _ => {}
+        }
+        self.store_at(Asz::X, reg, SP, off as i64);
+    }
+    fn put_raw(&mut self, v: u32, reg: u8) {
+        let off = self.home[v as usize];
+        if off == NONE {
+            return;
+        }
+        self.store_at(Asz::X, reg, SP, off as i64);
+    }
+    fn put_float(&mut self, v: u32, t: Ty, fp: u8) {
+        let off = self.home[v as usize];
+        if off == NONE {
+            return;
+        }
+        self.store_fp_at(fp_code(t), fp, SP, off as i64);
+    }
+    fn put_second_int(&mut self, b: &Body, n: u32, reg: u8) {
+        if let Some(second) = b.insts.get(n as usize + 1)
+            && second.op == Op::Second
+        {
+            self.put_int(n + 1, second.ty, reg);
+        }
+    }
+
+    fn argument(&mut self, b: &Body, u: &Unit, r: Ref, a: form::Arg, to: u8) {
+        self.get(b, u, r, to);
+        if a.ty.bytes() < 4 {
+            match a.how {
+                How::ZExt => match a.ty {
+                    Ty::I8 => self.asm.uxtb(to, to),
+                    _ => self.asm.uxth(to, to),
+                },
+                How::SExt => match a.ty {
+                    Ty::I8 => self.asm.sxtb(to, to),
+                    _ => self.asm.sxth(to, to),
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn library(&mut self, which: u32) {
+        let start = self.asm.len();
+        self.asm.bl_symbol(LIB + which);
+        let end = self.asm.len();
+        self.calls.push(Row { start, end, pad: None });
+    }
+
+    fn jump(&mut self, to: u32, next: u32) {
+        if to != next {
+            let l = self.blocks[to as usize];
+            self.asm.b(l);
+        }
+    }
+
+    // ---- One instruction ----
+    fn one(&mut self, b: &Body, u: &Unit, n: u32, next: u32) -> Result<(), Refusal> {
+        let i = b.insts[n as usize];
+        let (t, c) = (i.ty, Ref(i.c));
+        let w64 = is64(t);
+        match i.op {
+            Op::And | Op::Or | Op::Xor if t == Ty::V128 => {
+                let (Kind::Value(av), Kind::Value(bv)) = (i.a.kind(), i.b.kind()) else {
+                    return Err("a constant vector");
+                };
+                let (ao, bo) = (self.home[av as usize] as i64, self.home[bv as usize] as i64);
+                let no = self.home[n as usize] as i64;
+                for h in [0i64, 8] {
+                    self.load_at(Asz::X, X9, SP, ao + h);
+                    self.load_at(Asz::X, X10, SP, bo + h);
+                    match i.op {
+                        Op::And => self.asm.and_reg(X9, X9, X10, true),
+                        Op::Or => self.asm.orr_reg(X9, X9, X10, true),
+                        _ => self.asm.eor_reg(X9, X9, X10, true),
+                    }
+                    self.store_at(Asz::X, X9, SP, no + h);
+                }
+            }
+            Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Mul => {
+                self.get_zero(b, u, i.a, t, X9);
+                self.get_zero(b, u, i.b, t, X10);
+                match i.op {
+                    Op::Add => self.asm.add_reg(X9, X9, X10, w64),
+                    Op::Sub => self.asm.sub_reg(X9, X9, X10, w64),
+                    Op::And => self.asm.and_reg(X9, X9, X10, w64),
+                    Op::Or => self.asm.orr_reg(X9, X9, X10, w64),
+                    Op::Xor => self.asm.eor_reg(X9, X9, X10, w64),
+                    _ => self.asm.mul(X9, X9, X10, w64),
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::UDiv | Op::URem | Op::SDiv | Op::SRem | Op::DivRem => {
+                let signed = matches!(i.op, Op::SDiv | Op::SRem) || (i.op == Op::DivRem && i.aux == 1);
+                if signed {
+                    self.get_signed(b, u, i.a, t, X10);
+                    self.get_signed(b, u, i.b, t, X11);
+                    self.asm.sdiv(X9, X10, X11, w64);
+                } else {
+                    self.get_zero(b, u, i.a, t, X10);
+                    self.get_zero(b, u, i.b, t, X11);
+                    self.asm.udiv(X9, X10, X11, w64);
+                }
+                self.asm.msub(X12, X9, X11, X10, w64);
+                match i.op {
+                    Op::URem | Op::SRem => self.put_int(n, t, X12),
+                    Op::DivRem => {
+                        self.put_int(n, t, X9);
+                        self.put_second_int(b, n, X12);
+                    }
+                    _ => self.put_int(n, t, X9),
+                }
+            }
+            Op::Shl | Op::LShr | Op::AShr => {
+                match i.op {
+                    Op::Shl => self.get_zero(b, u, i.a, t, X9),
+                    Op::LShr => self.get_zero(b, u, i.a, t, X9),
+                    _ => self.get_signed(b, u, i.a, t, X9),
+                }
+                self.get(b, u, i.b, X11);
+                match i.op {
+                    Op::Shl => self.asm.lslv(X9, X9, X11, w64),
+                    Op::LShr => self.asm.lsrv(X9, X9, X11, w64),
+                    _ => self.asm.asrv(X9, X9, X11, w64),
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::RotL | Op::RotR => {
+                let width = bytes(t) * 8;
+                self.get_zero(b, u, i.a, t, X9);
+                self.get(b, u, i.b, X11);
+                self.asm.mov_imm(X12, (width - 1) as u64, !w64);
+                self.asm.and_reg(X11, X11, X12, w64);
+                self.asm.mov_imm(X12, width as u64, w64);
+                self.asm.sub_reg(X12, X12, X11, w64);
+                if i.op == Op::RotL {
+                    self.asm.lslv(X13, X9, X11, w64);
+                    self.asm.lsrv(X14, X9, X12, w64);
+                } else {
+                    self.asm.lsrv(X13, X9, X11, w64);
+                    self.asm.lslv(X14, X9, X12, w64);
+                }
+                self.asm.orr_reg(X9, X13, X14, w64);
+                self.put_int(n, t, X9);
+            }
+            Op::AddO | Op::SubO => {
+                let signed = i.aux == 1;
+                let width = bytes(t) * 8;
+                let is_sub = i.op == Op::SubO;
+                if w64 {
+                    self.get(b, u, i.a, X10);
+                    self.get(b, u, i.b, X11);
+                    if is_sub {
+                        self.asm.subs_reg(X9, X10, X11, true);
+                        self.asm.cset(X13, if signed { Ac::Vs } else { Ac::Lo }, false);
+                    } else {
+                        self.asm.adds_reg(X9, X10, X11, true);
+                        self.asm.cset(X13, if signed { Ac::Vs } else { Ac::Hs }, false);
+                    }
+                } else if signed {
+                    self.get_signed(b, u, i.a, t, X10);
+                    self.get_signed(b, u, i.b, t, X11);
+                    if is_sub {
+                        self.asm.sub_reg(X9, X10, X11, true);
+                    } else {
+                        self.asm.add_reg(X9, X10, X11, true);
+                    }
+                    self.asm.sbfm(X12, X9, 0, width - 1, true);
+                    self.asm.cmp_reg(X12, X9, true);
+                    self.asm.cset(X13, Ac::Ne, false);
+                } else {
+                    self.get_zero(b, u, i.a, t, X10);
+                    self.get_zero(b, u, i.b, t, X11);
+                    if is_sub {
+                        self.asm.sub_reg(X9, X10, X11, true);
+                    } else {
+                        self.asm.add_reg(X9, X10, X11, true);
+                    }
+                    self.asm.lsr_imm(X12, X9, width, true);
+                    self.asm.subs_imm(31, X12, 0, true);
+                    self.asm.cset(X13, Ac::Ne, false);
+                }
+                self.put_int(n, t, X9);
+                self.put_second_int(b, n, X13);
+            }
+            Op::AddC | Op::SubB => {
+                let width = bytes(t) * 8;
+                self.get_zero(b, u, i.a, t, X10);
+                self.get_zero(b, u, i.b, t, X11);
+                self.get_zero(b, u, c, Ty::I8, X12);
+                if i.op == Op::AddC {
+                    if w64 {
+                        self.asm.adds_reg(X9, X10, X11, true);
+                        self.asm.cset(X13, Ac::Hs, false);
+                        self.asm.adds_reg(X9, X9, X12, true);
+                        self.asm.cset(X14, Ac::Hs, false);
+                        self.asm.orr_reg(X13, X13, X14, false);
+                    } else {
+                        self.asm.add_reg(X9, X10, X11, true);
+                        self.asm.add_reg(X9, X9, X12, true);
+                        self.asm.lsr_imm(X13, X9, width, true);
+                        self.asm.subs_imm(31, X13, 0, true);
+                        self.asm.cset(X13, Ac::Ne, false);
+                    }
+                } else if w64 {
+                    self.asm.subs_reg(X9, X10, X11, true);
+                    self.asm.cset(X13, Ac::Lo, false);
+                    self.asm.subs_reg(X9, X9, X12, true);
+                    self.asm.cset(X14, Ac::Lo, false);
+                    self.asm.orr_reg(X13, X13, X14, false);
+                } else {
+                    self.asm.add_reg(X11, X11, X12, true);
+                    self.asm.sub_reg(X9, X10, X11, true);
+                    self.asm.lsr_imm(X13, X9, width, true);
+                    self.asm.subs_imm(31, X13, 0, true);
+                    self.asm.cset(X13, Ac::Ne, false);
+                }
+                self.put_int(n, t, X9);
+                self.put_second_int(b, n, X13);
+            }
+            Op::MulO | Op::MulWide => {
+                let signed = i.aux == 1;
+                let width = bytes(t) * 8;
+                if w64 {
+                    self.get(b, u, i.a, X10);
+                    self.get(b, u, i.b, X11);
+                    self.asm.mul(X9, X10, X11, true);
+                    if signed {
+                        self.asm.smulh(X12, X10, X11);
+                    } else {
+                        self.asm.umulh(X12, X10, X11);
+                    }
+                    if i.op == Op::MulWide {
+                        self.put_int(n, t, X9);
+                        self.put_second_int(b, n, X12);
+                    } else {
+                        if signed {
+                            self.asm.asr_imm(X13, X9, 63, true);
+                            self.asm.cmp_reg(X12, X13, true);
+                            self.asm.cset(X13, Ac::Ne, false);
+                        } else {
+                            self.asm.subs_imm(31, X12, 0, true);
+                            self.asm.cset(X13, Ac::Ne, false);
+                        }
+                        self.put_int(n, t, X9);
+                        self.put_second_int(b, n, X13);
+                    }
+                } else {
+                    if signed {
+                        self.get_signed(b, u, i.a, t, X10);
+                        self.get_signed(b, u, i.b, t, X11);
+                    } else {
+                        self.get_zero(b, u, i.a, t, X10);
+                        self.get_zero(b, u, i.b, t, X11);
+                    }
+                    self.asm.mul(X9, X10, X11, true);
+                    if i.op == Op::MulWide {
+                        if signed {
+                            self.asm.asr_imm(X12, X9, width, true);
+                        } else {
+                            self.asm.lsr_imm(X12, X9, width, true);
+                        }
+                        self.put_int(n, t, X9);
+                        self.put_second_int(b, n, X12);
+                    } else {
+                        if signed {
+                            self.asm.sbfm(X13, X9, 0, width - 1, true);
+                            self.asm.cmp_reg(X13, X9, true);
+                        } else {
+                            self.asm.lsr_imm(X13, X9, width, true);
+                            self.asm.subs_imm(31, X13, 0, true);
+                        }
+                        self.asm.cset(X14, Ac::Ne, false);
+                        self.put_int(n, t, X9);
+                        self.put_second_int(b, n, X14);
+                    }
+                }
+            }
+            Op::Second => {}
+            Op::FAdd | Op::FSub | Op::FMul | Op::FDiv => {
+                let d = t == Ty::F64;
+                self.get_float(b, u, i.a, t, 0);
+                self.get_float(b, u, i.b, t, 1);
+                match i.op {
+                    Op::FAdd => self.asm.fadd(0, 0, 1, d),
+                    Op::FSub => self.asm.fsub(0, 0, 1, d),
+                    Op::FMul => self.asm.fmul(0, 0, 1, d),
+                    _ => self.asm.fdiv(0, 0, 1, d),
+                }
+                self.put_float(n, t, 0);
+            }
+            Op::FNeg => {
+                let d = t == Ty::F64;
+                self.get_float(b, u, i.a, t, 0);
+                self.asm.fneg(0, 0, d);
+                self.put_float(n, t, 0);
+            }
+            Op::Sqrt => {
+                let d = t == Ty::F64;
+                self.get_float(b, u, i.a, t, 0);
+                self.asm.fsqrt(0, 0, d);
+                self.put_float(n, t, 0);
+            }
+            Op::Clz => {
+                self.get_zero(b, u, i.a, t, X9);
+                let a64 = t == Ty::I64;
+                self.asm.clz(X9, X9, a64);
+                let width = bytes(t) * 8;
+                if !a64 && width < 32 {
+                    self.asm.sub_imm(X9, X9, 32 - width, false);
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::Ctz => {
+                self.get_zero(b, u, i.a, t, X9);
+                let a64 = t == Ty::I64;
+                self.asm.rbit(X9, X9, a64);
+                self.asm.clz(X9, X9, a64);
+                let width = bytes(t) * 8;
+                if !a64 {
+                    if width < 32 {
+                        self.asm.mov_imm(X10, width as u64, false);
+                        self.asm.cmp_reg(X9, X10, false);
+                        self.asm.csel(X9, X10, X9, Ac::Hi, false);
+                    }
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::Pop => {
+                self.get_zero(b, u, i.a, t, X9);
+                self.asm.lsr_imm(X11, X9, 1, true);
+                self.asm.mov_imm(X12, 0x5555_5555_5555_5555, true);
+                self.asm.and_reg(X11, X11, X12, true);
+                self.asm.sub_reg(X9, X9, X11, true);
+                self.asm.mov_imm(X12, 0x3333_3333_3333_3333, true);
+                self.asm.and_reg(X10, X9, X12, true);
+                self.asm.lsr_imm(X11, X9, 2, true);
+                self.asm.and_reg(X11, X11, X12, true);
+                self.asm.add_reg(X9, X10, X11, true);
+                self.asm.lsr_imm(X11, X9, 4, true);
+                self.asm.add_reg(X9, X9, X11, true);
+                self.asm.mov_imm(X12, 0x0f0f_0f0f_0f0f_0f0f, true);
+                self.asm.and_reg(X9, X9, X12, true);
+                self.asm.mov_imm(X12, 0x0101_0101_0101_0101, true);
+                self.asm.mul(X9, X9, X12, true);
+                self.asm.lsr_imm(X9, X9, 56, true);
+                self.put_int(n, t, X9);
+            }
+            Op::Swap => {
+                self.get_zero(b, u, i.a, t, X9);
+                match t {
+                    Ty::I8 => {}
+                    Ty::I16 => self.asm.rev16(X9, X9, false),
+                    Ty::I32 => self.asm.rev(X9, X9, false),
+                    _ => self.asm.rev(X9, X9, true),
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::Join => {
+                self.get(b, u, i.a, X9);
+                self.get(b, u, i.b, X10);
+                let off = self.home[n as usize] as i64;
+                self.store_at(Asz::X, X9, SP, off);
+                self.store_at(Asz::X, X10, SP, off + 8);
+            }
+            Op::Half => {
+                let Kind::Value(v) = i.a.kind() else { return Err("a constant vector") };
+                let off = self.home[v as usize] as i64 + 8 * i.aux as i64;
+                self.load_at(Asz::X, X9, SP, off);
+                self.put_int(n, t, X9);
+            }
+            Op::Splat => {
+                let lane = i.from();
+                let width = bytes(lane) * 8;
+                self.get_zero(b, u, i.a, lane, X9);
+                let pat = u64::MAX / (u64::MAX >> (64 - width));
+                self.asm.mov_imm(X10, pat, true);
+                self.asm.mul(X9, X9, X10, true);
+                let off = self.home[n as usize] as i64;
+                self.store_at(Asz::X, X9, SP, off);
+                self.store_at(Asz::X, X9, SP, off + 8);
+            }
+            Op::LaneCmp => {
+                let lane = i.from();
+                let lw = bytes(lane) * 8;
+                let (Kind::Value(av), Kind::Value(bv)) = (i.a.kind(), i.b.kind()) else {
+                    return Err("a constant vector");
+                };
+                let (ao, bo, no) = (self.home[av as usize] as i64, self.home[bv as usize] as i64, self.home[n as usize] as i64);
+                let step = bytes(lane) as i64;
+                let sz = mem_size(lane);
+                for k in (0..16).step_by(step as usize) {
+                    self.load_at(sz, X9, SP, ao + k as i64);
+                    self.load_at(sz, X10, SP, bo + k as i64);
+                    if i.aux == Cond::SGt as u16 {
+                        match lane {
+                            Ty::I8 => {
+                                self.asm.sxtb(X9, X9);
+                                self.asm.sxtb(X10, X10);
+                            }
+                            Ty::I16 => {
+                                self.asm.sxth(X9, X9);
+                                self.asm.sxth(X10, X10);
+                            }
+                            _ => {}
+                        }
+                        self.asm.cmp_reg(X9, X10, lw == 64);
+                        self.asm.cset(X11, Ac::Gt, false);
+                    } else {
+                        self.asm.cmp_reg(X9, X10, lw == 64);
+                        self.asm.cset(X11, Ac::Eq, false);
+                    }
+                    self.asm.sub_reg(X11, 31, X11, false); // 0 -> 0, 1 -> 0xffff_ffff
+                    self.store_at(sz, X11, SP, no + k as i64);
+                }
+            }
+            Op::Tops => {
+                let Kind::Value(v) = i.a.kind() else { return Err("a constant vector") };
+                let ao = self.home[v as usize];
+                self.asm.mov_imm(X9, 0, false);
+                for k in 0..16u32 {
+                    self.load_at(Asz::B, X10, SP, ao as i64 + k as i64);
+                    self.asm.lsr_imm(X10, X10, 7, false);
+                    if k != 0 {
+                        self.asm.lsl_imm(X10, X10, k, false);
+                    }
+                    self.asm.orr_reg(X9, X9, X10, false);
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::Vec => return Err("a processor vector instruction"),
+            Op::Cmp if t.is_float() => {
+                let cond = Cond::ALL[i.aux as usize];
+                let d = t == Ty::F64;
+                self.get_float(b, u, i.a, t, 0);
+                self.get_float(b, u, i.b, t, 1);
+                self.asm.fcmp(0, 1, d);
+                self.fcmp_cond(cond, X9);
+                self.put_int(n, Ty::I8, X9);
+            }
+            Op::Cmp => {
+                let cond = Cond::ALL[i.aux as usize];
+                let signed = matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe);
+                if signed || matches!(cond, Cond::Eq | Cond::Ne) {
+                    // equality works on zero-extended values; signed comparisons need sign extension
+                }
+                if matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
+                    self.get_signed(b, u, i.a, t, X9);
+                    self.get_signed(b, u, i.b, t, X10);
+                } else {
+                    self.get_zero(b, u, i.a, t, X9);
+                    self.get_zero(b, u, i.b, t, X10);
+                }
+                self.asm.cmp_reg(X9, X10, w64);
+                self.asm.cset(X9, int_cond(cond), false);
+                self.put_int(n, Ty::I8, X9);
+                // The instruction's own type is the compared type; the result is always I8.
+                let _ = t;
+            }
+            Op::Select if t == Ty::V128 => {
+                let (Kind::Value(bv), Kind::Value(cv)) = (i.b.kind(), c.kind()) else {
+                    return Err("a constant vector");
+                };
+                let (bo, co, no) = (self.home[bv as usize] as i64, self.home[cv as usize] as i64, self.home[n as usize] as i64);
+                self.get_zero(b, u, i.a, Ty::I8, X9);
+                self.asm.subs_imm(31, X9, 0, false);
+                self.addr_into(SP, bo, X10);
+                self.addr_into(SP, co, X11);
+                self.asm.csel(X10, X10, X11, Ac::Ne, true);
+                self.load_at(Asz::X, X12, X10, 0);
+                self.load_at(Asz::X, X13, X10, 8);
+                self.store_at(Asz::X, X12, SP, no);
+                self.store_at(Asz::X, X13, SP, no + 8);
+            }
+            Op::Select => {
+                self.get(b, u, i.b, X9);
+                self.get(b, u, c, X10);
+                self.get_zero(b, u, i.a, Ty::I8, X11);
+                self.asm.subs_imm(31, X11, 0, false);
+                self.asm.csel(X9, X9, X10, Ac::Ne, true);
+                if t.is_float() {
+                    self.put_raw(n, X9);
+                } else {
+                    self.put_int(n, t, X9);
+                }
+            }
+            Op::Trunc | Op::Bits | Op::Same => {
+                if t == Ty::V128 {
+                    let Kind::Value(av) = i.a.kind() else { return Err("a constant vector") };
+                    let ao = self.home[av as usize] as i64;
+                    let no = self.home[n as usize] as i64;
+                    self.load_at(Asz::X, X9, SP, ao);
+                    self.load_at(Asz::X, X10, SP, ao + 8);
+                    self.store_at(Asz::X, X9, SP, no);
+                    self.store_at(Asz::X, X10, SP, no + 8);
+                } else {
+                    self.get(b, u, i.a, X9);
+                    if t.is_float() {
+                        self.put_raw(n, X9);
+                    } else {
+                        self.put_int(n, t, X9);
+                    }
+                }
+            }
+            Op::ZExt => {
+                let from = i.from();
+                self.get_zero(b, u, i.a, from, X9);
+                self.put_int(n, t, X9);
+            }
+            Op::SExt => {
+                let from = i.from();
+                self.get_signed(b, u, i.a, from, X9);
+                self.put_int(n, t, X9);
+            }
+            Op::FExt | Op::FTrunc => {
+                let from = i.from();
+                self.get_float(b, u, i.a, from, 0);
+                if i.op == Op::FExt {
+                    self.asm.fcvt_d_s(0, 0);
+                } else {
+                    self.asm.fcvt_s_d(0, 0);
+                }
+                self.put_float(n, t, 0);
+            }
+            Op::IToF => {
+                let from = i.from();
+                let signed = i.aux == 1;
+                let src64 = is64(from);
+                if signed {
+                    self.get_signed(b, u, i.a, from, X9);
+                } else {
+                    self.get_zero(b, u, i.a, from, X9);
+                }
+                let d = t == Ty::F64;
+                if signed {
+                    self.asm.scvtf(0, X9, d, src64);
+                } else {
+                    self.asm.ucvtf(0, X9, d, src64);
+                }
+                self.put_float(n, t, 0);
+            }
+            Op::FToI => {
+                let from = i.from();
+                let signed = i.aux == 1;
+                let d = from == Ty::F64;
+                let width = bytes(t) * 8;
+                self.get_float(b, u, i.a, from, 0);
+                self.asm.fcmp(0, 0, d);
+                let nan = self.asm.label();
+                let done = self.asm.label();
+                self.asm.b_cond(Ac::Vs, nan);
+                if width < 32 {
+                    let (lo, hi) = if signed {
+                        (-((1u64 << (width - 1)) as f64), ((1u64 << (width - 1)) - 1) as f64)
+                    } else {
+                        (0.0, ((1u64 << width) - 1) as f64)
+                    };
+                    self.load_float_const(lo, 1, d);
+                    self.load_float_const(hi, 2, d);
+                    self.asm.fmax(0, 0, 1, d);
+                    self.asm.fmin(0, 0, 2, d);
+                    if signed {
+                        self.asm.fcvtzs(9, 0, d, false);
+                    } else {
+                        self.asm.fcvtzu(9, 0, d, false);
+                    }
+                } else if signed {
+                    self.asm.fcvtzs(9, 0, d, width == 64);
+                } else {
+                    self.asm.fcvtzu(9, 0, d, width == 64);
+                }
+                self.asm.b(done);
+                self.asm.place(nan);
+                self.asm.mov_imm(X9, 0, true);
+                self.asm.place(done);
+                self.put_int(n, t, X9);
+            }
+            Op::SlotAddr => {
+                let Const::Bits(align) = b.slots[i.c as usize].align else { return Err("a template") };
+                let at = self.slot_at[i.c as usize] as i64;
+                let off = at + if align > 16 { align as i64 - 1 } else { 0 };
+                self.addr_into(SP, off, X9);
+                if align > 16 {
+                    self.asm.mov_imm(X10, (-(align as i64)) as u64, true);
+                    self.asm.and_reg(X9, X9, X10, true);
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::Offset => {
+                self.get(b, u, i.a, X9);
+                self.get(b, u, i.b, X10);
+                let shift = i.aux as u32;
+                if shift < 64 {
+                    self.asm.add_reg_lsl(X9, X9, X10, shift, true);
+                } else {
+                    return Err("an offset shift of 64 or more");
+                }
+                let add = i.c as i32 as i64;
+                if add != 0 {
+                    if (1..4096).contains(&add) {
+                        self.asm.add_imm(X9, X9, add as u32, true);
+                    } else if (-4095..0).contains(&add) {
+                        self.asm.sub_imm(X9, X9, (-add) as u32, true);
+                    } else {
+                        self.asm.mov_imm(X11, add as u64, true);
+                        self.asm.add_reg(X9, X9, X11, true);
+                    }
+                }
+                self.put_int(n, t, X9);
+            }
+            Op::ThreadAddr => {
+                let Kind::Sym(k) = i.a.kind() else { return Err("a thread-local variable without a name") };
+                let Sym::Global(g) = b.syms[k as usize] else { return Err("a template") };
+                let g = g as u32;
+                self.asm.adrp(X9, g, Fix::TlvPage21);
+                self.asm.ldr_pageoff(X9, X9, g, Fix::TlvPageOff12);
+                self.asm.add_imm(X0R, X9, 0, true);
+                self.asm.load(X8R, X0R, 0, Asz::X);
+                let start = self.asm.len();
+                self.asm.blr(X8R);
+                let end = self.asm.len();
+                self.calls.push(Row { start, end, pad: None });
+                self.put_int(n, t, X0R);
+            }
+            Op::Load => {
+                let ord = (i.aux & Bits::ORDER) as u16;
+                self.get(b, u, i.a, X9);
+                let off = i.c as i32 as i64;
+                if t == Ty::V128 {
+                    self.load_fp_at(4, 0, X9, off);
+                    self.put_float(n, t, 0);
+                } else if ord != 0 && ord >= order::ACQUIRE {
+                    let size = mem_size(t);
+                    self.addr_into(X9, off, X10);
+                    self.asm.ldar(X11, X10, size);
+                    if t.is_float() {
+                        self.put_raw(n, X11);
+                    } else {
+                        self.put_int(n, t, X11);
+                    }
+                } else {
+                    let size = mem_size(t);
+                    self.load_at(size, X11, X9, off);
+                    if t.is_float() {
+                        self.put_raw(n, X11);
+                    } else {
+                        self.put_int(n, t, X11);
+                    }
+                }
+            }
+            Op::Store => {
+                let ord = (i.aux & Bits::ORDER) as u16;
+                self.get(b, u, i.a, X9);
+                let off = i.c as i32 as i64;
+                if t == Ty::V128 {
+                    self.get_float(b, u, i.b, t, 0);
+                    self.store_fp_at(4, 0, X9, off);
+                } else {
+                    self.get(b, u, i.b, X10);
+                    let size = mem_size(t);
+                    if ord == order::RELEASE || ord >= order::ACQ_REL {
+                        self.addr_into(X9, off, X11);
+                        self.asm.stlr(X10, X11, size);
+                    } else {
+                        self.store_at(size, X10, X9, off);
+                    }
+                }
+            }
+            Op::Copy => {
+                self.get(b, u, i.a, X9);
+                self.get(b, u, i.b, X10);
+                let overlap = i.aux & Bits::OVERLAP != 0;
+                match c.kind() {
+                    Kind::Int(k) if (0..=64).contains(&k) && !overlap => {
+                        let mut at = 0i64;
+                        for sz in [Asz::X, Asz::W, Asz::H, Asz::B] {
+                            let each = 1i64 << (sz as u32);
+                            while (k as i64) - at >= each {
+                                self.load_at(sz, X11, X10, at);
+                                self.store_at(sz, X11, X9, at);
+                                at += each;
+                            }
+                        }
+                    }
+                    _ => {
+                        self.get(b, u, c, X11);
+                        self.asm.add_imm(X0R, X9, 0, true);
+                        self.asm.add_imm(X1R, X10, 0, true);
+                        self.asm.add_imm(2, X11, 0, true);
+                        self.library(overlap as u32);
+                    }
+                }
+            }
+            Op::Set => {
+                self.get(b, u, i.a, X9);
+                self.get_zero(b, u, i.b, Ty::I8, X10);
+                self.get(b, u, c, X11);
+                self.asm.add_imm(X0R, X9, 0, true);
+                self.asm.add_imm(X1R, X10, 0, true);
+                self.asm.add_imm(2, X11, 0, true);
+                self.library(2);
+            }
+            Op::Rmw => self.rmw(b, u, n, &i)?,
+            Op::CmpXchg => self.cmpxchg(b, u, n, &i)?,
+            Op::Fence => {
+                let ord = i.aux & 7;
+                if ord != 0 && ord != order::RELAXED && i.aux & Atomic::WEAK == 0 {
+                    self.asm.dmb_ish();
+                }
+            }
+            Op::Pause => self.asm.yield_insn(),
+            Op::Live | Op::Dead | Op::Watch => {}
+            Op::Call => {
+                self.call(b, u, &i, b.list(i.c))?;
+                self.store_call_results(b, n, &i)?;
+            }
+            Op::Invoke => {
+                let l = b.list(i.c);
+                self.call(b, u, &i, &l[1..1 + l[0] as usize])?;
+                let mut ways = vec![];
+                b.edges(&i, |to, args, before, _| ways.push((to, args.to_vec(), before)));
+                let (to, args, before) = &ways[0];
+                self.edge(b, u, *to, args, *before);
+                let mut given = vec![];
+                result_places(b, b.sig(&i), |k, w| given.push((k, w)))?;
+                let base = b.blocks[*to as usize].start;
+                for (k, w) in given {
+                    let v = base + k as u32;
+                    if (v as usize) < self.home.len() {
+                        let ty = b.insts[v as usize].ty;
+                        match w {
+                            Where::Int(reg) => self.put_int(v, ty, reg),
+                            Where::Float(fp) => self.put_float(v, ty, fp),
+                            _ => {}
+                        }
+                    }
+                }
+                let normal = self.blocks[*to as usize];
+                self.asm.b(normal);
+                let pad = self.asm.len();
+                let (to, args, before) = &ways[1];
+                let catches = b.blocks[*to as usize].landing == 2;
+                self.calls.last_mut().unwrap().pad = Some((pad, catches));
+                self.edge(b, u, *to, args, *before);
+                let first = b.blocks[*to as usize].start;
+                if (first as usize) < self.home.len() {
+                    let ty = b.insts[first as usize].ty;
+                    self.put_int(first, ty, X0R);
+                }
+                self.jump(*to, next);
+            }
+            Op::Jump | Op::Branch | Op::Switch => {
+                let mut ways = vec![];
+                b.edges(&i, |to, args, before, _| ways.push((to, args.to_vec(), before)));
+                match i.op {
+                    Op::Jump => {}
+                    Op::Branch => {
+                        self.get_zero(b, u, i.a, Ty::I8, X9);
+                        self.asm.subs_imm(31, X9, 0, false);
+                        let l = self.asm.label();
+                        self.asm.b_cond(Ac::Eq, l);
+                        let (to, args, before) = &ways[0];
+                        self.edge(b, u, *to, args, *before);
+                        let yes = self.blocks[*to as usize];
+                        self.asm.b(yes);
+                        self.asm.place(l);
+                        ways.swap(0, 1);
+                    }
+                    _ => {
+                        let l = b.list(i.c);
+                        let mut at = 2 + l[1] as usize;
+                        self.get_zero(b, u, i.a, t, X9);
+                        let maskop = |s: &mut Self, r: u8| match t {
+                            Ty::I8 => s.asm.uxtb(r, r),
+                            Ty::I16 => s.asm.uxth(r, r),
+                            Ty::I32 => s.asm.mov(r, r, false),
+                            _ => {}
+                        };
+                        maskop(self, X9);
+                        for (to, args, before) in &ways[1..] {
+                            self.get(b, u, Ref(l[at]), X10);
+                            at += 3 + args.len();
+                            maskop(self, X10);
+                            self.asm.cmp_reg(X9, X10, w64);
+                            let other = self.asm.label();
+                            self.asm.b_cond(Ac::Ne, other);
+                            self.edge(b, u, *to, args, *before);
+                            let yes = self.blocks[*to as usize];
+                            self.asm.b(yes);
+                            self.asm.place(other);
+                        }
+                    }
+                }
+                let (to, args, before) = &ways[0];
+                self.edge(b, u, *to, args, *before);
+                self.jump(*to, next);
+            }
+            Op::Return => {
+                let own = b.sigs[0];
+                let mut to = vec![];
+                result_places(b, &own, |k, w| to.push((k, w)))?;
+                for (k, w) in to {
+                    let r = Ref(b.list(i.c)[k]);
+                    let arg = b.sig_results(&own)[k];
+                    match w {
+                        Where::Int(x) => self.argument(b, u, r, arg, x),
+                        Where::Float(x) => {
+                            if arg.ty == Ty::V128 {
+                                let Kind::Value(v) = r.kind() else { return Err("a constant vector") };
+                                let off = self.home[v as usize] as i64;
+                                self.load_fp_at(fp_code(arg.ty), x, SP, off);
+                            } else {
+                                self.get_float(b, u, r, arg.ty, x);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.epilogue();
+            }
+            Op::Resume => {
+                self.get(b, u, i.a, X0R);
+                self.library(3);
+                self.asm.brk();
+            }
+            Op::Never | Op::Trap => self.asm.brk(),
+            _ => return Err("an operation that a final body does not have"),
+        }
+        Ok(())
+    }
+
+    fn load_float_const(&mut self, v: f64, fp: u8, d: bool) {
+        let bits = if d { v.to_bits() } else { (v as f32).to_bits() as u64 };
+        self.asm.mov_imm(X9, bits, true);
+        if d {
+            self.asm.fmov_d_x(fp, X9);
+        } else {
+            self.asm.fmov_s_w(fp, X9);
+        }
+    }
+
+    fn fcmp_cond(&mut self, c: Cond, dst: u8) {
+        let temp = X10;
+        match c {
+            Cond::OEq => self.asm.cset(dst, Ac::Eq, false),
+            Cond::ONe => {
+                self.asm.cset(dst, Ac::Ne, false);
+                self.asm.cset(temp, Ac::Vc, false);
+                self.asm.and_reg(dst, dst, temp, false);
+            }
+            Cond::OLt => self.asm.cset(dst, Ac::Lo, false),
+            Cond::OLe => self.asm.cset(dst, Ac::Ls, false),
+            Cond::OGt => {
+                self.asm.cset(dst, Ac::Hi, false);
+                self.asm.cset(temp, Ac::Vc, false);
+                self.asm.and_reg(dst, dst, temp, false);
+            }
+            Cond::OGe => {
+                self.asm.cset(dst, Ac::Hs, false);
+                self.asm.cset(temp, Ac::Vc, false);
+                self.asm.and_reg(dst, dst, temp, false);
+            }
+            Cond::Ord => self.asm.cset(dst, Ac::Vc, false),
+            Cond::UEq => {
+                self.asm.cset(dst, Ac::Eq, false);
+                self.asm.cset(temp, Ac::Vs, false);
+                self.asm.orr_reg(dst, dst, temp, false);
+            }
+            Cond::UNe => self.asm.cset(dst, Ac::Ne, false),
+            Cond::FULt => {
+                self.asm.cset(dst, Ac::Lo, false);
+                self.asm.cset(temp, Ac::Vs, false);
+                self.asm.orr_reg(dst, dst, temp, false);
+            }
+            Cond::FULe => {
+                self.asm.cset(dst, Ac::Ls, false);
+                self.asm.cset(temp, Ac::Vs, false);
+                self.asm.orr_reg(dst, dst, temp, false);
+            }
+            Cond::FUGt => self.asm.cset(dst, Ac::Hi, false),
+            Cond::FUGe => self.asm.cset(dst, Ac::Hs, false),
+            Cond::Uno => self.asm.cset(dst, Ac::Vs, false),
+            _ => self.asm.cset(dst, Ac::Al, false),
+        }
+    }
+
+    fn rmw(&mut self, b: &Body, u: &Unit, n: u32, i: &Inst) -> Result<(), Refusal> {
+        let t = i.ty;
+        let size = mem_size(t);
+        let w64 = size == Asz::X;
+        let width = bytes(t) * 8;
+        let what = Change::ALL[(i.aux >> Atomic::CHANGE) as usize];
+        self.get(b, u, i.a, X10);
+        self.get_zero(b, u, i.b, t, X11);
+        let lp = self.asm.label();
+        self.asm.place(lp);
+        self.asm.ldaxr(X9, X10, size);
+        match what {
+            Change::Xchg => self.asm.mov(X12, X11, true),
+            Change::Add => self.asm.add_reg(X12, X9, X11, w64),
+            Change::Sub => self.asm.sub_reg(X12, X9, X11, w64),
+            Change::And => self.asm.and_reg(X12, X9, X11, w64),
+            Change::Or => self.asm.orr_reg(X12, X9, X11, w64),
+            Change::Xor => self.asm.eor_reg(X12, X9, X11, w64),
+            Change::Nand => {
+                self.asm.and_reg(X12, X9, X11, w64);
+                self.asm.movn(X13, 0, 0, true);
+                self.asm.eor_reg(X12, X12, X13, true);
+            }
+            Change::Max | Change::Min | Change::UMax | Change::UMin => {
+                let signed = matches!(what, Change::Max | Change::Min);
+                if signed {
+                    self.asm.sbfm(X13, X9, 0, width - 1, true);
+                    self.asm.sbfm(X14, X11, 0, width - 1, true);
+                    self.asm.cmp_reg(X13, X14, true);
+                    match what {
+                        Change::Max => self.asm.csel(X12, X13, X14, Ac::Gt, true),
+                        _ => self.asm.csel(X12, X13, X14, Ac::Lt, true),
+                    }
+                } else {
+                    self.asm.cmp_reg(X9, X11, w64);
+                    match what {
+                        Change::UMax => self.asm.csel(X12, X9, X11, Ac::Hi, w64),
+                        _ => self.asm.csel(X12, X9, X11, Ac::Lo, w64),
+                    }
+                }
+            }
+        }
+        self.asm.stlxr(X13, X12, X10, size);
+        self.asm.cbnz(X13, lp, false);
+        self.put_int(n, t, X9);
+        Ok(())
+    }
+
+    fn cmpxchg(&mut self, b: &Body, u: &Unit, n: u32, i: &Inst) -> Result<(), Refusal> {
+        let t = i.ty;
+        let size = mem_size(t);
+        let w64 = size == Asz::X;
+        self.get(b, u, i.a, X10);
+        self.get_zero(b, u, i.b, t, X11);
+        self.get_zero(b, u, Ref(i.c), t, X12);
+        let lp = self.asm.label();
+        let mismatch = self.asm.label();
+        let done = self.asm.label();
+        self.asm.place(lp);
+        self.asm.ldaxr(X9, X10, size);
+        self.asm.cmp_reg(X9, X11, w64);
+        self.asm.b_cond(Ac::Ne, mismatch);
+        self.asm.stlxr(X13, X12, X10, size);
+        self.asm.cbnz(X13, lp, false);
+        self.asm.movz(X14, 1, 0, false);
+        self.asm.b(done);
+        self.asm.place(mismatch);
+        self.asm.clrex();
+        self.asm.movz(X14, 0, 0, false);
+        self.asm.place(done);
+        self.put_int(n, t, X9);
+        self.put_second_int(b, n, X14);
+        Ok(())
+    }
+
+    fn call(&mut self, b: &Body, u: &Unit, i: &Inst, args: &[u32]) -> Result<(), Refusal> {
+        let s = *b.sig(i);
+        if matches!(s.conv, Conv::Tail | Conv::Win64 | Conv::Interrupt | Conv::SysV64) {
+            return Err("a call with another calling convention");
+        }
+        let mut all = vec![];
+        places(b, &s, |k, w| all.push((k, w)))?;
+        let a = b.sig_args(&s);
+        let direct = match i.a.kind() {
+            Kind::Sym(sym) => match b.syms[sym as usize] {
+                Sym::Global(g) => Some(g as u32),
+                _ => return Err("a template"),
+            },
+            _ => {
+                self.get(b, u, i.a, X15R);
+                None
+            }
+        };
+        // Stack bytes and stack arguments first; they use scratch registers.
+        for &(k, w) in &all {
+            let r = Ref(args[k]);
+            match w {
+                Where::Stack(o) => {
+                    if a[k].ty == Ty::V128 {
+                        let (Kind::Value(v), _) = (r.kind(), ()) else { return Err("a constant vector") };
+                        let code = if a[k].size == 8 { 3 } else { 4 };
+                        let off = self.home[v as usize] as i64;
+                        self.load_fp_at(code, 0, SP, off);
+                        self.store_fp_at(code, 0, SP, o as i64);
+                    } else {
+                        self.argument(b, u, r, a[k], X9);
+                        self.store_at(Asz::X, X9, SP, o as i64);
+                    }
+                }
+                Where::Bytes(o, n) => {
+                    if n > 0 {
+                        self.argument(b, u, r, a[k], X9);
+                        self.addr_into(SP, o as i64, X10);
+                        self.asm.mov_imm(X11, n as u64, true);
+                        let lp = self.asm.label();
+                        self.asm.place(lp);
+                        self.asm.load(12, X9, 0, Asz::B);
+                        self.asm.store(12, X10, 0, Asz::B);
+                        self.asm.add_imm(X9, X9, 1, true);
+                        self.asm.add_imm(X10, X10, 1, true);
+                        self.asm.subs_imm(X11, X11, 1, true);
+                        self.asm.b_cond(Ac::Ne, lp);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &(k, w) in &all {
+            let r = Ref(args[k]);
+            match w {
+                Where::Int(to) => self.argument(b, u, r, a[k], to),
+                Where::Float(fp) => {
+                    if a[k].ty == Ty::V128 {
+                        let Kind::Value(v) = r.kind() else { return Err("a constant vector") };
+                        let code = if a[k].size == 8 { 3 } else { 4 };
+                        let off = self.home[v as usize] as i64;
+                        self.load_fp_at(code, fp, SP, off);
+                    } else {
+                        self.get_float(b, u, r, a[k].ty, fp);
+                    }
+                }
+                Where::Result => self.get(b, u, r, X8R),
+                _ => {}
+            }
+        }
+        let start = self.asm.len();
+        match direct {
+            Some(g) => self.asm.bl_symbol(g),
+            None => self.asm.blr(X15R),
+        }
+        let end = self.asm.len();
+        self.calls.push(Row { start, end, pad: None });
+        Ok(())
+    }
+
+    fn store_call_results(&mut self, b: &Body, n: u32, i: &Inst) -> Result<(), Refusal> {
+        let mut to = vec![];
+        result_places(b, b.sig(i), |k, w| to.push((k, w)))?;
+        for (k, w) in to {
+            let v = n + k as u32;
+            if (v as usize) >= self.home.len() || self.home[v as usize] == NONE {
+                continue;
+            }
+            if k > 0 && b.insts.get(v as usize).is_none_or(|x| x.op != Op::Second) {
+                continue;
+            }
+            let ty = b.insts[v as usize].ty;
+            match w {
+                Where::Int(reg) => self.put_int(v, ty, reg),
+                Where::Float(fp) => self.put_float(v, ty, fp),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn edge(&mut self, b: &Body, u: &Unit, to: u32, args: &[u32], before: u32) {
+        let first = b.blocks[to as usize].start + before;
+        let clash = args
+            .iter()
+            .enumerate()
+            .any(|(k, &r)| matches!(Ref(r).kind(), Kind::Value(v) if v >= first && v < first + k as u32));
+        let mut waits = vec![];
+        for k in 0..args.len() {
+            waits.push(self.wait_base + 16 * k as u32);
+        }
+        if clash {
+            for (k, &r) in args.iter().enumerate() {
+                let ty = b.insts.get(first as usize + k).map_or(Ty::I64, |x| x.result());
+                self.copy_ref_to(b, u, Ref(r), waits[k], ty);
+            }
+        }
+        for (k, &r) in args.iter().enumerate() {
+            if Ref(r) == Ref::value(first + k as u32) {
+                continue;
+            }
+            let ty = b.insts.get(first as usize + k).map_or(Ty::I64, |x| x.result());
+            let dst = self.home[first as usize + k] as i64;
+            if clash {
+                let src = waits[k] as i64;
+                if ty == Ty::V128 {
+                    self.load_at(Asz::X, X12, SP, src);
+                    self.load_at(Asz::X, X13, SP, src + 8);
+                    self.store_at(Asz::X, X12, SP, dst);
+                    self.store_at(Asz::X, X13, SP, dst + 8);
+                } else {
+                    self.load_at(Asz::X, X12, SP, src);
+                    self.store_at(Asz::X, X12, SP, dst);
+                }
+            } else {
+                self.copy_ref_to(b, u, Ref(r), self.home[first as usize + k], ty);
+            }
+        }
+    }
+
+    fn copy_ref_to(&mut self, b: &Body, u: &Unit, r: Ref, dest: u32, ty: Ty) {
+        let d = dest as i64;
+        if ty == Ty::V128 {
+            if let Kind::Value(v) = r.kind() {
+                let s = self.home[v as usize] as i64;
+                self.load_at(Asz::X, X12, SP, s);
+                self.load_at(Asz::X, X13, SP, s + 8);
+                self.store_at(Asz::X, X12, SP, d);
+                self.store_at(Asz::X, X13, SP, d + 8);
+            }
+        } else {
+            if let Kind::Value(v) = r.kind() {
+                let s = self.home[v as usize] as i64;
+                if s != d {
+                    self.load_at(Asz::X, X12, SP, s);
+                    self.store_at(Asz::X, X12, SP, d);
+                }
+            } else {
+                self.get(b, u, r, X12);
+                self.store_at(Asz::X, X12, SP, d);
+            }
+        }
+    }
+}
+
+fn int_cond(c: Cond) -> Ac {
+    match c {
+        Cond::Eq => Ac::Eq,
+        Cond::Ne => Ac::Ne,
+        Cond::ULt => Ac::Lo,
+        Cond::ULe => Ac::Ls,
+        Cond::UGt => Ac::Hi,
+        Cond::UGe => Ac::Hs,
+        Cond::SLt => Ac::Lt,
+        Cond::SLe => Ac::Le,
+        Cond::SGt => Ac::Gt,
+        _ => Ac::Ge,
+    }
+}

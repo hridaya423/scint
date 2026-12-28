@@ -6,10 +6,12 @@ Makes machine code for unoptimized crates in place of LLVM. rustc loads it as a 
 
 ## Native backend tests
 
-The experimental Windows x64 backend emits COFF objects and unwind records for supported functions.
-It delegates crates with debug information to LLVM. This covers Cargo's default debug profile.
-The Windows test repeats the Rust/C probe without debug information to exercise code generation for
-dependencies built with debug data disabled. The Apple Silicon plugin currently delegates to LLVM.
+The emitter shares the optimizer, symbol handling and debug conversion across hosts.
+The x86-64 backend writes ELF on Linux and COFF on Windows. The Apple Silicon backend
+writes Mach-O with compact unwind records and DWARF. Unsupported calling conventions,
+operations or debug settings fall back to LLVM. On Apple Silicon the development backend
+accepts unpacked and embedded debug information. Windows currently requires debug
+information to be off for custom code generation.
 
 Use the same Rust 1.100.0 compiler and rustc-dev libraries to build and test a plugin. The commands
 below use Bash, including Git Bash on Windows. Run them from the repository root with a fresh output
@@ -19,9 +21,10 @@ directory. Keep test plugins separate from installed toolchains.
 rustup component add rustc-dev llvm-tools --toolchain 1.100.0
 tc=$(rustc +1.100.0 --print sysroot)
 cargo=$(rustup which --toolchain 1.100.0 cargo)
+"$cargo" fetch --locked --manifest-path codegen/fill/Cargo.toml
 python3 toolchain/dist-opt/build-backend.py "$tc" "$cargo" backend --release
 python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-*
 ```
 
-Add `--require-backend` on Linux or `--no-debug-info --require-backend` on Windows
+Add `--require-backend` on Linux and Apple Silicon or `--no-debug-info --require-backend` on Windows
 to fail if LLVM compiled every function. The release build uses LLVM as a control.

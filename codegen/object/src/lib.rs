@@ -1,6 +1,8 @@
 //! Writes an ELF object for x86-64 Linux from finished functions, in one pass into one buffer: code, relocations, unwind tables,
 //! exception tables, line tables and debug info.
 mod debug;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod macho;
 mod unwind;
 #[cfg(target_os = "windows")]
 mod coff;
@@ -54,6 +56,14 @@ impl Rel {
 /// A symbol of the object. Local ones get their final number at once, the others when the number of local ones is known.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Sym(u32);
+impl Sym {
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
+    pub(crate) fn from_raw(raw: u32) -> Sym {
+        Sym(raw)
+    }
+}
 #[cfg(not(target_os = "windows"))]
 const GLOBAL: u32 = 1 << 31;
 

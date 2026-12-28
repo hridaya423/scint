@@ -25,8 +25,7 @@ pub const SECTION: &str = ".scint.form";
 
 /// Whether this compile could take part: a library that only LTO will read, or a program whose own compile does LTO.
 pub fn wanted(o: &Options, types: &[CrateType]) -> bool {
-    if cfg!(target_os = "windows") {
-        // Forms travel in ELF objects, which a COFF link cannot use; LLVM makes the whole crate instead.
+    if cfg!(target_os = "windows") || o.target_triple.tuple() == "aarch64-apple-darwin" {
         return false;
     }
     let library = matches!(types, [CrateType::Rlib]);

@@ -30,10 +30,15 @@ jobs:
           rustup component add rustc-dev llvm-tools --toolchain 1.100.0
           tc=$(rustc +1.100.0 --print sysroot)
           cargo=$(rustup which --toolchain 1.100.0 cargo)
+          "$cargo" fetch --locked --manifest-path codegen/fill/Cargo.toml
           python3 toolchain/dist-opt/build-backend.py "$tc" "$cargo" backend --release
           checks=()
-          if [[ "$RUNNER_OS" == Linux ]]; then checks+=(--require-backend); fi
+          if [[ "$RUNNER_OS" != Windows ]]; then checks+=(--require-backend); fi
           python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* "${checks[@]}"
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* --embedded-debug --require-backend
+            cargo +1.100.0 test --manifest-path codegen/object/Cargo.toml --test arm64
+          fi
+          if [[ "$RUNNER_OS" != Linux ]]; then
             python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* --no-debug-info --require-backend
           fi

@@ -13,6 +13,7 @@ unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_BUILD_D
 rustup component add --toolchain 1.100.0 rust-src llvm-tools clippy rustfmt rust-docs
 stock=$(rustc +1.100.0 --print sysroot)
 work=$(realpath -m "$1")
+cargo +1.100.0 fetch --locked --manifest-path "$repo/codegen/fill/Cargo.toml"
 bash "$here/prepare-sources.sh" "$work"
 export SCINT_RUST_SRC=$work/rust WILD_SRC=$work/wild TRAINING_DIR=$work/training
 export SCINT_BUILD_DIR=$work/rust/build/pgo WILD_LD=$work/tools/release/wild

@@ -4,6 +4,25 @@ use crate::*;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
+/// Where `Tables` writes its sections and relocations.
+pub(crate) trait Sink {
+    fn section(&mut self, name: &'static str, data: &[u8], rels: &[Rel]) -> Sym;
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) struct ElfSink<'a>(pub(crate) &'a mut Object);
+#[cfg(not(target_os = "windows"))]
+impl Sink for ElfSink<'_> {
+    fn section(&mut self, name: &'static str, data: &[u8], rels: &[Rel]) -> Sym {
+        let n = self.0.name(&[".rela", name]);
+        let s = self.0.section_of(n, PROGBITS, if name == ".debug_str" { 0x30 } else { 0 }, 1, &[data], &|o| rels.iter().for_each(|r| r.write(o)));
+        if name == ".debug_str" {
+            self.0.heads[s as usize].entry = 1;
+        }
+        self.0.section_symbol(s)
+    }
+}
+
 /// Names come from the compiler, not from outside, so a fast hash is enough: multiply and rotate, eight bytes at a time.
 #[derive(Default)]
 struct Quick(u64);
@@ -718,7 +737,11 @@ impl Tables {
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub fn finish(mut self, o: &mut Object, types: &[(u32, Arc<Type>)], spaces: &[(u32, Arc<Space>)]) {
+    pub fn finish(self, o: &mut Object, types: &[(u32, Arc<Type>)], spaces: &[(u32, Arc<Space>)]) {
+        self.finish_into(&mut ElfSink(o), types, spaces);
+    }
+
+    pub(crate) fn finish_into<S: Sink>(mut self, sink: &mut S, types: &[(u32, Arc<Type>)], spaces: &[(u32, Arc<Space>)]) {
         // The functions' entries go behind the unit's own and the tree, which are made now.
         let (mut own, own_rels, own_strings, own_entries) =
             (std::mem::take(&mut self.info), std::mem::take(&mut self.info_rels), std::mem::take(&mut self.string_at), std::mem::take(&mut self.entry_at));
@@ -730,14 +753,6 @@ impl Tables {
         self.info.extend_from_slice(&[0; 24]);
         let places = self.tree(types, spaces);
         let n = self.info.len() as u32;
-        let mut add = |name: &str, data: &[&[u8]], rels: &dyn Fn(&mut Vec<u8>)| {
-            let n = o.name(&[".rela", name]);
-            let s = o.section_of(n, PROGBITS, if name == ".debug_str" { 0x30 } else { 0 }, 1, data, rels);
-            if name == ".debug_str" {
-                o.heads[s as usize].entry = 1;
-            }
-            o.section_symbol(s)
-        };
         let wide = if self.version < 5 { 0x0a } else { 0x1e };
         let abbreviations: &[u8] = &[
             1, 0x11, 1, 0x25, 0x0e, 0x13, 5, 3, 0x0e, 0x10, 0x17, 0x1b, 0x0e, 0x11, 1, 0x55, 0x17, 0, 0, // unit
@@ -799,8 +814,8 @@ impl Tables {
             58, 0x34, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0, 0,
             0,
         ];
-        let abbreviations = add(".debug_abbrev", &[abbreviations], &|_| {});
-        let strings = add(".debug_str", &[&self.strings], &|_| {});
+        let abbreviations = sink.section(".debug_abbrev", abbreviations, &[]);
+        let strings = sink.section(".debug_str", &self.strings, &[]);
 
         let mut h = Vec::new();
         // Shortest instruction 1, one operation each, statements by default, line base, range, first special opcode.
@@ -830,8 +845,11 @@ impl Tables {
         line.extend_from_slice(&(h.len() as u32).to_le_bytes());
         line.extend_from_slice(&h);
         close(&mut line, self.line.len());
-        let behind = |o: &mut Vec<u8>, rels: &[Rel], n: usize| rels.iter().for_each(|r| Rel { at: r.at + n as u32, ..*r }.write(o));
-        let lines = add(".debug_line", &[&line, &self.line], &|o| behind(o, &self.line_rels, line.len()));
+        let mut line_data = line;
+        line_data.extend_from_slice(&self.line);
+        let line_offset = line_data.len() - self.line.len();
+        let line_rels: Vec<Rel> = self.line_rels.iter().map(|r| Rel { at: r.at + line_offset as u32, ..*r }).collect();
+        let lines = sink.section(".debug_line", &line_data, &line_rels);
 
         let mut ranges = if self.version < 5 { vec![] } else { vec![0, 0, 0, 0, 5, 0, 8, 0, 0, 0, 0, 0] };
         let first_range = ranges.len();
@@ -840,14 +858,15 @@ impl Tables {
         if self.version >= 5 {
             close(&mut ranges, first_piece - first_range + self.pieces.len());
         }
-        let ranges = add(
-            if self.version < 5 { ".debug_ranges" } else { ".debug_rnglists" },
-            &[&ranges, &self.ranges, end, &self.pieces],
-            &|o| {
-                behind(o, &self.range_rels, first_range);
-                behind(o, &self.piece_rels, first_piece);
-            },
-        );
+        let mut ranges_data = ranges;
+        ranges_data.extend_from_slice(&self.ranges);
+        ranges_data.extend_from_slice(end);
+        ranges_data.extend_from_slice(&self.pieces);
+        let ranges_rels: Vec<Rel> = self.range_rels.iter().map(|r| Rel { at: r.at + first_range as u32, ..*r })
+            .chain(self.piece_rels.iter().map(|r| Rel { at: r.at + first_piece as u32, ..*r }))
+            .collect();
+        let ranges_name = if self.version < 5 { ".debug_ranges" } else { ".debug_rnglists" };
+        let ranges = sink.section(ranges_name, &ranges_data, &ranges_rels);
 
         let start_of = |to| match to {
             Entry::Type(k) => places.types[k as usize],
@@ -868,20 +887,27 @@ impl Tables {
             word(words + 14, strings, self.head[2] as usize),
             word(words + 26, ranges, first_range),
         ];
-        let info = add(".debug_info", &[&self.info, &own, &[0]], &|o| {
-            head.iter().chain(&self.info_rels).for_each(|r| r.write(o));
-            behind(o, &own_rels, n as usize);
-            self.string_at.iter().for_each(|&(at, s)| word(at, strings, s as usize).write(o));
-            own_strings.iter().for_each(|&(at, s)| word(at + n, strings, s as usize).write(o));
-            self.pieces_at.iter().for_each(|&(at, p)| word(at + n, ranges, first_piece + p as usize).write(o));
-        });
+        let mut info_data = Vec::with_capacity(self.info.len() + own.len() + 1);
+        info_data.extend_from_slice(&self.info);
+        info_data.extend_from_slice(&own);
+        info_data.push(0);
+        let mut info_rels = Vec::new();
+        info_rels.extend_from_slice(&head);
+        info_rels.extend_from_slice(&self.info_rels);
+        info_rels.extend(own_rels.iter().map(|r| Rel { at: r.at + n, ..*r }));
+        info_rels.extend(self.string_at.iter().map(|&(at, s)| word(at, strings, s as usize)));
+        info_rels.extend(own_strings.iter().map(|&(at, s)| word(at + n, strings, s as usize)));
+        info_rels.extend(self.pieces_at.iter().map(|&(at, p)| word(at + n, ranges, first_piece + p as usize)));
+        let info = sink.section(".debug_info", &info_data, &info_rels);
 
         let mut index = vec![0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0];
         close(&mut index, self.index.len() + 16);
-        add(".debug_aranges", &[&index, &self.index, &[0; 16]], &|o| {
-            behind(o, &self.index_rels, 16);
-            word(6, info, 0).write(o);
-        });
+        let mut aranges_data = index;
+        aranges_data.extend_from_slice(&self.index);
+        aranges_data.extend_from_slice(&[0; 16]);
+        let mut aranges_rels: Vec<Rel> = self.index_rels.iter().map(|r| Rel { at: r.at + 16, ..*r }).collect();
+        aranges_rels.push(word(6, info, 0));
+        sink.section(".debug_aranges", &aranges_data, &aranges_rels);
     }
 }
 

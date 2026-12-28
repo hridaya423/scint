@@ -576,9 +576,31 @@ impl<'tcx> Cx<'tcx> {
         self.sig_of.borrow_mut().insert(key, s);
         s
     }
+    fn arm64_darwin(&self) -> bool {
+        self.tcx.sess.target.arch.desc() == "aarch64" && self.tcx.sess.target.is_like_darwin
+    }
+    /// The Darwin ARM64 backend only handles a single integer-unit cast; aggregate casts can change
+    /// register grouping, and the form does not carry the grouping needed to split them safely.
+    fn simple_arm64_cast(&self, cast: &CastTarget) -> bool {
+        let (unit, total) = (cast.rest.unit.size.bytes(), cast.rest.total.bytes());
+        cast.prefix.is_empty()
+            && cast.rest_offset.is_none()
+            && !cast.rest.is_consecutive
+            && cast.rest.unit.kind == RegKind::Integer
+            && unit > 0
+            && unit <= 8
+            && total > 0
+            && total <= unit
+    }
     fn fill_signature(&self, abi: &FnAbi<'tcx, Ty<'tcx>>, s: &mut Signature) -> Result<(), &'static str> {
         // A refused function is still filled to its end, so its parameters need their types.
         let mut bad = Ok(());
+        let strict = self.arm64_darwin();
+        let refuse = |bad: &mut Result<(), &'static str>, why: &'static str| {
+            if strict && bad.is_ok() {
+                *bad = Err(why);
+            }
+        };
         s.conv = match abi.conv {
             CanonAbi::C => Conv::C,
             CanonAbi::Rust => Conv::Rust,
@@ -592,8 +614,14 @@ impl<'tcx> Cx<'tcx> {
                 Conv::C
             }
         };
+        if strict && !matches!(s.conv, Conv::C | Conv::Rust | Conv::Cold) {
+            refuse(&mut bad, "an unusual calling convention on arm64-darwin");
+        }
         let flag = |on: bool, f: u8| if on { f } else { 0 };
         s.flags = flag(!abi.can_unwind, NO_UNWIND) | flag(abi.c_variadic, VARIADIC) | flag(abi.ret.layout.is_uninhabited(), NO_RETURN);
+        if strict && abi.c_variadic {
+            refuse(&mut bad, "a variadic signature on arm64-darwin");
+        }
         let how = |a: &ArgAttributes| match a.arg_ext {
             ArgExtension::None => How::Plain,
             ArgExtension::Zext => How::ZExt,
@@ -647,6 +675,9 @@ impl<'tcx> Cx<'tcx> {
                 bad = bad.and(self.registers_of(t[1], how(b), &mut s.results));
             }
             PassMode::Cast { cast, .. } => {
+                if strict && !self.simple_arm64_cast(cast) {
+                    refuse(&mut bad, "an aggregate cast return on arm64-darwin");
+                }
                 s.ret = self.cast_backend_type(cast);
                 bad = bad.and(self.registers_of(s.ret, How::Plain, &mut s.results));
             }
@@ -700,6 +731,9 @@ impl<'tcx> Cx<'tcx> {
                     if *pad_i32_count > 0 {
                         return Err("padding between arguments");
                     }
+                    if strict && !self.simple_arm64_cast(cast) {
+                        refuse(&mut bad, "an aggregate cast argument on arm64-darwin");
+                    }
                     let t = self.cast_backend_type(cast);
                     s.params.push(t);
                     bad = bad.and(self.registers_of(t, How::Plain, &mut s.args));
@@ -718,6 +752,12 @@ impl<'tcx> Cx<'tcx> {
                         }
                         _ => return Err("an unusual way to pass an argument"),
                     };
+                    if strict && meta_attrs.is_some() {
+                        refuse(&mut bad, "an indirect argument with metadata on arm64-darwin");
+                    }
+                    if strict && matches!(mode, IndirectMode::OnStack) {
+                        refuse(&mut bad, "an argument passed on the stack on arm64-darwin");
+                    }
                     alone(attrs, s.args.len(), &mut s.alone, &mut s.real);
                     s.args.push(Arg { ty: form::Ty::Ptr, how, align, flags: promises(attrs), size });
                     if meta_attrs.is_some() {
@@ -1157,6 +1197,14 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
         }
         if attrs.patchable_function_entry.is_some() || attrs.instrument_fn.is_some() {
             self.llvm.set(Some("a function with a prepared entry"));
+        }
+        if self.arm64_darwin() {
+            if !attrs.target_features.is_empty() {
+                self.llvm.set(Some("target features on arm64-darwin"));
+            }
+            if attrs.flags.contains(CodegenFnAttrFlags::NAKED) {
+                self.llvm.set(Some("a naked function on arm64-darwin"));
+            }
         }
         if let Some(a) = attrs.alignment.filter(|a| a.bytes() > 16) {
             self.aligned.borrow_mut().insert(s, a.bytes() as u32);

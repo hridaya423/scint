@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--backend", type=Path, help="Load an experimental dev backend from this file")
     parser.add_argument("--require-backend", action="store_true")
     parser.add_argument("--no-debug-info", action="store_true", help="Probe dependency builds without debug information")
+    parser.add_argument("--embedded-debug", action="store_true", help="Keep debug information in the binary")
     args = parser.parse_args()
     bindir = args.sysroot.resolve() / "bin"
     cargo = bindir / ("cargo.exe" if WIN else "cargo")
@@ -78,6 +79,8 @@ debug = false
             settings = [f"-Clink-arg={root / obj}"]
             if profile == "debug" and args.no_debug_info:
                 settings.append("-Cdebuginfo=0")
+            if profile == "debug" and args.embedded_debug:
+                settings.append("-Csplit-debuginfo=off")
             if profile == "debug" and args.backend:
                 settings.append(f"-Zcodegen-backend={args.backend.resolve(strict=True)}")
                 env["RUSTC_BOOTSTRAP"] = "1"

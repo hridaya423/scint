@@ -1,0 +1,13 @@
+point Point { x: 17, y: 13 } score 540
+classify zero|small|negative small|even|small
+sum 7850
+divide Some(14) None
+floats 3.250 11.500
+wide 3464960176349625796001791
+shape Unit -> 1
+shape Pair(4, 9) -> 2308
+shape Data { name: "abcdef", values: [1, 2, 3, 4] } -> 16
+map 50 4645
+closure 43
+text [0][1][2][3][4]
+dyn 12345

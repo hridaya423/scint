@@ -49,7 +49,7 @@ def build(sysroot, cargo, output, release):
     command = [
         cargo,
         "build",
-        "--offline",
+        "--frozen",
         "--features",
         pins["codegen-features"],
         "--manifest-path",

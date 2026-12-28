@@ -20,6 +20,8 @@ extern crate rustc_symbol_mangling;
 extern crate rustc_target;
 
 mod asm;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod arm64_macho;
 mod assembler;
 mod bx;
 mod cost;
@@ -36,6 +38,8 @@ mod same;
 mod split;
 mod types;
 mod value;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+mod x86_64;
 
 use std::any::Any;
 use std::fmt::Write;
@@ -108,6 +112,15 @@ fn llvm() -> L {
     unsafe { std::mem::transmute::<(), L>(()) }
 }
 
+fn supported_target(o: &Options) -> bool {
+    match o.target_triple.tuple().as_ref() {
+        "x86_64-unknown-linux-gnu" => cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        "x86_64-pc-windows-msvc" => cfg!(all(target_os = "windows", target_arch = "x86_64")),
+        "aarch64-apple-darwin" => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        _ => false,
+    }
+}
+
 /// Why LLVM makes the whole crate, as in stock: somebody asks for its own formats, or for what we do not have.
 fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
     let c = &o.cg;
@@ -131,7 +144,8 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (lto && o.debuginfo != rustc_session::config::DebugInfo::None && !o.working_dir.path(rustc_span::RemapPathScopeComponents::DEBUGINFO).is_absolute(), "whole crate: lines with a relative directory, for LTO"),
         // Such crates want small code first, which our optimizer does not know how to weigh.
         (matches!(o.optimize, OptLevel::Size | OptLevel::SizeMin), "whole crate: opt-level s or z"),
-        (o.target_triple.tuple() != if cfg!(target_os = "windows") { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" }, "whole crate: another target"),
+        (cfg!(target_os = "macos") && o.optimize != OptLevel::No, "whole crate: optimized code on Darwin"),
+        (!supported_target(o), "whole crate: another target"),
         (cfg!(target_os = "windows") && o.debuginfo != rustc_session::config::DebugInfo::None, "whole crate: debug info on Windows"),
         (form::switch_os("FILL_LLVM").is_some(), "whole crate: FILL_LLVM"),
     ];
@@ -157,7 +171,9 @@ fn changed(o: &Options) -> Option<&'static str> {
         relax_elf_relocations remark_dir retpoline retpoline_external_thunk small_data_threshold split_dwarf_inlining split_dwarf_kind split_lto_unit src_hash_algorithm
         stack_protector time_llvm_passes tls_model trap_unreachable tune_cpu use_ctors_section use_sync_unwind verbose_asm verify_llvm_ir
         virtual_function_elimination);
-    if o.cg.split_debuginfo.is_some_and(|s| s != rustc_target::spec::SplitDebuginfo::Off) {
+    use rustc_target::spec::SplitDebuginfo;
+    // Darwin's unpacked DWARF stays in the object. The linker records its location.
+    if o.cg.split_debuginfo.is_some_and(|s| s != SplitDebuginfo::Off && !(s == SplitDebuginfo::Unpacked && o.target_triple.tuple() == "aarch64-apple-darwin")) {
         return Some("whole crate: debug info in files of its own");
     }
     let dwarf = o.cg.dwarf_version.or(o.unstable_opts.dwarf_version);
@@ -298,7 +314,7 @@ impl ExtraBackendMethods for Fill {
     fn codegen_allocator(&self, tcx: TyCtxt<'_>, name: &str, methods: &[AllocatorMethod]) -> Module {
         use rustc_ast::expand::allocator::{NO_ALLOC_SHIM_IS_UNSTABLE, default_fn_name, global_fn_name};
         use rustc_target::spec::SymbolVisibility;
-        if dumps() {
+        if dumps() || !supported_target(&tcx.sess.opts) {
             return Module::Llvm(llvm().codegen_allocator(tcx, name, methods));
         }
         let mangled = |n: &str| rustc_symbol_mangling::mangle_internal_symbol(tcx, n);
@@ -312,7 +328,14 @@ impl ExtraBackendMethods for Fill {
             SymbolVisibility::Protected => object::Reach::Protected,
             SymbolVisibility::Interposable => object::Reach::Global,
         };
-        Module::Object(emit::allocator(&all, reach))
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let result = arm64_macho::allocator(&all, reach);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let result = x86_64::allocator(&all, reach);
+        match result {
+            Ok(o) => Module::Object(o),
+            Err(_) => Module::Llvm(llvm().codegen_allocator(tcx, name, methods)),
+        }
     }
     fn compile_codegen_unit(&self, tcx: TyCtxt<'_>, name: Symbol, bitcode: bool) -> (ModuleCodegen<Module>, u64) {
         if split::is_llvms(name) {
@@ -617,7 +640,11 @@ impl WriteBackendMethods for Fill {
 }
 
 /// An object file without sections, until machine code exists.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn empty_object() -> Vec<u8> {
+    object::macho::MachO::new().finish().expect("empty Mach-O object")
+}
+#[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
 fn empty_object() -> Vec<u8> {
     let mut o = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x01\0\x3e\0\x01\0\0\0".to_vec();
     o.resize(52, 0);
