@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   cargo:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[compiler only]')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -36,7 +37,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 300
     env:
-      SCINT_PGO: "1"
+      SCINT_PGO: "0"
+      SCINT_STAGE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,11 +54,13 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Save matching private libraries for code generator builds
+        if: env.SCINT_STAGE == '2' || env.SCINT_PGO == '1'
         run: |
           cd "$HOME/honey/scint-build/rust"
           python3 "$GITHUB_WORKSPACE/scripts/package-compiler-libs.py" build/aarch64-apple-darwin "$GITHUB_WORKSPACE/scint-rustc-dev.tar.gz"
           shasum -a 256 "$GITHUB_WORKSPACE/scint-rustc-dev.tar.gz"
       - uses: actions/upload-artifact@v4
+        if: env.SCINT_STAGE == '2' || env.SCINT_PGO == '1'
         with:
           name: scint-rustc-dev-aarch64-apple-darwin
           path: scint-rustc-dev.tar.gz

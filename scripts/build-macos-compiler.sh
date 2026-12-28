@@ -26,11 +26,16 @@ git -C src/llvm-project config remote.origin.partialclonefilter blob:none
 git -C src/llvm-project fetch -q --depth=1 --filter=blob:none origin "$llvm"
 git -C src/llvm-project sparse-checkout set compiler-rt/lib/builtins compiler-rt/include compiler-rt/lib/profile
 git -C src/llvm-project checkout -q --detach "$llvm"
-cat > bootstrap.toml <<'TOML'
+rustup toolchain install 1.100.0 --profile minimal --component rustfmt --no-self-update
+stock=$(rustc +1.100.0 --print sysroot)
+cat > bootstrap.toml <<TOML
 change-id = 162423
 [llvm]
 download-ci-llvm = true
 [build]
+cargo = "$stock/bin/cargo"
+rustc = "$stock/bin/rustc"
+rustfmt = "$stock/bin/rustfmt"
 submodules = false
 extended = true
 tools = ["rustdoc", "clippy", "rustfmt", "rust-analyzer-proc-macro-srv"]
