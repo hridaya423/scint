@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -76,6 +77,10 @@ debug = false
             PATH=str(bindir) + os.pathsep + env["PATH"],
             CARGO_HOME=str(root / "home"),
         )
+        # A single codegen unit sends the entire Apple ABI probe to LLVM when
+        # one C aggregate needs fallback. Exercise cross-backend calls explicitly.
+        if args.backend and args.require_backend and sys.platform == "darwin":
+            env["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "256"
         for profile, flags in [("debug", []), ("release", ["--release"])]:
             settings = [f"-Clink-arg={root / obj}"]
             if profile == "debug" and args.no_debug_info:
