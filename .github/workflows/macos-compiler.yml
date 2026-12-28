@@ -1,0 +1,32 @@
+name: Native Scint compiler
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos-compiler]
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: macos-15
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Apple Silicon rustc, std and tools
+        run: bash scripts/build-macos-compiler.sh "$HOME/honey/scint-build"
+      - name: Collect native compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: scint-compiler-aarch64-apple-darwin
+          path: scint-compiler.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Collect bootstrap diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-log
+          path: bootstrap.log
+          if-no-files-found: ignore
