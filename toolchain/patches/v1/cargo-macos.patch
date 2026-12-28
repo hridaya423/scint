@@ -12,7 +12,7 @@ index 7899827..f65e350 100644
 +[profile.dev.package."*"]
 +debug = false
 diff --git a/crates/cargo-util/src/process_builder.rs b/crates/cargo-util/src/process_builder.rs
-index 107a484..2934049 100644
+index 107a484..712ae17 100644
 --- a/crates/cargo-util/src/process_builder.rs
 +++ b/crates/cargo-util/src/process_builder.rs
 @@ -94,7 +94,7 @@ impl fmt::Display for ProcessBuilder {
@@ -235,7 +235,7 @@ index 107a484..2934049 100644
      #[test]
      fn relative_program_is_resolved_in_the_new_folder() {
          use std::os::fd::AsRawFd;
-@@ -1162,20 +1330,25 @@ mod tests {
+@@ -1162,20 +1330,42 @@ mod tests {
              let mut builder = ProcessBuilder::new(program);
              builder.cwd(directory.path().join("a")).inherit_file(lock.clone());
              let command = builder.build_command();
@@ -247,31 +247,52 @@ index 107a484..2934049 100644
 -                let text = std::io::read_to_string(out).unwrap();
 -                assert!(child.wait().unwrap().success());
 -                text
+-            });
+-            let std = super::while_busy(|| builder.build_command().output());
+-            let std = std.map(|output| String::from_utf8(output.stdout).unwrap());
+-            assert_eq!(own.as_deref().ok(), expected, "{program}: {own:?}");
+-            assert_eq!(std.as_deref().ok(), expected, "{program}");
+-            assert_eq!(own.err().map(|e| e.raw_os_error()), std.err().map(|e| e.raw_os_error()));
 +            let own = super::spawn::piped(&command, None, &[lock.as_raw_fd()]);
-+            let own = own.map(|result| {
-+                result.map(|(child, out, _)| {
++            #[cfg(target_os = "macos")]
++            {
++                assert!(own.is_none(), "relative path must use the standard launcher: {program}");
++                let output = builder.start_streaming(&mut builder.build_command());
++                let text = output.map(|(child, out, _)| {
 +                    let text = std::io::read_to_string(out).unwrap();
 +                    assert!(child.wait().unwrap().success());
 +                    text
-+                })
-             });
-             let std = super::while_busy(|| builder.build_command().output());
-             let std = std.map(|output| String::from_utf8(output.stdout).unwrap());
--            assert_eq!(own.as_deref().ok(), expected, "{program}: {own:?}");
-+            let own_text = own.as_ref().and_then(|result| result.as_ref().ok().map(String::as_str));
-+            assert_eq!(own_text, expected, "{program}: {own:?}");
-             assert_eq!(std.as_deref().ok(), expected, "{program}");
--            assert_eq!(own.err().map(|e| e.raw_os_error()), std.err().map(|e| e.raw_os_error()));
-+            if let Some(result) = &own {
-+                assert_eq!(
-+                    result.as_ref().err().map(|e| e.raw_os_error()),
-+                    std.as_ref().err().map(|e| e.raw_os_error())
-+                );
++                });
++                assert_eq!(text.as_deref().ok(), expected, "{program}: {text:?}");
++                if let Err(err) = text {
++                    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
++                }
++            }
++            #[cfg(not(target_os = "macos"))]
++            {
++                let own = own.map(|result| {
++                    result.map(|(child, out, _)| {
++                        let text = std::io::read_to_string(out).unwrap();
++                        assert!(child.wait().unwrap().success());
++                        text
++                    })
++                });
++                let std = super::while_busy(|| builder.build_command().output());
++                let std = std.map(|output| String::from_utf8(output.stdout).unwrap());
++                let own_text = own.as_ref().and_then(|result| result.as_ref().ok().map(String::as_str));
++                assert_eq!(own_text, expected, "{program}: {own:?}");
++                assert_eq!(std.as_deref().ok(), expected, "{program}");
++                if let Some(result) = &own {
++                    assert_eq!(
++                        result.as_ref().err().map(|e| e.raw_os_error()),
++                        std.as_ref().err().map(|e| e.raw_os_error())
++                    );
++                }
 +            }
          }
      }
  
-@@ -1339,6 +1512,126 @@ mod tests {
+@@ -1339,6 +1529,126 @@ mod tests {
              child.wait_success();
          }
  
@@ -398,7 +419,7 @@ index 107a484..2934049 100644
          #[test]
          fn child() {
              let Ok(role) = env::var(ROLE) else {
-@@ -1354,9 +1647,30 @@ mod tests {
+@@ -1354,9 +1664,30 @@ mod tests {
                  assert!(!descriptor_is_file(fd, &directory.join("lock")));
                  return;
              }
@@ -429,7 +450,7 @@ index 107a484..2934049 100644
              if role == "replace" || role == "failed-replace" {
                  // SAFETY: This test subprocess received ownership of fd across exec.
                  let file = Arc::new(unsafe { File::from_raw_fd(fd) });
-@@ -1381,11 +1695,220 @@ mod tests {
+@@ -1381,11 +1712,220 @@ mod tests {
              }
  
              fs::write(directory.join("ready"), b"").unwrap();
@@ -653,7 +674,7 @@ index 107a484..2934049 100644
      }
  }
 diff --git a/crates/cargo-util/src/process_builder/spawn.rs b/crates/cargo-util/src/process_builder/spawn.rs
-index 1bb8ec4..2ca6c5d 100644
+index 1bb8ec4..d49dcfc 100644
 --- a/crates/cargo-util/src/process_builder/spawn.rs
 +++ b/crates/cargo-util/src/process_builder/spawn.rs
 @@ -15,10 +15,14 @@ use std::process::{ChildStderr, ChildStdout, Command, ExitStatus};
@@ -708,16 +729,15 @@ index 1bb8ec4..2ca6c5d 100644
  pub(super) struct Child(libc::pid_t);
  
  impl Child {
-@@ -75,7 +108,27 @@ pub(super) fn piped(
+@@ -75,7 +108,26 @@ pub(super) fn piped(
      if !has_path && command.get_envs().any(|(key, _)| key == "PATH") {
          return None;
      }
 -    Some(start(command, arg0, files, add_chdir))
 +    #[cfg(target_os = "macos")]
 +    {
-+        // Darwin resolves a bare program against the parent's folder before running the
-+        // chdir action, while the standard library resolves it in the child's folder.
-+        if !has_path && command.get_current_dir().is_some() {
++        // Some Darwin versions resolve even ./program before applying the chdir action.
++        if command.get_current_dir().is_some() && std::path::Path::new(command.get_program()).is_relative() {
 +            return None;
 +        }
 +        if files.iter().any(|&file| file <= 2) {
@@ -737,7 +757,7 @@ index 1bb8ec4..2ca6c5d 100644
  }
  
  fn start(
-@@ -83,6 +136,7 @@ fn start(
+@@ -83,6 +135,7 @@ fn start(
      arg0: Option<&OsStr>,
      files: &[RawFd],
      add_chdir: AddChdir,
@@ -745,7 +765,7 @@ index 1bb8ec4..2ca6c5d 100644
  ) -> io::Result<(Child, ChildStdout, ChildStderr)> {
      let text = |text: &OsStr| CString::new(text.as_bytes()).map_err(io::Error::from);
      let check = |error: libc::c_int| match error {
-@@ -116,6 +170,13 @@ fn start(
+@@ -116,6 +169,13 @@ fn start(
      let (arguments_, variables_) = (pointers(&arguments), pointers(&variables));
      let (out, far_out) = io::pipe()?;
      let (err, far_err) = io::pipe()?;
@@ -759,7 +779,7 @@ index 1bb8ec4..2ca6c5d 100644
  
      struct Actions(MaybeUninit<libc::posix_spawn_file_actions_t>);
      impl Drop for Actions {
-@@ -134,7 +195,7 @@ fn start(
+@@ -134,7 +194,7 @@ fn start(
      let mut pid = 0;
      // SAFETY: Every pointer refers to a local which outlives the calls, and both lists end with
      // null. The child gets the files by number, and their owners outlive this function.
@@ -768,7 +788,7 @@ index 1bb8ec4..2ca6c5d 100644
          let mut actions = MaybeUninit::uninit();
          check(libc::posix_spawn_file_actions_init(actions.as_mut_ptr()))?;
          let mut actions = Actions(actions);
-@@ -146,12 +207,20 @@ fn start(
+@@ -146,12 +206,20 @@ fn start(
              libc::O_RDONLY,
              0,
          ))?;
@@ -793,7 +813,7 @@ index 1bb8ec4..2ca6c5d 100644
          if let Some(folder) = &folder {
              check(add_chdir(actions, folder.as_ptr()))?;
          }
-@@ -165,14 +234,21 @@ fn start(
+@@ -165,14 +233,21 @@ fn start(
          libc::sigaddset(signals.as_mut_ptr(), libc::SIGPIPE);
          check(libc::posix_spawnattr_setsigdefault(attributes, signals.as_ptr()))?;
          check(libc::posix_spawnattr_setflags(attributes, libc::POSIX_SPAWN_SETSIGDEF as _))?;

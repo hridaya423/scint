@@ -28,5 +28,12 @@ stamp=$(git show -s --format=%cI HEAD)
 export GIT_AUTHOR_DATE="$stamp" GIT_COMMITTER_DATE="$stamp"
 export GIT_AUTHOR_NAME=Scint GIT_COMMITTER_NAME=Scint
 export GIT_AUTHOR_EMAIL=scint@users.noreply.github.com GIT_COMMITTER_EMAIL=scint@users.noreply.github.com
-revision=$(git commit-tree "$tree" -p HEAD -m "Scint $1 for $(uname -sm)")
+parent=HEAD
+if [[ $1 == rustc ]]; then
+    # Bootstrap on GitHub Actions looks up CI LLVM at HEAD^1. Keep the entire
+    # Scint compiler delta in one commit on top of the pinned upstream revision.
+    parent=$(git rev-parse HEAD^1)
+    [[ $parent == 0ef1bc386059596dada8fb65b50425aab2ea637a ]]
+fi
+revision=$(git commit-tree "$tree" -p "$parent" -m "Scint $1 for $(uname -sm)")
 git checkout -q --detach "$revision"

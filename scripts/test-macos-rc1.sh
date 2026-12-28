@@ -4,7 +4,7 @@ toolchain=${1:-scint-rc1}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/scint-mac.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-cargo "+$toolchain" -V | grep -E '^cargo 1\.100\.0 \((683074907|97c55e94c) '
+cargo "+$toolchain" -V | grep -E '^cargo 1\.100\.0 \((683074907|97c55e94c|eae2bad35) '
 rustc "+$toolchain" -vV | tee version
 grep -q '^host: aarch64-apple-darwin$' version
 if [[ $toolchain != scint-rc1 ]]; then
