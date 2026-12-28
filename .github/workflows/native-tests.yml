@@ -1,0 +1,26 @@
+name: Native platform checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos-compiler]
+permissions:
+  contents: read
+jobs:
+  native-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the native host and the shared training runner
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          python3 scripts/test-training.py
+          python3 scripts/test-native-loader.py toolchain/patches/v1/native/host_codegen_image.rs
+          python3 scripts/native-abi/check.py "$(rustc +1.100.0 --print sysroot)"

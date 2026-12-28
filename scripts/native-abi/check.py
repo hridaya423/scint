@@ -15,9 +15,8 @@ def compile_c(root):
     if not WIN:
         subprocess.run(["cc", "-O2", "-c", HERE / "calls.c", "-o", "calls.o"], cwd=root, check=True)
         return "calls.o"
-    if shutil.which("cl"):
-        command = ["cl", "/nologo", "/O2", "/MD", "/c", HERE / "calls.c"]
-    else:
+    command = ["cl", "/nologo", "/O2", "/MD", "/c", f"/Fo{root / 'calls.obj'}", HERE / "calls.c"]
+    if not shutil.which("cl"):
         vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
         vs = subprocess.check_output(
             [
@@ -33,12 +32,12 @@ def compile_c(root):
             text=True,
         ).strip()
         vcvars = Path(vs) / "VC/Auxiliary/Build/vcvars64.bat"
-        shutil.copyfile(HERE / "calls.c", root / "calls.c")
         (root / "build.cmd").write_text(
-            f'@call "{vcvars}" >nul || exit /b 1\ncl /nologo /O2 /MD /c calls.c\n'
+            f'@call "{vcvars}" >nul || exit /b 1\n{subprocess.list2cmdline(command)}\n'
         )
-        command = ["cmd.exe", "/d", "/c", "build.cmd"]
-    subprocess.run(command, cwd=root, check=True)
+        command = ["cmd.exe", "/d", "/c", root / "build.cmd"]
+    # MSVC's vctip can keep its working directory open after cl exits.
+    subprocess.run(command, cwd=HERE, check=True)
     return "calls.obj"
 
 
