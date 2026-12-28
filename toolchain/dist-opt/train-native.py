@@ -82,6 +82,19 @@ def verify_compiler(compiler, tmp, instrumented):
     print(f"verified {'instrumented' if instrumented else 'profile-use'} stage 2 compiler")
 
 
+def preflight(training, cargo):
+    for name in PROJECTS:
+        if not (training / name / ".git").exists():
+            die(f"Expected a pinned checkout at {training / name}")
+    for project, _, _ in workloads.projects(training, PROJECTS):
+        run(
+            [cargo, "metadata", "--format-version=1", "--frozen"],
+            cwd=project,
+            env=clean_env(RUSTUP_TOOLCHAIN=TOOLCHAIN, RUSTUP_AUTO_INSTALL="0"),
+            stdout=subprocess.DEVNULL,
+        )
+
+
 def main():
     if len(sys.argv) != 2:
         die("usage: python train-native.py TRAINING_DIR")
@@ -89,10 +102,7 @@ def main():
     if not (cwd / "x.py").is_file():
         die(f"run from a rustc checkout containing x.py: {cwd}")
     host, cargo, profdata = stock_tools()
-    for name in PROJECTS:
-        if not (training / name / ".git").exists():
-            die(f"Expected a pinned checkout at {training / name}")
-    list(workloads.projects(training, PROJECTS))
+    preflight(training, cargo)
     pgo = cwd.parent / "pgo"
     raw = pgo / "raw"
     if os.name == "nt" and shutil.disk_usage(cwd).free < 15 << 30:
