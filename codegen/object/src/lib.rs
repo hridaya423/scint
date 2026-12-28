@@ -7,7 +7,7 @@ mod unwind;
 #[cfg(target_os = "windows")]
 mod coff;
 #[cfg(target_os = "windows")]
-pub use coff::Object;
+pub use coff::{Checksums, Object};
 pub use debug::{Global, Member, Name, Routine, Space, Type, TypeKind, Variable, Variants, Within, keep};
 pub use unwind::{Call, Change, Pad};
 

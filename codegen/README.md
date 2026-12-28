@@ -10,8 +10,9 @@ The emitter shares the optimizer, symbol handling and debug conversion across ho
 The x86-64 backend writes ELF on Linux and COFF on Windows. The Apple Silicon backend
 writes Mach-O with compact unwind records and DWARF. Unsupported calling conventions,
 operations or debug settings fall back to LLVM. On Apple Silicon the development backend
-accepts unpacked and embedded debug information. Windows currently requires debug
-information to be off for custom code generation.
+accepts unpacked and embedded debug information. On Windows it writes CodeView line tables for
+`debug = "line-tables-only"` and also supports builds without debug information. Full
+Windows debug information still requires LLVM.
 
 Use the same Rust 1.100.0 compiler and rustc-dev libraries to build and test a plugin. The commands
 below use Bash, including Git Bash on Windows. Run them from the repository root with a fresh output
@@ -26,5 +27,5 @@ python3 toolchain/dist-opt/build-backend.py "$tc" "$cargo" backend --release
 python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-*
 ```
 
-Add `--require-backend` on Linux and Apple Silicon or `--no-debug-info --require-backend` on Windows
-to fail if LLVM compiled every function. The release build uses LLVM as a control.
+Add `--require-backend` to fail if LLVM compiled every function.
+Use `--no-debug-info` to test dependency builds. The release build uses LLVM as a control.

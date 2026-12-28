@@ -315,7 +315,7 @@ impl<'tcx> Cx<'tcx> {
         // A closure's own arguments do not count.
         let args = instance.args.truncate_to(tcx, tcx.generics_of(around));
         let mut short = String::new();
-        push_item_name(tcx, id, false, &mut short);
+        push_item_name(tcx, id, cfg!(target_os = "windows"), &mut short);
         push_generic_args(tcx, tcx.normalize_erasing_regions(self.typing_env(), ty::Unnormalized::new_wip(args)), &mut short);
         let bare = tcx.sess.opts.debuginfo == DebugInfo::LineTablesOnly;
         // A method stands in its type, a method of a trait in the namespace of its `impl`.
@@ -332,7 +332,7 @@ impl<'tcx> Cx<'tcx> {
             name: object::keep(tcx.symbol_name(instance).name),
             short: Name::from(&*short),
             file,
-            line: if bare { 0 } else { line },
+            line: if bare && !cfg!(target_os = "windows") { 0 } else { line },
             within,
             result: (self.full() && !abi.ret.is_ignore()).then(|| self.number_of(abi.ret.layout.ty)),
             params: if self.full() { self.params(around, args) } else { Vec::new() },

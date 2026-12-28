@@ -83,6 +83,8 @@ pub(crate) trait Writer {
 
     fn new(debug: Option<(u8, [&str; 3])>) -> Result<Self, String>
     where Self: Sized;
+    #[cfg(windows)]
+    fn set_checksums(&mut self, checksums: object::Checksums);
     fn set_personality(&mut self, sym: Self::Sym, name: &str) -> Result<(), String>;
     fn symbol(&mut self, name: &str, reach: Reach, kind: OutKind) -> Result<Self::Sym, String>;
     fn thread_symbol(&mut self, name: &str, reach: Reach) -> Result<Self::Sym, String>;
@@ -224,9 +226,6 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
         if !unit.raw.is_empty() {
             return Err("assembly on Windows".into());
         }
-        if unit.debug.is_some() {
-            return Err("debug info on Windows".into());
-        }
         for n in &unit.symbols {
             if n.kind == Kind::Thread {
                 return Err("thread-local data on Windows".into());
@@ -265,6 +264,8 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
         })
         .collect();
     let table = Table { places: std::mem::take(&mut unit.places), watched: std::mem::take(&mut unit.watched) };
+    #[cfg(windows)]
+    let checksums = std::mem::take(&mut unit.checksums);
     let unit = &unit;
     let mut s = Symbols::<B::Out> { unit, hidden, defined: unit.symbols.iter().map(|n| n.data.is_some()).collect(), made: vec![None; unit.symbols.len()], library: Default::default(), same: vec![] };
     for sym in unit.functions.iter().map(|f| f.sym).chain(unit.raw.iter().map(|r| r.sym)) {
@@ -272,6 +273,8 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     }
     let dbg_opt = unit.debug.as_ref().map(|(v, d)| (*v, [d[0].as_str(), d[1].as_str(), d[2].as_str()]));
     let mut o = <B::Out as Writer>::new(dbg_opt)?;
+    #[cfg(windows)]
+    o.set_checksums(checksums);
     let mut debug = Debug { unit, table, files: vec![None; unit.scopes.len()], lines: Vec::new(), nodes: Vec::new(), count: 0, pieces: Vec::new(), node_of: Default::default(), found: Vec::new(), rank: Default::default(), places: Vec::new() };
 
     if let Some(p) = unit.symbols.iter().position(|n| n.name == "rust_eh_personality") {
@@ -567,13 +570,17 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
         let (mut routine, mut blocks, mut variables) = (None, Vec::new(), Vec::new());
         if unit.debug.is_some() {
             debug.trace(&mut o, f.scope, &lines, prologue, code.len() as u32);
-            debug.variables(&mut o, b, size, &slots);
-            (blocks, variables) = debug.blocks(&mut o);
-            // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
-            // then shows its symbol's full name.
-            let bare = |s: u32| matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0) && !b.place.iter().filter(|p| **p != 0).map(|&p| &debug.table.places[p as usize]).any(|p| p.inlined_at != 0);
-            let shown = f.scope.filter(|&s| !bare(s));
-            routine = debug.routine(&mut o, shown);
+            if cfg!(windows) {
+                routine = debug.routine(&mut o, f.scope);
+            } else {
+                debug.variables(&mut o, b, size, &slots);
+                (blocks, variables) = debug.blocks(&mut o);
+                // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
+                // then shows its symbol's full name.
+                let bare = |s: u32| matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0) && !b.place.iter().filter(|p| **p != 0).map(|&p| &debug.table.places[p as usize]).any(|p| p.inlined_at != 0);
+                let shown = f.scope.filter(|&s| !bare(s));
+                routine = debug.routine(&mut o, shown);
+            }
         }
         let debug_out = unit.debug.is_some().then(|| DebugOut { routine, lines: &debug.lines, blocks: &blocks, variables: &variables, pieces: &debug.pieces, places: &debug.places });
         o.function(sym, name, f.align, code, &rels, &calls, &frame, debug_out)?;

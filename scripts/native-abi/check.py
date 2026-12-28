@@ -1,6 +1,7 @@
 """Exercise C and Rust ABI boundaries against one complete native toolchain."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -99,6 +100,10 @@ debug = false
                 if why == "ours"
             )
             print(f"{profile} Scint functions emitted {emitted}")
+            if WIN and emitted and profile == "debug" and not args.no_debug_info:
+                checksum = hashlib.sha256((root / "src/main.rs").read_bytes()).digest()
+                if checksum not in exe.with_suffix(".pdb").read_bytes():
+                    raise RuntimeError("Missing source checksum in the linked PDB")
             if profile == "debug" and args.backend and not lines:
                 raise RuntimeError("Requested backend did not record a code generation decision")
             if profile == "debug" and args.require_backend and not emitted:

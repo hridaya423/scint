@@ -1,5 +1,5 @@
-//! Writes a COFF object for x86-64 Windows from finished functions: code, data, relocations, and the `.pdata`/`.xdata`
-//! unwind tables that the Windows unwinder needs. Debug information (DWARF or CodeView) is not written here.
+//! Writes a COFF object for x86-64 Windows from finished functions: code, data, relocations, the `.pdata`/`.xdata`
+//! unwind tables that the Windows unwinder needs, and CodeView line tables for `-Cdebuginfo=line-tables-only`.
 use crate::*;
 
 const COFF_CODE: u32 = 0x0000_0020;
@@ -9,6 +9,7 @@ const COFF_EXEC: u32 = 0x2000_0000;
 const COFF_READ: u32 = 0x4000_0000;
 const COFF_WRITE: u32 = 0x8000_0000;
 const COFF_COMDAT: u32 = 0x0000_1000;
+const COFF_DISCARDABLE: u32 = 0x0200_0000;
 
 const SELECT_NODUP: u8 = 1;
 const SELECT_ANY: u8 = 2;
@@ -20,12 +21,28 @@ const STORAGE_STATIC: u8 = 3;
 const REL_ADDR64: u16 = 1;
 const REL_ADDR32NB: u16 = 3;
 const REL_REL32: u16 = 4;
+const REL_SECTION: u16 = 10;
+const REL_SECREL: u16 = 11;
+
+const DEBUG_S_SYMBOLS: u32 = 0xf1;
+const DEBUG_S_LINES: u32 = 0xf2;
+const DEBUG_S_STRINGTABLE: u32 = 0xf3;
+const DEBUG_S_FILECHKSMS: u32 = 0xf4;
+
+const S_END: u16 = 0x0006;
+const S_LPROC32: u16 = 0x110f;
+
+const CHECKSUM_MD5: u8 = 1;
+const CHECKSUM_SHA1: u8 = 2;
+const CHECKSUM_SHA256: u8 = 3;
 
 #[derive(Clone, Copy)]
 enum CK {
     Addr64,
     Addr32Nb,
     Rel32,
+    Section,
+    Secrel,
 }
 
 #[derive(Clone, Copy)]
@@ -60,11 +77,31 @@ struct S {
     section_of: Option<u32>,
 }
 
+struct DebugFunction {
+    text: u32,
+    name: String,
+    size: u32,
+    lines: Vec<Line>,
+}
+
+pub type Checksums = std::collections::HashMap<std::sync::Arc<str>, Option<(u8, Vec<u8>)>>;
+
+struct Debug {
+    directory: String,
+    files: Vec<String>,
+    file_of: std::collections::HashMap<String, u32>,
+    checksums: Checksums,
+    routines: Vec<String>,
+    routine_of: std::collections::HashMap<usize, u32>,
+    functions: Vec<DebugFunction>,
+}
+
 pub struct Object {
     secs: Vec<Sec>,
     syms: Vec<S>,
     data_defs: Vec<u32>,
     error: Option<String>,
+    debug: Option<Debug>,
 }
 
 fn align_bits(align: u32) -> u32 {
@@ -161,9 +198,57 @@ fn unwind_info(f: &Function, fail: &mut dyn FnMut(&str)) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn push_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn subsection(out: &mut Vec<u8>, kind: u32, payload: &[u8]) -> u32 {
+    let len = (payload.len() + 3) & !3;
+    push_u32(out, kind);
+    push_u32(out, len as u32);
+    let at = out.len() as u32;
+    out.extend_from_slice(payload);
+    out.resize(out.len() + (len - payload.len()), 0);
+    at
+}
+
+fn record(kind: u16, payload: &[u8]) -> Vec<u8> {
+    let len = (payload.len() + 4 + 3) & !3;
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&((len - 2) as u16).to_le_bytes());
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(payload);
+    out.resize(len, 0);
+    out
+}
+
+fn debug_path(path: &str, directory: &str) -> String {
+    let b = path.as_bytes();
+    let absolute = path.starts_with('/') || path.starts_with('\\') || (b.len() >= 2 && b[1] == b':');
+    if absolute || directory.is_empty() {
+        path.to_string()
+    } else {
+        format!("{}\\{}", directory.trim_end_matches(['\\', '/']), path.trim_start_matches(['\\', '/']))
+    }
+}
+
 impl Object {
-    pub fn new(_debug: Option<(u8, [&str; 3])>) -> Object {
-        Object { secs: Vec::new(), syms: Vec::new(), data_defs: Vec::new(), error: None }
+    pub fn new(debug: Option<(u8, [&str; 3])>) -> Object {
+        Object {
+            secs: Vec::new(),
+            syms: Vec::new(),
+            data_defs: Vec::new(),
+            error: None,
+            debug: debug.map(|(_, d)| Debug {
+                directory: d[2].to_string(),
+                files: Vec::new(),
+                file_of: Default::default(),
+                checksums: Default::default(),
+                routines: Vec::new(),
+                routine_of: Default::default(),
+                functions: Vec::new(),
+            }),
+        }
     }
     pub fn error(&self) -> Option<String> {
         self.error.clone()
@@ -178,13 +263,20 @@ impl Object {
         self.syms.push(S { name: name.to_string(), reach, defined: None, func: false, section_of: None });
         n
     }
-    fn add_section(&mut self, name: &str, chars: u32, align: u32, data: Vec<u8>, rels: Vec<CRel>, selection: u8, assoc: Option<u32>) -> u32 {
+    fn add_section_kind(&mut self, name: &str, chars: u32, align: u32, data: Vec<u8>, rels: Vec<CRel>, selection: u8, assoc: Option<u32>, comdat: bool) -> u32 {
         let idx = self.secs.len() as u32;
         let sym = self.add_sym_raw(name, Reach::Local);
         self.syms[sym as usize].section_of = Some(idx);
         let assoc = assoc.unwrap_or(idx);
-        self.secs.push(Sec { name: name.to_string(), chars: chars | COFF_COMDAT | align_bits(align), align, data, rels, selection, assoc, section_sym: sym, name_off: 0 });
+        let comdat = if comdat { COFF_COMDAT } else { 0 };
+        self.secs.push(Sec { name: name.to_string(), chars: chars | comdat | align_bits(align), align, data, rels, selection, assoc, section_sym: sym, name_off: 0 });
         idx
+    }
+    fn add_section(&mut self, name: &str, chars: u32, align: u32, data: Vec<u8>, rels: Vec<CRel>, selection: u8, assoc: Option<u32>) -> u32 {
+        self.add_section_kind(name, chars, align, data, rels, selection, assoc, true)
+    }
+    fn add_plain_section(&mut self, name: &str, chars: u32, align: u32, data: Vec<u8>, rels: Vec<CRel>) -> u32 {
+        self.add_section_kind(name, chars, align, data, rels, 0, None, false)
     }
     fn section_symbol(&self, idx: u32) -> Sym {
         Sym(self.secs[idx as usize].section_sym)
@@ -251,6 +343,12 @@ impl Object {
             s.defined = Some((text, 0, f.code.len() as u32));
             s.func = true;
         }
+        if let Some(d) = &mut self.debug {
+            if !f.lines.is_empty() {
+                let name = f.routine.and_then(|r| d.routines.get(r as usize).cloned()).unwrap_or_else(|| f.name.to_string());
+                d.functions.push(DebugFunction { text, name, size: f.code.len() as u32, lines: f.lines.to_vec() });
+            }
+        }
         if f.frame.is_empty() && f.calls.is_empty() {
             return;
         }
@@ -280,11 +378,31 @@ impl Object {
         ];
         self.add_section(".pdata", COFF_IDATA | COFF_READ, 4, vec![0u8; 12], prels, SELECT_ASSOC, Some(text));
     }
-    pub fn file(&mut self, _path: &str) -> u32 {
-        0
+    pub fn set_checksums(&mut self, checksums: Checksums) {
+        if let Some(debug) = &mut self.debug {
+            debug.checksums = checksums;
+        }
     }
-    pub fn routine(&mut self, _r: &std::sync::Arc<Routine>) -> u32 {
-        0
+    pub fn file(&mut self, path: &str) -> u32 {
+        let Some(d) = &mut self.debug else { return 0 };
+        if let Some(&i) = d.file_of.get(path) {
+            return i;
+        }
+        let i = d.files.len() as u32;
+        d.files.push(path.to_string());
+        d.file_of.insert(path.to_string(), i);
+        i
+    }
+    pub fn routine(&mut self, r: &std::sync::Arc<Routine>) -> u32 {
+        let Some(d) = &mut self.debug else { return 0 };
+        let key = std::sync::Arc::as_ptr(r) as usize;
+        if let Some(&i) = d.routine_of.get(&key) {
+            return i;
+        }
+        let i = d.routines.len() as u32;
+        d.routines.push(r.short.text.to_string());
+        d.routine_of.insert(key, i);
+        i
     }
     pub fn global(&mut self, _g: Global, _sym: Sym) {}
     pub fn scripts(&mut self, _bytes: &[u8]) {
@@ -331,6 +449,115 @@ impl Object {
         Section(0)
     }
 
+    fn add_debug_sections(&mut self) {
+        let Some(debug) = self.debug.take() else { return };
+        if debug.functions.is_empty() && debug.files.is_empty() {
+            return;
+        }
+        let mut paths = debug.files.iter().map(|p| debug_path(p, &debug.directory)).collect::<Vec<_>>();
+        let mut strtab: Vec<u8> = vec![0];
+        let mut checks: Vec<u8> = Vec::new();
+        let mut check_off = vec![0u32; paths.len()];
+        for (i, p) in paths.iter_mut().enumerate() {
+            let off = strtab.len() as u32;
+            strtab.extend_from_slice(p.as_bytes());
+            strtab.push(0);
+            check_off[i] = checks.len() as u32;
+            checks.extend_from_slice(&off.to_le_bytes());
+            let (kind, hash): (u8, &[u8]) = debug.checksums.get(debug.files[i].as_str()).and_then(|c| c.as_ref()).and_then(|(kind, bytes)| {
+                let len = match *kind {
+                    CHECKSUM_MD5 => 16,
+                    CHECKSUM_SHA1 => 20,
+                    CHECKSUM_SHA256 => 32,
+                    _ => return None,
+                };
+                (bytes.len() == len).then(|| (*kind, bytes.as_slice()))
+            }).unwrap_or((0, &[]));
+            checks.push(hash.len() as u8);
+            checks.push(kind);
+            checks.extend_from_slice(hash);
+            while checks.len() % 4 != 0 {
+                checks.push(0);
+            }
+        }
+        let mut global = Vec::new();
+        global.extend_from_slice(&4u32.to_le_bytes());
+        subsection(&mut global, DEBUG_S_FILECHKSMS, &checks);
+        subsection(&mut global, DEBUG_S_STRINGTABLE, &strtab);
+        self.add_plain_section(".debug$S", COFF_IDATA | COFF_READ | COFF_DISCARDABLE, 4, global, Vec::new());
+
+        for f in debug.functions {
+            if f.lines.is_empty() {
+                continue;
+            }
+            let mut lines: std::collections::BTreeMap<u32, Vec<(u32, u32)>> = Default::default();
+            for l in &f.lines {
+                if l.line == 0 || l.at >= f.size {
+                    continue;
+                }
+                if (l.file as usize) >= check_off.len() {
+                    continue;
+                }
+                lines.entry(l.file).or_default().push((l.at, l.line));
+            }
+            if lines.is_empty() {
+                continue;
+            }
+            for v in lines.values_mut() {
+                v.sort_by_key(|x| x.0);
+                v.dedup_by_key(|x| x.0);
+            }
+            let earliest = lines.iter().flat_map(|(&f, v)| v.first().map(|&(at, line)| (at, f, line))).min();
+            if let Some((at, f, line)) = earliest {
+                if at > 0 {
+                    let v = lines.get_mut(&f).unwrap();
+                    v.insert(0, (0, line));
+                }
+            }
+            let mut rec = Vec::new();
+            push_u32(&mut rec, 0);
+            push_u32(&mut rec, 0);
+            push_u32(&mut rec, 0);
+            push_u32(&mut rec, f.size);
+            push_u32(&mut rec, 0);
+            push_u32(&mut rec, 0);
+            push_u32(&mut rec, 0);
+            push_u32(&mut rec, 0);
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            rec.push(0);
+            rec.extend_from_slice(f.name.as_bytes());
+            rec.push(0);
+            let mut syms = record(S_LPROC32, &rec);
+            syms.extend_from_slice(&record(S_END, &[]));
+            let mut body = Vec::new();
+            push_u32(&mut body, 0);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            push_u32(&mut body, f.size);
+            for (&file, v) in &lines {
+                push_u32(&mut body, check_off[file as usize]);
+                push_u32(&mut body, v.len() as u32);
+                push_u32(&mut body, 12 + 8 * v.len() as u32);
+                for &(at, line) in v {
+                    push_u32(&mut body, at);
+                    push_u32(&mut body, line);
+                }
+            }
+            let mut data = Vec::new();
+            data.extend_from_slice(&4u32.to_le_bytes());
+            let sym_at = subsection(&mut data, DEBUG_S_SYMBOLS, &syms);
+            let lines_at = subsection(&mut data, DEBUG_S_LINES, &body);
+            let tsym = self.section_symbol(f.text).0;
+            let rels = vec![
+                CRel { at: sym_at + 32, kind: CK::Secrel, sym: tsym, add: 0 },
+                CRel { at: sym_at + 36, kind: CK::Section, sym: tsym, add: 0 },
+                CRel { at: lines_at, kind: CK::Secrel, sym: tsym, add: 0 },
+                CRel { at: lines_at + 4, kind: CK::Section, sym: tsym, add: 0 },
+            ];
+            self.add_section(".debug$S", COFF_IDATA | COFF_READ | COFF_DISCARDABLE, 4, data, rels, SELECT_ASSOC, Some(f.text));
+        }
+    }
+
     pub fn finish(mut self, _types: &[(u32, std::sync::Arc<Type>)], _spaces: &[(u32, std::sync::Arc<Space>)]) -> Vec<u8> {
         if self.syms.iter().any(|s| weak_reach(s.reach) && s.defined.is_none() && s.section_of.is_none()) {
             self.fail("an undefined weak reference on Windows");
@@ -349,6 +576,7 @@ impl Object {
             let sec = self.add_section(".data", COFF_IDATA | COFF_READ | COFF_WRITE, 8, vec![0u8; 8], rel, selection, None);
             self.syms[sym as usize].defined = Some((sec, 0, 8));
         }
+        self.add_debug_sections();
 
         if self.error.is_none() {
             if let Some(sec) = self.secs.iter().find(|s| s.rels.len() > 0xffff) {
@@ -381,6 +609,22 @@ impl Object {
                         if at + 4 <= s.data.len() {
                             let v = (r.add + 4) as i32;
                             s.data[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    CK::Secrel => {
+                        if at + 4 <= s.data.len() {
+                            s.data[at..at + 4].copy_from_slice(&(r.add as u32).to_le_bytes());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    CK::Section => {
+                        if at + 2 <= s.data.len() {
+                            s.data[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
                             true
                         } else {
                             false
@@ -480,6 +724,8 @@ impl Object {
                     CK::Addr64 => REL_ADDR64,
                     CK::Addr32Nb => REL_ADDR32NB,
                     CK::Rel32 => REL_REL32,
+                    CK::Section => REL_SECTION,
+                    CK::Secrel => REL_SECREL,
                 };
                 r.extend_from_slice(&rel.at.to_le_bytes());
                 r.extend_from_slice(&rec_index[rel.sym as usize].to_le_bytes());

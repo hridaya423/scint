@@ -110,6 +110,10 @@ impl Writer for Object {
     fn new(debug: Option<(u8, [&str; 3])>) -> Result<Self, String> {
         Ok(Object::new(debug))
     }
+    #[cfg(windows)]
+    fn set_checksums(&mut self, checksums: object::Checksums) {
+        Object::set_checksums(self, checksums);
+    }
     fn set_personality(&mut self, sym: Self::Sym, _name: &str) -> Result<(), String> {
         Object::personality(self, sym);
         Ok(())

@@ -91,6 +91,8 @@ pub struct Unit {
     pub scripts: Vec<u8>,
     /// DWARF's version, then producer, name and directory of the unit, if debug info is wanted.
     pub debug: Option<(u8, [String; 3])>,
+    #[cfg(windows)]
+    pub checksums: object::Checksums,
     /// Why LLVM has to make it.
     pub refused: Option<String>,
     pub nanoseconds: u64,
@@ -146,7 +148,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (matches!(o.optimize, OptLevel::Size | OptLevel::SizeMin), "whole crate: opt-level s or z"),
         (cfg!(target_os = "macos") && o.optimize != OptLevel::No, "whole crate: optimized code on Darwin"),
         (!supported_target(o), "whole crate: another target"),
-        (cfg!(target_os = "windows") && o.debuginfo != rustc_session::config::DebugInfo::None, "whole crate: debug info on Windows"),
+        (cfg!(windows) && !matches!(o.debuginfo, rustc_session::config::DebugInfo::None | rustc_session::config::DebugInfo::LineTablesOnly), "whole crate: debug info on Windows"),
         (form::switch_os("FILL_LLVM").is_some(), "whole crate: FILL_LLVM"),
     ];
     reasons.iter().find(|r| r.0).map(|r| r.1).or_else(|| changed(o))
@@ -481,6 +483,8 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
         raw: cx.raw.take(),
         globals: cx.globals.take(),
         scripts: cx.scripts.take(),
+        #[cfg(windows)]
+        checksums: cx.checksums.take(),
         debug: (tcx.sess.opts.debuginfo != rustc_session::config::DebugInfo::None).then(|| {
             use rustc_span::RemapPathScopeComponents;
             let main = tcx.sess.local_crate_source_file().map_or_else(|| tcx.crate_name(LOCAL_CRATE).to_string(), |f| f.path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy().into_owned());

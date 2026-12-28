@@ -168,6 +168,8 @@ pub struct Cx<'tcx> {
     /// The last one asked for: scope, call, position, number.
     pub last_place: Cell<(u32, u32, u32, u32)>,
     pub scopes: RefCell<Vec<Scope>>,
+    #[cfg(windows)]
+    pub checksums: RefCell<object::Checksums>,
     /// Names as text, by the address of the file, which the source map keeps alive.
     pub files: RefCell<FxHashMap<*const rustc_span::SourceFile, std::sync::Arc<str>>>,
     /// For the debugger.
@@ -254,6 +256,8 @@ impl<'tcx> Cx<'tcx> {
             last_call: Cell::new((0, 0)),
             last_place: Cell::new((u32::MAX, 0, 0, 0)),
             scopes: Default::default(),
+            #[cfg(windows)]
+            checksums: Default::default(),
             files: Default::default(),
             world: RefCell::new(crate::types::World::take(tcx)),
             used: Default::default(),
@@ -276,7 +280,23 @@ impl<'tcx> Cx<'tcx> {
     pub fn file_name(&self, f: &rustc_span::SourceFile) -> std::sync::Arc<str> {
         self.files.borrow_mut().entry(f).or_insert_with(|| {
             let own = self.tcx.sess.psess.source_map().working_dir().path(rustc_span::RemapPathScopeComponents::DEBUGINFO);
-            path_for_debug(&f.name, own).into()
+            let path: std::sync::Arc<str> = path_for_debug(&f.name, own).into();
+            #[cfg(windows)]
+            {
+                use rustc_span::SourceFileHashAlgorithm as Hash;
+                let kind = match f.src_hash.kind {
+                    Hash::Md5 => Some(1),
+                    Hash::Sha1 => Some(2),
+                    Hash::Sha256 => Some(3),
+                    Hash::Blake3 => None,
+                };
+                let checksum = kind.map(|k| (k, f.src_hash.hash_bytes().to_vec()));
+                // Two different sources can be remapped to the same debug path.
+                self.checksums.borrow_mut().entry(path.clone()).and_modify(|old| {
+                    if *old != checksum { *old = None; }
+                }).or_insert(checksum);
+            }
+            path
         }).clone()
     }
     pub fn shape(&self, s: Shape) -> T {
