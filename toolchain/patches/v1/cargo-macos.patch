@@ -856,10 +856,56 @@ index b9ebfd6..c25da3f 100644
      if let Some(code) = cargo::compiler::native_link_driver::enter_cli() {
          std::process::exit(code);
 diff --git a/src/compiler/action_cache.rs b/src/compiler/action_cache.rs
-index a31f8c2..adf26bc 100644
+index a31f8c2..9c62428 100644
 --- a/src/compiler/action_cache.rs
 +++ b/src/compiler/action_cache.rs
-@@ -4245,7 +4245,11 @@ impl Action {
+@@ -2098,19 +2098,27 @@ fn store_for(home: &Path) -> Option<Arc<Store>> {
+     Some(store)
+ }
+
+-fn is_enabled(gctx: &GlobalContext) -> bool {
+-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+-        && gctx.cli_unstable().ohm_shared_registry_cache()
++fn shared_probes_enabled(gctx: &GlobalContext) -> bool {
++    cfg!(any(
++        all(target_os = "linux", target_arch = "x86_64"),
++        target_os = "macos"
++    )) && gctx.cli_unstable().ohm_shared_registry_cache()
+         && gctx.cli_unstable().build_dir_new_layout
+         && !gctx.get_env("SCINT_ACTION_CACHE").is_ok_and(|v| v == "0")
+ }
+
++pub(crate) fn is_enabled(gctx: &GlobalContext) -> bool {
++    cfg!(all(target_os = "linux", target_arch = "x86_64")) && shared_probes_enabled(gctx)
++}
++
++/// The store and compiler fingerprint for sharing probe results, once a local cache misses.
++pub(crate) fn shared_probe_target(gctx: &GlobalContext, compiler: u64) -> Option<(PathBuf, u64)> {
++    shared_probes_enabled(gctx)
++        .then(|| (gctx.home().as_path_unlocked().to_path_buf(), compiler))
++}
++
+ /// Where to keep compiler probe results for this compiler and environment.
+-pub(crate) fn shared_probe_path(gctx: &GlobalContext, compiler: u64) -> Option<PathBuf> {
+-    if !is_enabled(gctx) {
+-        return None;
+-    }
+-    let store = store_for(gctx.home().as_path_unlocked())?;
++pub(crate) fn shared_probe_path_for(home: &Path, compiler: u64) -> PathBuf {
+     let mut hasher = Hasher::new("probes");
+     hasher.field(&compiler.to_le_bytes());
+     for (name, value) in std::env::vars_os().collect::<BTreeMap<_, _>>() {
+@@ -2118,7 +2126,8 @@ pub(crate) fn shared_probe_path(gctx: &GlobalContext, compiler: u64) -> Option<P
+             hasher.field(name.as_bytes()).field(value.as_bytes());
+         }
+     }
+-    Some(store.root.join("probes").join(hasher.finish().hex()))
++    home.join("scint-action-cache/v1/probes")
++        .join(hasher.finish().hex())
+ }
+
+ /// Starts copying what the same command used last time if its outputs are gone.
+@@ -4245,7 +4254,11 @@ impl Action {
                      Path::new(&entry.file_name()).extension() != Some(OsStr::new("rlink-objects"))
                  })
              });
@@ -872,11 +918,59 @@ index a31f8c2..adf26bc 100644
              if self.cache.trace {
                  eprintln!("action bypass {} (edited)", self.name);
              }
+diff --git a/src/compiler/build_runner/compilation_files.rs b/src/compiler/build_runner/compilation_files.rs
+index aa8b116..7fc71d9 100644
+--- a/src/compiler/build_runner/compilation_files.rs
++++ b/src/compiler/build_runner/compilation_files.rs
+@@ -268,7 +268,22 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+             .cloned()
+             .map(|unit| (unit, UnitPaths::default()))
+             .collect();
+-        let shared_registry_cache = if build_runner.bcx.ws.shared_registry_cache_enabled() {
++        // Local path units still claim checkout fingerprints even when no unit can use
++        // shared artifacts. Avoid identifying every native tool for that case.
++        let needs_registry_context = || {
++            let context = build_runner.bcx.gctx;
++            let clippy_candidate = context.cli_unstable().ohm_clippy_seed_isolation == Some(true)
++                && matches!(build_runner.bcx.build_config.intent, UserIntent::Check { .. });
++            let has_remote_registry = build_runner
++                .bcx
++                .unit_graph
++                .keys()
++                .any(|unit| unit.pkg.package_id().source_id().is_remote_registry());
++            clippy_candidate || has_remote_registry || crate::compiler::action_cache_enabled(context)
++        };
++        let shared_registry_cache = if build_runner.bcx.ws.shared_registry_cache_enabled()
++            && needs_registry_context()
++        {
+             Some({
+                 let context = build_runner.bcx.gctx;
+                 let compiler = build_runner.bcx.rustc();
+@@ -785,7 +800,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+
+     /// Notes for each of this workspace's units whose it is.
+     pub(super) fn claim_fingerprints(&self) -> CargoResult<()> {
+-        if self.shared_registry_cache.is_some() {
++        if self.ws.shared_registry_cache_enabled() {
+             let is_owner = Layout::owns_target(self.ws);
+             for unit in self.metas.keys() {
+                 let root = unit.pkg.root();
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
-index 4681a91..6ddcd7f 100644
+index 4681a91..de0f130 100644
 --- a/src/compiler/mod.rs
 +++ b/src/compiler/mod.rs
-@@ -54,18 +54,16 @@ mod locking;
+@@ -33,7 +33,9 @@ mod action_cache;
+ pub use self::action_cache::{
+     discard_prefetch as discard_prefetched_actions, prefetch as prefetch_actions,
+ };
+-pub(crate) use self::action_cache::shared_probe_path;
++pub(crate) use self::action_cache::{
++    is_enabled as action_cache_enabled, shared_probe_path_for, shared_probe_target,
++};
+ pub mod artifact;
+ mod build_config;
+ pub(crate) mod build_context;
+@@ -54,18 +56,16 @@ mod locking;
  mod lto;
  #[cfg(all(
      feature = "ohm-defaults",
@@ -901,7 +995,7 @@ index 4681a91..6ddcd7f 100644
  ))]
  pub mod native_link_driver;
  mod unused_library;
-@@ -2251,10 +2249,9 @@ fn rustc(
+@@ -2251,10 +2251,9 @@ fn rustc(
      let build_scripts = build_runner.build_scripts.get(unit).cloned();
      #[cfg(all(
          feature = "ohm-defaults",
@@ -915,7 +1009,7 @@ index 4681a91..6ddcd7f 100644
      ))]
      let declared_link = relink_cache.as_ref().and_then(|_| {
          let scripts = build_scripts.as_ref()?;
-@@ -2718,8 +2715,6 @@ fn rustc(
+@@ -2718,8 +2717,6 @@ fn rustc(
          // located somewhere in there.
          // Finally, if custom environment variables have been produced by
          // previous build scripts, we include them in the rustc invocation.
@@ -924,7 +1018,7 @@ index 4681a91..6ddcd7f 100644
          let mut build_script_overrides_loader = false;
          #[cfg(all(
              feature = "ohm-defaults",
-@@ -2732,10 +2727,9 @@ fn rustc(
+@@ -2732,10 +2729,9 @@ fn rustc(
              let script_outputs = build_script_outputs.lock().unwrap();
              #[cfg(all(
                  feature = "ohm-defaults",
@@ -938,7 +1032,7 @@ index 4681a91..6ddcd7f 100644
              ))]
              if let Some((linker, roots)) = &declared_link {
                  declared_inputs = native_link_driver::declarations(
-@@ -5539,18 +5533,16 @@ fn one_thread_repeat(
+@@ -5539,18 +5535,16 @@ fn one_thread_repeat(
      command.remove_arg("--scint=early-start");
      #[cfg(all(
          feature = "ohm-defaults",
@@ -963,3 +1057,193 @@ index 4681a91..6ddcd7f 100644
      )))]
      let driver: Option<std::ffi::OsString> = None;
      let driver = driver.unwrap_or_else(|| "cc".into());
+diff --git a/src/context/mod.rs b/src/context/mod.rs
+index 097dc18..2efe730 100644
+--- a/src/context/mod.rs
++++ b/src/context/mod.rs
+@@ -281,6 +281,8 @@ pub struct GlobalContext {
+     future_incompat_config: OnceLock<CargoFutureIncompatConfig>,
+     net_config: OnceLock<CargoNetConfig>,
+     build_config: OnceLock<CargoBuildConfig>,
++    /// Result of [`GlobalContext::uses_bundled_compiler`] for the current configuration.
++    bundled_compiler: Mutex<Option<(bool, bool)>>,
+     target_cfgs: OnceLock<Vec<(String, TargetCfgConfig)>>,
+     doc_extern_map: OnceLock<RustdocExternMap>,
+     progress_config: ProgressConfig,
+@@ -420,6 +422,7 @@ impl GlobalContext {
+             future_incompat_config: Default::default(),
+             net_config: Default::default(),
+             build_config: Default::default(),
++            bundled_compiler: Mutex::new(None),
+             target_cfgs: Default::default(),
+             doc_extern_map: Default::default(),
+             progress_config: ProgressConfig::default(),
+@@ -731,6 +734,7 @@ impl GlobalContext {
+         self.values.replace(values);
+         // Compiler selection may have populated these before install changed roots.
+         self.build_config.take();
++        self.bundled_compiler = Mutex::new(None);
+         self.unstable_flags.incompatible_compiler.take();
+         self.unstable_flags.scint_proxy.take();
+         self.merge_cli_args()?;
+@@ -1213,6 +1217,7 @@ impl GlobalContext {
+         unstable_flags: &[String],
+         cli_config: &[String],
+     ) -> CargoResult<()> {
++        *self.bundled_compiler.lock().unwrap() = None;
+         for warning in self
+             .unstable_flags
+             .parse(unstable_flags, self.nightly_features_allowed)?
+@@ -1909,11 +1914,23 @@ impl GlobalContext {
+     #[cfg(test)]
+     pub(crate) fn assume_bundled_compiler(&mut self) {
+         self.unstable_flags.incompatible_compiler.take();
++        *self.bundled_compiler.lock().unwrap() = None;
+     }
+
+     // Requires tools from the same Cargo distribution. A wrapper can substitute a different
+     // compiler even after a successful query, so behind one every compile is acknowledged.
+     pub(crate) fn uses_bundled_compiler(&self) -> bool {
++        if let Some((never_compiles, result)) = *self.bundled_compiler.lock().unwrap()
++            && never_compiles == self.never_compiles
++        {
++            return result;
++        }
++        let result = self.detect_bundled_compiler();
++        *self.bundled_compiler.lock().unwrap() = Some((self.never_compiles, result));
++        result
++    }
++
++    fn detect_bundled_compiler(&self) -> bool {
+         let (Ok(build), Ok(exe)) = (self.build_config(), cargo_util::certificate::current_exe()) else {
+             return false;
+         };
+diff --git a/src/util/rustc.rs b/src/util/rustc.rs
+index 4767f0d..fbaca9d 100644
+--- a/src/util/rustc.rs
++++ b/src/util/rustc.rs
+@@ -108,18 +108,29 @@ impl Rustc {
+         apply_env_config(gctx, &mut cmd)?;
+         cmd.env(crate::CARGO_ENV, gctx.cargo_exe()?);
+         cmd.arg("-vV");
+-        // Separate Rustc objects can overlap before the first cache is flushed.
+-        let probe_key = (wrapper.is_none() && workspace_wrapper.is_none())
+-            .then(|| {
+-                Some((
+-                    cache.cache_location.clone()?,
+-                    cache.data.rustc_fingerprint,
+-                    process_fingerprint(&cmd, 0)?,
+-                    env::current_dir().ok()?,
+-                    env::vars_os().collect::<Vec<_>>(),
+-                ))
+-            })
++        let version_fingerprint = (wrapper.is_none() && workspace_wrapper.is_none())
++            .then(|| process_fingerprint(&cmd, 0))
+             .flatten();
++        // A warm cache hit needs no version probe to share with later Rustc objects.
++        let cached_version = version_fingerprint
++            .is_some_and(|key| cache.data.outputs.contains_key(&key))
++            && gctx.version_probe.get().is_none();
++        // Separate Rustc objects can overlap before the first cache is flushed.
++        let probe_key = if cached_version {
++            None
++        } else {
++            (wrapper.is_none() && workspace_wrapper.is_none())
++                .then(|| {
++                    Some((
++                        cache.cache_location.clone()?,
++                        cache.data.rustc_fingerprint,
++                        version_fingerprint?,
++                        env::current_dir().ok()?,
++                        env::vars_os().collect::<Vec<_>>(),
++                    ))
++                })
++                .flatten()
++        };
+         let mut host_probe = None;
+         if let Some(key) = &probe_key
+             && let Some(probe) = gctx.version_probe.get()
+@@ -691,7 +702,7 @@ impl Rustc {
+ struct Cache {
+     cache_location: Option<PathBuf>,
+     /// Survives the target directory. Holds only results that no other file influences.
+-    shared_location: Option<PathBuf>,
++    shared_probe: Option<(PathBuf, u64)>,
+     dirty: bool,
+     data: CacheData,
+ }
+@@ -820,8 +831,8 @@ impl Cache {
+                     successes: HashMap::default(),
+                 };
+                 let mut dirty = true;
+-                let shared_location =
+-                    crate::compiler::shared_probe_path(gctx, rustc_fingerprint);
++                let shared_probe =
++                    crate::compiler::shared_probe_target(gctx, rustc_fingerprint);
+                 let data = match read(&cache_location) {
+                     Ok(mut data) => {
+                         if data.rustc_fingerprint == rustc_fingerprint {
+@@ -854,13 +865,18 @@ impl Cache {
+                     }
+                     Err(e) => {
+                         debug!("failed to read rustc info cache: {}", e);
+-                        let shared = shared_location.as_deref().and_then(|p| read(p).ok());
++                        let shared = shared_probe
++                            .as_ref()
++                            .map(|(home, compiler)| {
++                                crate::compiler::shared_probe_path_for(home, *compiler)
++                            })
++                            .and_then(|p| read(&p).ok());
+                         if let Some(shared) =
+                             shared.filter(|s| s.rustc_fingerprint == rustc_fingerprint)
+                         {
+                             return Cache {
+                                 cache_location: Some(cache_location),
+-                                shared_location: None,
++                                shared_probe: None,
+                                 dirty,
+                                 data: shared,
+                             };
+@@ -876,7 +892,7 @@ impl Cache {
+                 };
+                 return Cache {
+                     cache_location: Some(cache_location),
+-                    shared_location,
++                    shared_probe,
+                     dirty,
+                     data,
+                 };
+@@ -893,7 +909,7 @@ impl Cache {
+                 debug!("rustc info cache disabled");
+                 Cache {
+                     cache_location: None,
+-                    shared_location: None,
++                    shared_probe: None,
+                     dirty: false,
+                     data: CacheData::default(),
+                 }
+@@ -912,7 +928,7 @@ impl Cache {
+             let arg = arg.as_encoded_bytes();
+             arg.starts_with(b"@") || arg.ends_with(b".json")
+         }) {
+-            self.shared_location = None;
++            self.shared_probe = None;
+         }
+         let output = if let Some(key) = process_fingerprint(cmd, extra_fingerprint) {
+             if let std::collections::hash_map::Entry::Vacant(e) = self.data.outputs.entry(key) {
+@@ -955,10 +971,14 @@ impl Drop for Cache {
+             match paths::write(path, json.as_bytes()) {
+                 Ok(()) => {
+                     info!("updated rustc info cache");
+-                    if let Some(shared) = &self.shared_location
++                    if let Some((home, compiler)) = &self.shared_probe
+                         && self.data.previous.is_none()
+                     {
+                         self.data.build_hints.clear();
++                        let shared = crate::compiler::shared_probe_path_for(home, *compiler);
++                        if let Some(parent) = shared.parent() {
++                            let _ = std::fs::create_dir_all(parent);
++                        }
+                         _ = paths::write_atomic(shared, serde_json::to_vec(&self.data).unwrap());
+                     }
+                 }
