@@ -23,6 +23,9 @@ for tool in rustc rustdoc rustfmt cargo-fmt clippy-driver cargo-clippy; do
 done
 cp -c "$src/libexec/rust-analyzer-proc-macro-srv" "$out/libexec/"
 cp -c "$src"/lib/*.dylib "$out/lib/"
+# rust-objcopy resolves LLVM relative to its own target-specific bin directory.
+ln "$out/lib/libLLVM.dylib" "$out/lib/rustlib/$host/lib/libLLVM.dylib"
+"$out/lib/rustlib/$host/bin/rust-objcopy" --version
 cp -c "$src/lib/rustlib/$host/lib/"*.{rlib,rmeta} "$src/lib/rustlib/$host/lib/"libstd-*.dylib "$out/lib/rustlib/$host/lib/"
 test -z "$(find "$out" -type l -print)"
 for tool in "$out"/bin/{cargo,rustc,rustdoc,clippy-driver,rustfmt,cargo-fmt,cargo-clippy}; do

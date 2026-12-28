@@ -8,7 +8,8 @@ cargo "+$toolchain" -V | grep 683074907
 rustc "+$toolchain" -vV | tee version
 grep -q '^host: aarch64-apple-darwin$' version
 if [[ $toolchain != scint-rc1 ]]; then
-    rustc "+$toolchain" --scint=public-api-hash --print sysroot
+    sysroot=$(rustc "+$toolchain" --scint=public-api-hash --print sysroot)
+    "$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy" --version
     if grep -q '^commit-hash: 0ef1bc386' version; then exit 1; fi
 fi
 mkdir -p src dep/src
