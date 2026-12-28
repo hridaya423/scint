@@ -196,6 +196,8 @@ pub struct Compiler {
     calls: Vec<Row>,
     line_at: Vec<(u32, u32)>,
     args: Vec<(usize, Where)>,
+    ways: Vec<(u32, u32, u32, u32)>,
+    results: Vec<(usize, Where)>,
 }
 
 impl Compiler {
@@ -248,6 +250,16 @@ impl Compiler {
         std::mem::swap(&mut self.rows, &mut self.calls);
         std::mem::swap(&mut self.lines, &mut self.line_at);
         Ok(0)
+    }
+
+    fn collect_ways(&mut self, b: &Body, i: &Inst) {
+        self.ways.clear();
+        let base = b.lists.as_ptr() as usize;
+        let ways = &mut self.ways;
+        b.edges(i, |to, args, before, _| {
+            let start = (args.as_ptr() as usize - base) / 4;
+            ways.push((to, start as u32, args.len() as u32, before));
+        });
     }
 
     fn arrange(&mut self, b: &Body) -> Result<(), Refusal> {
@@ -1241,14 +1253,14 @@ impl Compiler {
             Op::Invoke => {
                 let l = b.list(i.c);
                 self.call(b, u, &i, &l[1..1 + l[0] as usize])?;
-                let mut ways = vec![];
-                b.edges(&i, |to, args, before, _| ways.push((to, args.to_vec(), before)));
-                let (to, args, before) = &ways[0];
-                self.edge(b, u, *to, args, *before);
-                let mut given = vec![];
-                result_places(b, b.sig(&i), |k, w| given.push((k, w)))?;
-                let base = b.blocks[*to as usize].start;
-                for (k, w) in given {
+                self.collect_ways(b, &i);
+                let (to, start, len, before) = self.ways[0];
+                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                self.results.clear();
+                result_places(b, b.sig(&i), |k, w| self.results.push((k, w)))?;
+                let base = b.blocks[to as usize].start;
+                for k in 0..self.results.len() {
+                    let (k, w) = self.results[k];
                     let v = base + k as u32;
                     if (v as usize) < self.home.len() {
                         let ty = b.insts[v as usize].ty;
@@ -1259,23 +1271,22 @@ impl Compiler {
                         }
                     }
                 }
-                let normal = self.blocks[*to as usize];
+                let normal = self.blocks[to as usize];
                 self.asm.b(normal);
                 let pad = self.asm.len();
-                let (to, args, before) = &ways[1];
-                let catches = b.blocks[*to as usize].landing == 2;
+                let (to, start, len, before) = self.ways[1];
+                let catches = b.blocks[to as usize].landing == 2;
                 self.calls.last_mut().unwrap().pad = Some((pad, catches));
-                self.edge(b, u, *to, args, *before);
-                let first = b.blocks[*to as usize].start;
+                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                let first = b.blocks[to as usize].start;
                 if (first as usize) < self.home.len() {
                     let ty = b.insts[first as usize].ty;
                     self.put_int(first, ty, X0R);
                 }
-                self.jump(*to, next);
+                self.jump(to, next);
             }
             Op::Jump | Op::Branch | Op::Switch => {
-                let mut ways = vec![];
-                b.edges(&i, |to, args, before, _| ways.push((to, args.to_vec(), before)));
+                self.collect_ways(b, &i);
                 match i.op {
                     Op::Jump => {}
                     Op::Branch => {
@@ -1283,12 +1294,12 @@ impl Compiler {
                         self.asm.subs_imm(31, X9, 0, false);
                         let l = self.asm.label();
                         self.asm.b_cond(Ac::Eq, l);
-                        let (to, args, before) = &ways[0];
-                        self.edge(b, u, *to, args, *before);
-                        let yes = self.blocks[*to as usize];
+                        let (to, start, len, before) = self.ways[0];
+                        self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                        let yes = self.blocks[to as usize];
                         self.asm.b(yes);
                         self.asm.place(l);
-                        ways.swap(0, 1);
+                        self.ways.swap(0, 1);
                     }
                     _ => {
                         let l = b.list(i.c);
@@ -1301,29 +1312,31 @@ impl Compiler {
                             _ => {}
                         };
                         maskop(self, X9);
-                        for (to, args, before) in &ways[1..] {
+                        for k in 1..self.ways.len() {
+                            let (to, start, len, before) = self.ways[k];
                             self.get(b, u, Ref(l[at]), X10);
-                            at += 3 + args.len();
+                            at += 3 + len as usize;
                             maskop(self, X10);
                             self.asm.cmp_reg(X9, X10, w64);
                             let other = self.asm.label();
                             self.asm.b_cond(Ac::Ne, other);
-                            self.edge(b, u, *to, args, *before);
-                            let yes = self.blocks[*to as usize];
+                            self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                            let yes = self.blocks[to as usize];
                             self.asm.b(yes);
                             self.asm.place(other);
                         }
                     }
                 }
-                let (to, args, before) = &ways[0];
-                self.edge(b, u, *to, args, *before);
-                self.jump(*to, next);
+                let (to, start, len, before) = self.ways[0];
+                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                self.jump(to, next);
             }
             Op::Return => {
                 let own = b.sigs[0];
-                let mut to = vec![];
-                result_places(b, &own, |k, w| to.push((k, w)))?;
-                for (k, w) in to {
+                self.results.clear();
+                result_places(b, &own, |k, w| self.results.push((k, w)))?;
+                for k in 0..self.results.len() {
+                    let (k, w) = self.results[k];
                     let r = Ref(b.list(i.c)[k]);
                     let arg = b.sig_results(&own)[k];
                     match w {
