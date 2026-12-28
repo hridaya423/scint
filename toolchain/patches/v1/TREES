@@ -7,4 +7,4 @@ cargo-macos 971faf31d7bf21ab370f3d1acbc10c7f45db1558
 cargo-macos-loader c4794226b245856437662718c1600f8732e41d13
 cargo-linux-loader 994ba256ec6e0cfe55647e6dfe16bf6503dfe6e9
 rustc-linux-loader 240923c6f2c0c29d1df9cc2f9c1e26ba70cc105b
-rustc-macos-loader 75aed6d1ec712bf8e03ca11fee515f64d33bfcaa
+rustc-macos-loader c3d83a6706ef34b791473c8c4d625bb084d33166
