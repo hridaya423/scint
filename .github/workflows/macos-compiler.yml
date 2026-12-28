@@ -8,7 +8,9 @@ permissions:
 jobs:
   compiler:
     runs-on: macos-26
-    timeout-minutes: 200
+    timeout-minutes: 300
+    env:
+      SCINT_PGO: "1"
     steps:
       - uses: actions/checkout@v4
         with:

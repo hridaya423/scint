@@ -15,9 +15,12 @@ git -C src/tools/cargo apply --index "$repo/toolchain/patches/v1/cargo-macos.pat
 [[ $(git -C src/tools/cargo write-tree) == "$(awk '$1=="cargo-macos" {print $2}' "$repo/toolchain/patches/v1/TREES")" ]]
 git submodule update --init --depth 1 library/backtrace
 llvm=$(git rev-parse HEAD:src/llvm-project)
-git clone --no-checkout --filter=blob:none --depth=1 --revision="$llvm" \
-    https://github.com/rust-lang/llvm-project.git src/llvm-project
-git -C src/llvm-project sparse-checkout set compiler-rt/lib/builtins compiler-rt/include
+git init -q src/llvm-project
+git -C src/llvm-project remote add origin https://github.com/rust-lang/llvm-project.git
+git -C src/llvm-project config remote.origin.promisor true
+git -C src/llvm-project config remote.origin.partialclonefilter blob:none
+git -C src/llvm-project fetch -q --depth=1 --filter=blob:none origin "$llvm"
+git -C src/llvm-project sparse-checkout set compiler-rt/lib/builtins compiler-rt/include compiler-rt/lib/profile
 git -C src/llvm-project checkout -q --detach "$llvm"
 cat > bootstrap.toml <<'TOML'
 change-id = 162423
@@ -43,8 +46,14 @@ TOML
 stage=${SCINT_STAGE:-1}
 [[ $stage == 1 || $stage == 2 ]]
 df -h .
-python3 x.py build --stage "$stage" compiler/rustc library src/tools/rustdoc src/tools/clippy \
-    src/tools/rustfmt rust-analyzer-proc-macro-srv 2>&1 | tee "$repo/bootstrap.log"
+options=()
+if [[ ${SCINT_PGO:-0} == 1 ]]; then
+    stage=2
+    bash "$repo/scripts/train-macos-compiler.sh" 2>&1 | tee "$repo/bootstrap.log"
+    options=(--set build.profiler=true --set "pgo.rustc.use=$PWD/../pgo/rustc.profdata")
+fi
+python3 x.py build --stage "$stage" ${options[@]+"${options[@]}"} compiler/rustc library src/tools/rustdoc src/tools/clippy \
+    src/tools/rustfmt rust-analyzer-proc-macro-srv 2>&1 | tee -a "$repo/bootstrap.log"
 host=aarch64-apple-darwin
 dist="$PWD/build/$host/stage$stage"
 for tool in rustc rustdoc clippy-driver cargo-clippy rustfmt cargo-fmt; do
