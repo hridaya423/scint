@@ -195,6 +195,7 @@ pub struct Compiler {
     blocks: Vec<Label>,
     calls: Vec<Row>,
     line_at: Vec<(u32, u32)>,
+    args: Vec<(usize, Where)>,
 }
 
 impl Compiler {
@@ -244,8 +245,8 @@ impl Compiler {
             }
         }
         self.asm.resolve();
-        self.rows = self.calls.clone();
-        self.lines = self.line_at.clone();
+        std::mem::swap(&mut self.rows, &mut self.calls);
+        std::mem::swap(&mut self.lines, &mut self.line_at);
         Ok(0)
     }
 
@@ -331,14 +332,14 @@ impl Compiler {
             self.asm.add_imm(SP, X10, 0, true);
         }
         self.prologue = self.asm.len();
-        let mut all = vec![];
-        places(b, &b.sigs[0], |k, w| all.push((k, w)))?;
+        self.args.clear();
+        places(b, &b.sigs[0], |k, w| self.args.push((k, w)))?;
         let first = b.blocks[0].start;
         let params = b.blocks[0].params as u32;
         for n in first..first + params {
             let inst = b.insts[n as usize];
             let (c, t) = (inst.c, inst.ty);
-            let (_, w) = all.get(c as usize).copied().ok_or("a parameter without an argument")?;
+            let (_, w) = self.args.get(c as usize).copied().ok_or("a parameter without an argument")?;
             let off = self.home[n as usize] as i64;
             let arg = &b.sig_args(&b.sigs[0])[c as usize];
             match w {
