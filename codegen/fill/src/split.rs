@@ -235,6 +235,10 @@ fn refusal<'tcx>(tcx: TyCtxt<'tcx>, item: MonoItem<'tcx>, data: MonoItemData) ->
         MonoItem::GlobalAsm(_) => Some("assembly outside of functions".into()),
         MonoItem::Static(def) => (!tcx.codegen_fn_attrs(def).foreign_item_symbol_aliases.is_empty()).then(|| "a variable with several names".into()),
         MonoItem::Fn(i) => {
+            #[cfg(target_os = "windows")]
+            if cleanup_is_nontrivial(tcx, i) {
+                return Some("a cleanup that runs on unwind on Windows".into());
+            }
             if has_tail_calls(tcx, i) {
                 // Not tried first, because rustc warns while it goes through one, and then LLVM's turn would warn again.
                 return Some("a tail call".into());
@@ -250,10 +254,53 @@ fn refusal<'tcx>(tcx: TyCtxt<'tcx>, item: MonoItem<'tcx>, data: MonoItemData) ->
         }
     }
 }
+/// Windows has no funclets in our output, so a cleanup block that is not just another resume must be LLVM's.
+#[cfg(target_os = "windows")]
+fn cleanup_is_nontrivial<'tcx>(tcx: TyCtxt<'tcx>, i: Instance<'tcx>) -> bool {
+    use rustc_middle::mir::{BasicBlock, TerminatorKind, UnwindAction};
+    let body = tcx.instance_mir(i.def);
+    let mut seen = vec![false; body.basic_blocks.len()];
+    let mut work: Vec<BasicBlock> = Vec::new();
+    for bb in body.basic_blocks.iter() {
+        let unwind = match &bb.terminator().kind {
+            TerminatorKind::Call { unwind, .. }
+            | TerminatorKind::Assert { unwind, .. }
+            | TerminatorKind::Drop { unwind, .. }
+            | TerminatorKind::FalseUnwind { unwind, .. }
+            | TerminatorKind::InlineAsm { unwind, .. } => unwind,
+            _ => continue,
+        };
+        if let UnwindAction::Cleanup(bb) = unwind {
+            if !seen[bb.index()] {
+                seen[bb.index()] = true;
+                work.push(*bb);
+            }
+        }
+    }
+    while let Some(bb) = work.pop() {
+        match &body.basic_blocks[bb].terminator().kind {
+            TerminatorKind::UnwindResume | TerminatorKind::Unreachable => {}
+            TerminatorKind::Goto { target } => {
+                if !seen[target.index()] {
+                    seen[target.index()] = true;
+                    work.push(*target);
+                }
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
 fn has_tail_calls<'tcx>(tcx: TyCtxt<'tcx>, i: Instance<'tcx>) -> bool {
     tcx.features().explicit_tail_calls() && tcx.instance_mir(i.def).basic_blocks.iter().any(|b| matches!(b.terminator().kind, TerminatorKind::TailCall { .. }))
 }
 fn suspect<'tcx>(tcx: TyCtxt<'tcx>, i: Instance<'tcx>) -> bool {
+    if cfg!(target_os = "windows") {
+        // The Windows backend still refuses many constructs; trial-fill every function so one refusal cannot take its
+        // whole codegen unit to LLVM with it.
+        return true;
+    }
     let a = tcx.codegen_instance_attrs(i.def);
     if !a.target_features.is_empty() || a.link_section.is_some() || a.patchable_function_entry.is_some() || a.instrument_fn.is_some() || !a.foreign_item_symbol_aliases.is_empty() || a.flags.contains(Flags::NAKED) {
         return true;
@@ -284,10 +331,16 @@ fn suspect<'tcx>(tcx: TyCtxt<'tcx>, i: Instance<'tcx>) -> bool {
         || body.local_decls.iter().any(|l| odd(l.ty))
         || body.basic_blocks.iter().any(|b| match &b.terminator().kind {
             TerminatorKind::InlineAsm { .. } | TerminatorKind::TailCall { .. } => true,
-            TerminatorKind::Call { func, .. } => func.const_fn_def().is_some_and(|(def, _)| {
-                tcx.intrinsic(def).is_some_and(|n| n.name.as_str().starts_with("simd_") || n.name.as_str().starts_with("va_"))
-                    || tcx.is_foreign_item(def) && tcx.codegen_fn_attrs(def).symbol_name.is_some_and(|n| n.as_str().starts_with("llvm."))
-            }),
+            TerminatorKind::Call { func, unwind, .. } => {
+                func.const_fn_def().is_some_and(|(def, _)| {
+                    tcx.intrinsic(def).is_some_and(|n| n.name.as_str().starts_with("simd_") || n.name.as_str().starts_with("va_"))
+                        || tcx.is_foreign_item(def) && tcx.codegen_fn_attrs(def).symbol_name.is_some_and(|n| n.as_str().starts_with("llvm."))
+                }) || cfg!(target_os = "windows") && matches!(unwind, rustc_middle::mir::UnwindAction::Terminate(_))
+            }
+            TerminatorKind::Assert { unwind, .. } => {
+                cfg!(target_os = "windows") && matches!(unwind, rustc_middle::mir::UnwindAction::Terminate(_))
+            }
+            TerminatorKind::Drop { .. } => cfg!(target_os = "windows"),
             _ => false,
         })
 }

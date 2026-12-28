@@ -1,6 +1,847 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7899827..f65e350 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -317,3 +317,8 @@ http-transport-reqwest = ["gix/blocking-http-transport-reqwest"]
+ 
+ [lints]
+ workspace = true
++
++[profile.dev]
++debug = "line-tables-only"
++[profile.dev.package."*"]
++debug = false
+diff --git a/crates/cargo-util/src/process_builder.rs b/crates/cargo-util/src/process_builder.rs
+index 107a484..712ae17 100644
+--- a/crates/cargo-util/src/process_builder.rs
++++ b/crates/cargo-util/src/process_builder.rs
+@@ -94,7 +94,7 @@ impl fmt::Display for ProcessBuilder {
+ 
+ #[cfg(all(target_os = "linux", target_env = "gnu"))]
+ pub mod zygote;
+-#[cfg(all(target_os = "linux", target_env = "gnu"))]
++#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+ mod spawn;
+ 
+ impl ProcessBuilder {
+@@ -600,7 +600,7 @@ impl ProcessBuilder {
+ 
+     /// Starts a command with no input and both outputs piped.
+     fn start_streaming(&self, cmd: &mut Command) -> io::Result<(Child, ChildStdout, ChildStderr)> {
+-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
++        #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+         if self.jobserver.is_some() || !self.inherited_files.is_empty() {
+             use std::os::fd::AsRawFd;
+ 
+@@ -778,7 +778,7 @@ fn debug_force_argfile(retry_enabled: bool) -> bool {
+ 
+ enum Child {
+     Std(std::process::Child),
+-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
++    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+     Own(spawn::Child),
+ }
+ 
+@@ -786,7 +786,7 @@ impl Child {
+     fn wait(self) -> io::Result<ExitStatus> {
+         match self {
+             Self::Std(mut child) => child.wait(),
+-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
++            #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+             Self::Own(child) => child.wait(),
+         }
+     }
+@@ -1082,6 +1082,174 @@ mod tests {
+         drop(unrelated);
+     }
+ 
++    /// The Mac path must give a child what the standard library would have given it.
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn mac_direct_start_equals_the_standard_library() {
++        use super::spawn;
++        use std::os::fd::AsRawFd;
++        use std::os::unix::fs::PermissionsExt;
++        use std::os::unix::process::ExitStatusExt;
++
++        let directory = tempfile::tempdir().unwrap();
++        let client = jobserver::Client::new(3).unwrap();
++        let lock = std::sync::Arc::new(tempfile::tempfile().unwrap());
++        let script = "pwd; echo \"$0|$1|$A|${HOME-none}|$CARGO_MAKEFLAGS|$CARGO_SCINT_LOCKS\"; \
++            read x; echo $?; echo error >&2; exit 7";
++        let builder = |program: &str, args: &[&str]| {
++            let mut builder = ProcessBuilder::new(program);
++            builder.args(args).cwd(directory.path()).env("A", "b c").env_remove("HOME");
++            builder.inherit_jobserver(&client).inherit_file(lock.clone());
++            builder
++        };
++        let seen = |builder: &ProcessBuilder, own: bool| {
++            let mut cmd = builder.build_command();
++            let (child, out, err) = if own {
++                let mut files = spawn::jobserver_files(&cmd);
++                assert_eq!(files.len(), 2);
++                files.push(lock.as_raw_fd());
++                let before = spawn::started_here();
++                let (child, out, err) =
++                    super::while_busy(|| spawn::piped(&cmd, None, &files).unwrap()).unwrap();
++                let after = spawn::started_here();
++                assert_eq!(after.0, before.0 + 1, "own start must use posix_spawn");
++                assert_ne!(after.1, 0);
++                (super::Child::Own(child), out, err)
++            } else {
++                let before = spawn::started_here();
++                let mut child = super::spawn(super::piped(&mut cmd, false)).unwrap();
++                assert_eq!(
++                    spawn::started_here().0,
++                    before.0,
++                    "standard start must not use the direct path"
++                );
++                let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
++                (super::Child::Std(child), out, err)
++            };
++            let text = std::io::read_to_string(out).unwrap()
++                + &std::io::read_to_string(err).unwrap();
++            (text, child.wait().unwrap())
++        };
++
++        let shell = builder("/bin/sh", &["-c", script, "name", "an argument"]);
++        let (own, status) = seen(&shell, true);
++        assert_eq!((own.clone(), status), seen(&shell, false));
++        assert_eq!(status.code(), Some(7));
++        assert!(own.contains("an argument|b c|none|-j --jobserver"), "{own}");
++        assert!(own.contains("\n1\n"), "{own}");
++
++        let killed = builder("/bin/sh", &["-c", "kill -9 $$"]);
++        let (text, status) = seen(&killed, true);
++        assert_eq!((text.clone(), status), seen(&killed, false));
++        assert_eq!(status.signal(), Some(libc::SIGKILL));
++
++        // Rust ignores SIGPIPE; children must start with the default again.
++        let pipe = builder("/bin/sh", &["-c", "kill -PIPE $$; echo survived"]);
++        let (text, status) = seen(&pipe, true);
++        assert_eq!((text.clone(), status), seen(&pipe, false));
++        assert_eq!(status.signal(), Some(libc::SIGPIPE));
++
++        let missing = builder("/no/such/program", &[]);
++        let mut cmd = missing.build_command();
++        let mut files = spawn::jobserver_files(&cmd);
++        files.push(lock.as_raw_fd());
++        let before = spawn::started_here();
++        let own_err = match spawn::piped(&cmd, None, &files) {
++            Some(Err(error)) => error,
++            Some(Ok(_)) => panic!("started a missing program"),
++            None => panic!("unexpectedly declined a missing program"),
++        };
++        assert_eq!(spawn::started_here().0, before.0);
++        let std_err = super::spawn(super::piped(&mut cmd, false)).unwrap_err();
++        assert_eq!(own_err.raw_os_error(), std_err.raw_os_error());
++        assert_eq!(own_err.to_string(), std_err.to_string());
++
++        let program = directory.path().join("script");
++        std::fs::write(&program, "echo from the script").unwrap();
++        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
++        let script_builder = builder(program.to_str().unwrap(), &[]);
++        let (text, status) = seen(&script_builder, true);
++        assert_eq!((text.clone(), status), seen(&script_builder, false));
++        assert_eq!(text.trim(), "from the script");
++    }
++
++    /// Unsupported cases must leave the standard library to word and produce the error.
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn mac_falls_back_when_posix_spawn_did_not_cover_the_command() {
++        use super::spawn;
++
++        let directory = tempfile::tempdir().unwrap();
++        let client = jobserver::Client::new(3).unwrap();
++        let lock = std::sync::Arc::new(tempfile::tempfile().unwrap());
++        let mut ignore = |_: &str| Ok(());
++        let mut no_output = |_: &str| Ok(());
++
++        let mut cmd = std::process::Command::new("true");
++        cmd.env("PATH", "/usr/bin:/bin");
++        assert!(spawn::piped(&cmd, None, &[]).is_none());
++        let mut cmd = std::process::Command::new("true");
++        cmd.current_dir(directory.path());
++        assert!(spawn::piped(&cmd, None, &[]).is_none());
++        let cmd = std::process::Command::new("/bin/true");
++        assert!(spawn::piped(&cmd, None, &[1]).is_none());
++
++        let mut builder = ProcessBuilder::new("sh");
++        builder
++            .args(&["-c", "echo path-fallback"])
++            .env("PATH", "/bin:/usr/bin")
++            .inherit_jobserver(&client)
++            .inherit_file(lock.clone());
++        let before = spawn::started_here();
++        let output = builder
++            .exec_with_streaming(&mut no_output, &mut ignore, true)
++            .unwrap();
++        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "path-fallback");
++        assert_eq!(spawn::started_here(), before);
++
++        let mut builder = ProcessBuilder::new("sh");
++        builder
++            .args(&["-c", "pwd"])
++            .cwd(directory.path())
++            .inherit_jobserver(&client)
++            .inherit_file(lock.clone());
++        let before = spawn::started_here();
++        let output = builder
++            .exec_with_streaming(&mut no_output, &mut ignore, true)
++            .unwrap();
++        let cwd = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
++        assert_eq!(cwd.canonicalize().unwrap(), directory.path().canonicalize().unwrap());
++        assert_eq!(spawn::started_here(), before);
++
++        let missing = directory.path().join("missing");
++        let mut builder = ProcessBuilder::new(&missing);
++        builder.inherit_jobserver(&client).inherit_file(lock.clone());
++        let before = spawn::started_here();
++        let error = builder
++            .exec_with_streaming(&mut no_output, &mut ignore, false)
++            .unwrap_err();
++        assert_eq!(spawn::started_here(), before);
++        assert!(
++            format!("{error:?}").contains("No such file or directory (os error 2)"),
++            "{error:?}"
++        );
++
++        let mut builder = ProcessBuilder::new("/bin/true");
++        builder
++            .cwd(directory.path().join("no-such-folder"))
++            .inherit_jobserver(&client)
++            .inherit_file(lock.clone());
++        let before = spawn::started_here();
++        let error = builder
++            .exec_with_streaming(&mut no_output, &mut ignore, false)
++            .unwrap_err();
++        assert_eq!(spawn::started_here(), before);
++        assert!(
++            format!("{error:?}").contains("No such file or directory (os error 2)"),
++            "{error:?}"
++        );
++    }
++
+     /// A lock that reached a wrong child would stay held after Cargo ended.
+     #[cfg(all(target_os = "linux", target_env = "gnu"))]
+     #[test]
+@@ -1138,7 +1306,7 @@ mod tests {
+     }
+ 
+     /// The program is looked up from the folder of the child, not from ours.
+-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
++    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+     #[test]
+     fn relative_program_is_resolved_in_the_new_folder() {
+         use std::os::fd::AsRawFd;
+@@ -1162,20 +1330,42 @@ mod tests {
+             let mut builder = ProcessBuilder::new(program);
+             builder.cwd(directory.path().join("a")).inherit_file(lock.clone());
+             let command = builder.build_command();
+-            // `exec_with_streaming` leaves a busy file to the standard library, which waits.
+-            let own = super::while_busy(|| {
+-                super::spawn::piped(&command, None, &[lock.as_raw_fd()]).unwrap()
+-            });
+-            let own = own.map(|(child, out, _)| {
+-                let text = std::io::read_to_string(out).unwrap();
+-                assert!(child.wait().unwrap().success());
+-                text
+-            });
+-            let std = super::while_busy(|| builder.build_command().output());
+-            let std = std.map(|output| String::from_utf8(output.stdout).unwrap());
+-            assert_eq!(own.as_deref().ok(), expected, "{program}: {own:?}");
+-            assert_eq!(std.as_deref().ok(), expected, "{program}");
+-            assert_eq!(own.err().map(|e| e.raw_os_error()), std.err().map(|e| e.raw_os_error()));
++            let own = super::spawn::piped(&command, None, &[lock.as_raw_fd()]);
++            #[cfg(target_os = "macos")]
++            {
++                assert!(own.is_none(), "relative path must use the standard launcher: {program}");
++                let output = builder.start_streaming(&mut builder.build_command());
++                let text = output.map(|(child, out, _)| {
++                    let text = std::io::read_to_string(out).unwrap();
++                    assert!(child.wait().unwrap().success());
++                    text
++                });
++                assert_eq!(text.as_deref().ok(), expected, "{program}: {text:?}");
++                if let Err(err) = text {
++                    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
++                }
++            }
++            #[cfg(not(target_os = "macos"))]
++            {
++                let own = own.map(|result| {
++                    result.map(|(child, out, _)| {
++                        let text = std::io::read_to_string(out).unwrap();
++                        assert!(child.wait().unwrap().success());
++                        text
++                    })
++                });
++                let std = super::while_busy(|| builder.build_command().output());
++                let std = std.map(|output| String::from_utf8(output.stdout).unwrap());
++                let own_text = own.as_ref().and_then(|result| result.as_ref().ok().map(String::as_str));
++                assert_eq!(own_text, expected, "{program}: {own:?}");
++                assert_eq!(std.as_deref().ok(), expected, "{program}");
++                if let Some(result) = &own {
++                    assert_eq!(
++                        result.as_ref().err().map(|e| e.raw_os_error()),
++                        std.as_ref().err().map(|e| e.raw_os_error())
++                    );
++                }
++            }
+         }
+     }
+ 
+@@ -1339,6 +1529,126 @@ mod tests {
+             child.wait_success();
+         }
+ 
++        fn jobserver_fds() -> Vec<RawFd> {
++            let Some(value) = env::var_os("CARGO_MAKEFLAGS") else {
++                return Vec::new();
++            };
++            let Some(value) = value.to_str() else {
++                return Vec::new();
++            };
++            let Some((_, files)) = value.rsplit_once("--jobserver-auth=") else {
++                return Vec::new();
++            };
++            let Some((read, write)) = files.split_once(',') else {
++                return Vec::new();
++            };
++            match (read.parse::<RawFd>(), write.parse::<RawFd>()) {
++                (Ok(read), Ok(write)) => vec![read, write],
++                _ => Vec::new(),
++            }
++        }
++
++        fn describe_fd(label: &str, fd: RawFd) {
++            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
++            let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
++            let ok = unsafe { libc::fstat(fd, &mut stat) } == 0;
++            let kind_bits = (stat.st_mode as u32) & (libc::S_IFMT as u32);
++            let kind = if !ok {
++                "missing"
++            } else if kind_bits == libc::S_IFIFO as u32 {
++                "fifo"
++            } else if kind_bits == libc::S_IFREG as u32 {
++                "file"
++            } else {
++                "other"
++            };
++            println!(
++                "{label} fd={fd} flags={flags} cloexec={} kind={kind}",
++                flags >= 0 && flags & libc::FD_CLOEXEC != 0
++            );
++        }
++
++        fn report(directory: &Path, fd: RawFd) {
++            use std::io::{Read as _, Write as _};
++
++            println!("pid={}", std::process::id());
++            println!("pgrp={}", unsafe { libc::getpgrp() });
++            println!("cwd={}", env::current_dir().unwrap().display());
++            println!("args={:?}", env::args_os().collect::<Vec<_>>());
++            println!("A={:?}", env::var_os("A"));
++            println!("HOME={:?}", env::var_os("HOME"));
++            println!("MAKEFLAGS={:?}", env::var_os("CARGO_MAKEFLAGS"));
++            println!("LOCKS={:?}", env::var_os("CARGO_SCINT_LOCKS"));
++            println!("lock_is_file={}", descriptor_is_file(fd, &directory.join("lock")));
++            describe_fd("lock", fd);
++            for (label, jfd) in ["job-read", "job-write"].iter().zip(jobserver_fds()) {
++                describe_fd(label, jfd);
++            }
++            let mut buf = [0u8; 4];
++            let read = std::io::stdin().read(&mut buf);
++            println!("stdin={read:?}");
++            eprintln!("error-line");
++            let _ = std::io::stdout().flush();
++            let _ = std::io::stderr().flush();
++            std::process::exit(7);
++        }
++
++        fn scan(directory: &Path, fd: RawFd) {
++            let expected_lock = fd >= 0;
++            let expected_job = env::var("__CARGO_UTIL_EXPECT_JOB").unwrap() == "1";
++            if expected_lock {
++                assert!(descriptor_is_file(fd, &directory.join("lock")));
++                assert_eq!(descriptor_flags(fd) & libc::FD_CLOEXEC, 0);
++                assert_eq!(env::var("CARGO_SCINT_LOCKS").unwrap(), fd.to_string());
++            } else {
++                assert_eq!(env::var_os("CARGO_SCINT_LOCKS"), None);
++            }
++            if expected_job {
++                assert!(env::var_os("CARGO_MAKEFLAGS").is_some());
++                let fds = jobserver_fds();
++                assert_eq!(fds.len(), 2);
++                for &jfd in &fds {
++                    assert_eq!(descriptor_flags(jfd) & libc::FD_CLOEXEC, 0);
++                    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
++                    assert_eq!(unsafe { libc::fstat(jfd, &mut stat) }, 0);
++                    assert_eq!(
++                        (stat.st_mode as u32) & (libc::S_IFMT as u32),
++                        libc::S_IFIFO as u32
++                    );
++                }
++                let client =
++                    unsafe { jobserver::Client::from_env() }.expect("jobserver fds inherited");
++                drop(client.acquire().unwrap());
++            } else {
++                assert_eq!(env::var_os("CARGO_MAKEFLAGS"), None);
++                assert_eq!(env::var_os("MAKEFLAGS"), None);
++                assert_eq!(env::var_os("MFLAGS"), None);
++            }
++            let mut regular = Vec::new();
++            for candidate in 3..128 {
++                if unsafe { libc::fcntl(candidate, libc::F_GETFD) } < 0 {
++                    continue;
++                }
++                let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
++                if unsafe { libc::fstat(candidate, &mut stat) } != 0 {
++                    continue;
++                }
++                if (stat.st_mode as u32) & (libc::S_IFMT as u32) == libc::S_IFREG as u32 {
++                    regular.push(candidate);
++                }
++            }
++            let expected: Vec<RawFd> = if expected_lock { vec![fd] } else { Vec::new() };
++            assert_eq!(regular, expected, "child saw unexpected regular files");
++        }
++
++        fn wait_for_release(directory: &Path) {
++            let deadline = Instant::now() + Duration::from_secs(15);
++            while !directory.join("release").exists() {
++                assert!(Instant::now() < deadline, "parent did not release child");
++                thread::sleep(Duration::from_millis(10));
++            }
++        }
++
+         #[test]
+         fn child() {
+             let Ok(role) = env::var(ROLE) else {
+@@ -1354,9 +1664,30 @@ mod tests {
+                 assert!(!descriptor_is_file(fd, &directory.join("lock")));
+                 return;
+             }
++            if role == "report" {
++                report(directory, fd);
++            }
++            if role == "scan" {
++                scan(directory, fd);
++                return;
++            }
+             assert!(descriptor_is_file(fd, &directory.join("lock")));
+             assert_eq!(descriptor_flags(fd) & libc::FD_CLOEXEC, 0);
+ 
++            if role == "stream" {
++                assert_eq!(env::var("CARGO_SCINT_LOCKS").unwrap(), fd.to_string());
++                assert!(env::var_os("CARGO_MAKEFLAGS").is_some());
++                let client =
++                    unsafe { jobserver::Client::from_env() }.expect("jobserver fds inherited");
++                drop(client.acquire().unwrap());
++                println!("pid={}", std::process::id());
++                use std::io::Write as _;
++                std::io::stdout().flush().unwrap();
++                fs::write(directory.join("ready"), b"").unwrap();
++                wait_for_release(directory);
++                return;
++            }
++
+             if role == "replace" || role == "failed-replace" {
+                 // SAFETY: This test subprocess received ownership of fd across exec.
+                 let file = Arc::new(unsafe { File::from_raw_fd(fd) });
+@@ -1381,11 +1712,220 @@ mod tests {
+             }
+ 
+             fs::write(directory.join("ready"), b"").unwrap();
++            wait_for_release(directory);
++        }
++
++        #[cfg(target_os = "macos")]
++        #[test]
++        fn mac_direct_start_report_equals_the_standard_library() {
++            use super::super::spawn;
++
++            let directory = tempfile::tempdir().unwrap();
++            let path = directory.path().join("lock");
++            let file = Arc::new(File::create(&path).unwrap());
++            let fd = file.as_raw_fd();
++            assert_eq!(unsafe { libc::flock(fd, libc::LOCK_EX) }, 0);
++            let original_flags = descriptor_flags(fd);
++            let client = jobserver::Client::new(3).unwrap();
++            let mut builder = child_command("report", directory.path(), fd);
++            builder
++                .arg0("custom-arg0")
++                .cwd(directory.path())
++                .env("A", "b c")
++                .env_remove("HOME")
++                .inherit_jobserver(&client)
++                .inherit_file(Arc::clone(&file));
++
++            let cmd = builder.build_command();
++            let mut files = spawn::jobserver_files(&cmd);
++            assert_eq!(files.len(), 2);
++            files.push(fd);
++            let before = spawn::started_here();
++            let (child, out, err) = super::super::while_busy(|| {
++                spawn::piped(&cmd, builder.get_arg0(), &files).unwrap()
++            })
++            .unwrap();
++            let after = spawn::started_here();
++            assert_eq!(after.0, before.0 + 1, "own start must use posix_spawn");
++            let own_text = std::io::read_to_string(out).unwrap()
++                + &std::io::read_to_string(err).unwrap();
++            let own_status = child.wait().unwrap();
++            let own_pid = own_text
++                .lines()
++                .find_map(|line| line.strip_prefix("pid=").and_then(|pid| pid.parse::<i32>().ok()))
++                .unwrap();
++            assert_eq!(after.1, own_pid, "posix_spawn pid must be the child's pid");
++
++            let mut std_cmd = builder.build_command();
++            let std_before = spawn::started_here();
++            let mut std_child = super::super::spawn(super::super::piped(&mut std_cmd, false)).unwrap();
++            let (std_out, std_err) =
++                (std_child.stdout.take().unwrap(), std_child.stderr.take().unwrap());
++            let std_text = std::io::read_to_string(std_out).unwrap()
++                + &std::io::read_to_string(std_err).unwrap();
++            let std_status = std_child.wait().unwrap();
++            assert_eq!(spawn::started_here(), std_before);
++
++            let strip = |text: &str| {
++                text.lines()
++                    .filter(|line| {
++                        !line.is_empty() && *line != "running 1 test" && !line.starts_with("pid=")
++                    })
++                    .collect::<Vec<_>>()
++                    .join("\n")
++            };
++            let own = strip(&own_text);
++            assert_eq!(own, strip(&std_text));
++            assert_eq!(own_status.code(), Some(7));
++            assert_eq!(own_status.code(), std_status.code());
++            assert!(own.contains("args=[\"custom-arg0\""), "{own}");
++            assert!(
++                own.contains(&format!("pgrp={}", unsafe { libc::getpgrp() })),
++                "{own}"
++            );
++            assert!(own.contains("A=Some(\"b c\")"), "{own}");
++            assert!(own.contains("HOME=None"), "{own}");
++            assert!(own.contains("MAKEFLAGS=Some(\"-j --jobserver"), "{own}");
++            assert!(own.contains(&format!("LOCKS=Some(\"{fd}\")")), "{own}");
++            assert!(own.contains("lock_is_file=true"), "{own}");
++            assert!(own.contains("lock fd="), "{own}");
++            assert!(own.contains("cloexec=false kind=file"), "{own}");
++            assert!(own.contains("job-read fd="), "{own}");
++            assert!(own.contains("job-write fd="), "{own}");
++            assert!(own.contains("cloexec=false kind=fifo"), "{own}");
++            assert!(own.contains("stdin=Ok(0)"), "{own}");
++            assert!(own.contains("error-line"), "{own}");
++            assert_eq!(descriptor_flags(fd), original_flags);
++        }
++
++        #[cfg(target_os = "macos")]
++        #[test]
++        fn mac_streaming_fast_path_inherits_lock_and_jobserver() {
++            use super::super::spawn;
++
++            let directory = tempfile::tempdir().unwrap();
++            let path = directory.path().join("lock");
++            let file = Arc::new(File::create(&path).unwrap());
++            let fd = file.as_raw_fd();
++            assert_eq!(unsafe { libc::flock(fd, libc::LOCK_EX) }, 0);
++            let original_flags = descriptor_flags(fd);
++            let client = jobserver::Client::new(3).unwrap();
++            let mut builder = child_command("stream", directory.path(), fd);
++            builder.inherit_file(Arc::clone(&file)).inherit_jobserver(&client);
++            let thread = thread::spawn(move || {
++                let before = spawn::started_here();
++                let result = builder.exec_with_streaming(
++                    &mut |_| Ok(()),
++                    &mut |_| Ok(()),
++                    true,
++                );
++                (result, before, spawn::started_here())
++            });
+             let deadline = Instant::now() + Duration::from_secs(15);
+-            while !directory.join("release").exists() {
+-                assert!(Instant::now() < deadline, "parent did not release child");
++            while !directory.path().join("ready").exists() {
++                assert!(!thread.is_finished(), "child failed before becoming ready");
++                assert!(Instant::now() < deadline, "child did not become ready");
+                 thread::sleep(Duration::from_millis(10));
+             }
++            assert_eq!(descriptor_flags(fd), original_flags);
++            let mut unrelated = ChildGuard(
++                child_command("unrelated", directory.path(), fd)
++                    .build_command()
++                    .spawn()
++                    .unwrap(),
++            );
++            unrelated.wait_success();
++            drop(file);
++            let probe = File::open(&path).unwrap();
++            assert_eq!(
++                unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
++                -1
++            );
++            assert_eq!(
++                std::io::Error::last_os_error().kind(),
++                std::io::ErrorKind::WouldBlock
++            );
++            fs::write(directory.path().join("release"), b"").unwrap();
++            let (result, before, after) = thread.join().unwrap();
++            let output = result.unwrap();
++            assert_eq!(after.0, before.0 + 1, "streaming child must use posix_spawn");
++            let text = String::from_utf8_lossy(&output.stdout);
++            let pid = text
++                .lines()
++                .find_map(|line| line.strip_prefix("pid=").and_then(|x| x.parse::<i32>().ok()))
++                .unwrap();
++            assert_eq!(after.1, pid);
++            assert!(output.stderr.is_empty());
++            let end = Instant::now() + Duration::from_secs(5);
++            loop {
++                let result =
++                    unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
++                if result == 0 {
++                    break;
++                }
++                assert_eq!(
++                    std::io::Error::last_os_error().kind(),
++                    std::io::ErrorKind::WouldBlock
++                );
++                assert!(Instant::now() < end, "exited child retained its lock");
++                thread::sleep(Duration::from_millis(5));
++            }
++        }
++
++        #[cfg(target_os = "macos")]
++        #[test]
++        fn mac_many_children_at_once_get_only_their_own_files() {
++            let directory = tempfile::tempdir().unwrap();
++            let client = jobserver::Client::new(3).unwrap();
++            thread::scope(|scope| {
++                for thread_id in 0..8 {
++                    let (client, directory) = (&client, directory.path());
++                    scope.spawn(move || {
++                        let base = directory.join(format!("thread-{thread_id}"));
++                        fs::create_dir_all(&base).unwrap();
++                        for round in 0..25 {
++                            let kind = (thread_id + round) % 4;
++                            let has_lock = kind == 1 || kind == 2;
++                            let has_job = kind == 2 || kind == 3;
++                            let path = base.join("lock");
++                            let lock = has_lock.then(|| {
++                                let file = Arc::new(File::create(&path).unwrap());
++                                file.lock().unwrap();
++                                file
++                            });
++                            let fd = lock.as_ref().map_or(-1, |file| file.as_raw_fd());
++                            let mut builder = child_command("scan", &base, fd);
++                            builder
++                                .env_remove("CARGO_MAKEFLAGS")
++                                .env_remove("MAKEFLAGS")
++                                .env_remove("MFLAGS")
++                                .env_remove("CARGO_SCINT_LOCKS")
++                                .env("__CARGO_UTIL_EXPECT_JOB", if has_job { "1" } else { "0" });
++                            if let Some(lock) = &lock {
++                                builder.inherit_file(Arc::clone(lock));
++                            }
++                            if has_job {
++                                builder.inherit_jobserver(client);
++                            }
++                            builder
++                                .exec_with_streaming(&mut |_| Ok(()), &mut |_| Ok(()), true)
++                                .unwrap_or_else(|error| {
++                                    panic!("thread {thread_id} round {round} kind {kind}: {error:?}")
++                                });
++                            drop(builder);
++                            drop(lock);
++                            if has_lock {
++                                let again = File::open(&path).unwrap();
++                                let end = Instant::now() + Duration::from_secs(5);
++                                while again.try_lock().is_err() {
++                                    assert!(Instant::now() < end, "a child keeps the lock");
++                                    thread::yield_now();
++                                }
++                            }
++                        }
++                    });
++                }
++            });
+         }
+     }
+ }
+diff --git a/crates/cargo-util/src/process_builder/spawn.rs b/crates/cargo-util/src/process_builder/spawn.rs
+index 1bb8ec4..d49dcfc 100644
+--- a/crates/cargo-util/src/process_builder/spawn.rs
++++ b/crates/cargo-util/src/process_builder/spawn.rs
+@@ -15,10 +15,14 @@ use std::process::{ChildStderr, ChildStdout, Command, ExitStatus};
+ use std::ptr;
+ use std::sync::OnceLock;
+ 
++#[cfg(all(test, target_os = "macos"))]
++use std::cell::Cell;
++
+ type AddChdir =
+     unsafe extern "C" fn(*mut libc::posix_spawn_file_actions_t, *const libc::c_char) -> libc::c_int;
+ 
+-/// glibc 2.29 added this. The same release made a `dup2` onto itself pass the file on.
++/// glibc 2.29 and macOS 10.15 added this. On glibc the same release made a `dup2` onto itself
++/// pass the file on; Darwin kept `dup2` onto itself closing the file.
+ fn add_chdir() -> Option<AddChdir> {
+     static FOUND: OnceLock<Option<AddChdir>> = OnceLock::new();
+     *FOUND.get_or_init(|| {
+@@ -31,6 +35,35 @@ fn add_chdir() -> Option<AddChdir> {
+     })
+ }
+ 
++#[cfg(target_os = "macos")]
++type AddInherit =
++    unsafe extern "C" fn(*mut libc::posix_spawn_file_actions_t, libc::c_int) -> libc::c_int;
++
++/// Darwin clears close-on-exec for one descriptor with this separate action.
++#[cfg(target_os = "macos")]
++fn add_inherit() -> Option<AddInherit> {
++    static FOUND: OnceLock<Option<AddInherit>> = OnceLock::new();
++    *FOUND.get_or_init(|| {
++        let name = c"posix_spawn_file_actions_addinherit_np";
++        // SAFETY: If the symbol exists, it has this signature.
++        unsafe {
++            let found = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
++            (!found.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, AddInherit>(found))
++        }
++    })
++}
++
++#[cfg(all(test, target_os = "macos"))]
++std::thread_local! {
++    static STARTED: Cell<usize> = const { Cell::new(0) };
++    static LAST_PID: Cell<libc::pid_t> = const { Cell::new(0) };
++}
++
++#[cfg(all(test, target_os = "macos"))]
++pub(super) fn started_here() -> (usize, libc::pid_t) {
++    (STARTED.with(Cell::get), LAST_PID.with(Cell::get))
++}
++
+ pub(super) struct Child(libc::pid_t);
+ 
+ impl Child {
+@@ -75,7 +108,26 @@ pub(super) fn piped(
+     if !has_path && command.get_envs().any(|(key, _)| key == "PATH") {
+         return None;
+     }
+-    Some(start(command, arg0, files, add_chdir))
++    #[cfg(target_os = "macos")]
++    {
++        // Some Darwin versions resolve even ./program before applying the chdir action.
++        if command.get_current_dir().is_some() && std::path::Path::new(command.get_program()).is_relative() {
++            return None;
++        }
++        if files.iter().any(|&file| file <= 2) {
++            return None;
++        }
++    }
++    #[cfg(target_os = "macos")]
++    let add_inherit = if files.is_empty() { None } else { Some(add_inherit()?) };
++    Some(start(
++        command,
++        arg0,
++        files,
++        add_chdir,
++        #[cfg(target_os = "macos")]
++        add_inherit,
++    ))
+ }
+ 
+ fn start(
+@@ -83,6 +135,7 @@ fn start(
+     arg0: Option<&OsStr>,
+     files: &[RawFd],
+     add_chdir: AddChdir,
++    #[cfg(target_os = "macos")] add_inherit: Option<AddInherit>,
+ ) -> io::Result<(Child, ChildStdout, ChildStderr)> {
+     let text = |text: &OsStr| CString::new(text.as_bytes()).map_err(io::Error::from);
+     let check = |error: libc::c_int| match error {
+@@ -116,6 +169,13 @@ fn start(
+     let (arguments_, variables_) = (pointers(&arguments), pointers(&variables));
+     let (out, far_out) = io::pipe()?;
+     let (err, far_err) = io::pipe()?;
++    #[cfg(target_os = "macos")]
++    if [out.as_raw_fd(), far_out.as_raw_fd(), err.as_raw_fd(), far_err.as_raw_fd()]
++        .iter()
++        .any(|&fd| fd <= 2)
++    {
++        return Err(io::Error::other("standard descriptors are not open"));
++    }
+ 
+     struct Actions(MaybeUninit<libc::posix_spawn_file_actions_t>);
+     impl Drop for Actions {
+@@ -134,7 +194,7 @@ fn start(
+     let mut pid = 0;
+     // SAFETY: Every pointer refers to a local which outlives the calls, and both lists end with
+     // null. The child gets the files by number, and their owners outlive this function.
+-    unsafe {
++    let result = unsafe {
+         let mut actions = MaybeUninit::uninit();
+         check(libc::posix_spawn_file_actions_init(actions.as_mut_ptr()))?;
+         let mut actions = Actions(actions);
+@@ -146,12 +206,20 @@ fn start(
+             libc::O_RDONLY,
+             0,
+         ))?;
+-        for (from, to) in [(far_out.as_raw_fd(), 1), (far_err.as_raw_fd(), 2)]
+-            .into_iter()
+-            .chain(files.iter().map(|&file| (file, file)))
+-        {
++        for (from, to) in [(far_out.as_raw_fd(), 1), (far_err.as_raw_fd(), 2)] {
+             check(libc::posix_spawn_file_actions_adddup2(actions, from, to))?;
+         }
++        #[cfg(target_os = "linux")]
++        for &file in files {
++            check(libc::posix_spawn_file_actions_adddup2(actions, file, file))?;
++        }
++        #[cfg(target_os = "macos")]
++        if !files.is_empty() {
++            let add_inherit = add_inherit.expect("checked in piped");
++            for &file in files {
++                check(add_inherit(actions, file))?;
++            }
++        }
+         if let Some(folder) = &folder {
+             check(add_chdir(actions, folder.as_ptr()))?;
+         }
+@@ -165,14 +233,21 @@ fn start(
+         libc::sigaddset(signals.as_mut_ptr(), libc::SIGPIPE);
+         check(libc::posix_spawnattr_setsigdefault(attributes, signals.as_ptr()))?;
+         check(libc::posix_spawnattr_setflags(attributes, libc::POSIX_SPAWN_SETSIGDEF as _))?;
+-        check(libc::posix_spawnp(
++        let result = libc::posix_spawnp(
+             &mut pid,
+             program.as_ptr(),
+             actions,
+             attributes,
+             arguments_.as_ptr(),
+             variables_.as_ptr(),
+-        ))?;
++        );
++        result
++    };
++    check(result)?;
++    #[cfg(all(test, target_os = "macos"))]
++    {
++        STARTED.with(|started| started.set(started.get() + 1));
++        LAST_PID.with(|last| last.set(pid));
+     }
+     Ok((Child(pid), OwnedFd::from(out).into(), OwnedFd::from(err).into()))
+ }
+diff --git a/src/bin/cargo/main.rs b/src/bin/cargo/main.rs
+index b9ebfd6..c25da3f 100644
 --- a/src/bin/cargo/main.rs
 +++ b/src/bin/cargo/main.rs
-@@ -27,10 +27,9 @@
+@@ -27,10 +27,9 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
  fn main() {
      #[cfg(all(
          feature = "ohm-defaults",
@@ -14,9 +855,122 @@
      ))]
      if let Some(code) = cargo::compiler::native_link_driver::enter_cli() {
          std::process::exit(code);
+diff --git a/src/compiler/action_cache.rs b/src/compiler/action_cache.rs
+index a31f8c2..9c62428 100644
+--- a/src/compiler/action_cache.rs
++++ b/src/compiler/action_cache.rs
+@@ -2098,19 +2098,27 @@ fn store_for(home: &Path) -> Option<Arc<Store>> {
+     Some(store)
+ }
+
+-fn is_enabled(gctx: &GlobalContext) -> bool {
+-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+-        && gctx.cli_unstable().ohm_shared_registry_cache()
++fn shared_probes_enabled(gctx: &GlobalContext) -> bool {
++    cfg!(any(
++        all(target_os = "linux", target_arch = "x86_64"),
++        target_os = "macos"
++    )) && gctx.cli_unstable().ohm_shared_registry_cache()
+         && gctx.cli_unstable().build_dir_new_layout
+         && !gctx.get_env("SCINT_ACTION_CACHE").is_ok_and(|v| v == "0")
+ }
+
++pub(crate) fn is_enabled(gctx: &GlobalContext) -> bool {
++    cfg!(all(target_os = "linux", target_arch = "x86_64")) && shared_probes_enabled(gctx)
++}
++
++/// The store and compiler fingerprint for sharing probe results, once a local cache misses.
++pub(crate) fn shared_probe_target(gctx: &GlobalContext, compiler: u64) -> Option<(PathBuf, u64)> {
++    shared_probes_enabled(gctx)
++        .then(|| (gctx.home().as_path_unlocked().to_path_buf(), compiler))
++}
++
+ /// Where to keep compiler probe results for this compiler and environment.
+-pub(crate) fn shared_probe_path(gctx: &GlobalContext, compiler: u64) -> Option<PathBuf> {
+-    if !is_enabled(gctx) {
+-        return None;
+-    }
+-    let store = store_for(gctx.home().as_path_unlocked())?;
++pub(crate) fn shared_probe_path_for(home: &Path, compiler: u64) -> PathBuf {
+     let mut hasher = Hasher::new("probes");
+     hasher.field(&compiler.to_le_bytes());
+     for (name, value) in std::env::vars_os().collect::<BTreeMap<_, _>>() {
+@@ -2118,7 +2126,8 @@ pub(crate) fn shared_probe_path(gctx: &GlobalContext, compiler: u64) -> Option<P
+             hasher.field(name.as_bytes()).field(value.as_bytes());
+         }
+     }
+-    Some(store.root.join("probes").join(hasher.finish().hex()))
++    home.join("scint-action-cache/v1/probes")
++        .join(hasher.finish().hex())
+ }
+
+ /// Starts copying what the same command used last time if its outputs are gone.
+@@ -4245,7 +4254,11 @@ impl Action {
+                     Path::new(&entry.file_name()).extension() != Some(OsStr::new("rlink-objects"))
+                 })
+             });
+-        if is_edit && !super::on_save::is_watched() {
++        #[cfg(target_os = "linux")]
++        let store_later = is_edit && super::on_save::is_watched();
++        #[cfg(not(target_os = "linux"))]
++        let store_later = false;
++        if is_edit && !store_later {
+             if self.cache.trace {
+                 eprintln!("action bypass {} (edited)", self.name);
+             }
+diff --git a/src/compiler/build_runner/compilation_files.rs b/src/compiler/build_runner/compilation_files.rs
+index aa8b116..7fc71d9 100644
+--- a/src/compiler/build_runner/compilation_files.rs
++++ b/src/compiler/build_runner/compilation_files.rs
+@@ -268,7 +268,22 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+             .cloned()
+             .map(|unit| (unit, UnitPaths::default()))
+             .collect();
+-        let shared_registry_cache = if build_runner.bcx.ws.shared_registry_cache_enabled() {
++        // Local path units still claim checkout fingerprints even when no unit can use
++        // shared artifacts. Avoid identifying every native tool for that case.
++        let needs_registry_context = || {
++            let context = build_runner.bcx.gctx;
++            let clippy_candidate = context.cli_unstable().ohm_clippy_seed_isolation == Some(true)
++                && matches!(build_runner.bcx.build_config.intent, UserIntent::Check { .. });
++            let has_remote_registry = build_runner
++                .bcx
++                .unit_graph
++                .keys()
++                .any(|unit| unit.pkg.package_id().source_id().is_remote_registry());
++            clippy_candidate || has_remote_registry || crate::compiler::action_cache_enabled(context)
++        };
++        let shared_registry_cache = if build_runner.bcx.ws.shared_registry_cache_enabled()
++            && needs_registry_context()
++        {
+             Some({
+                 let context = build_runner.bcx.gctx;
+                 let compiler = build_runner.bcx.rustc();
+@@ -785,7 +800,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+
+     /// Notes for each of this workspace's units whose it is.
+     pub(super) fn claim_fingerprints(&self) -> CargoResult<()> {
+-        if self.shared_registry_cache.is_some() {
++        if self.ws.shared_registry_cache_enabled() {
+             let is_owner = Layout::owns_target(self.ws);
+             for unit in self.metas.keys() {
+                 let root = unit.pkg.root();
+diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
+index 4681a91..de0f130 100644
 --- a/src/compiler/mod.rs
 +++ b/src/compiler/mod.rs
-@@ -54,18 +54,16 @@
+@@ -33,7 +33,9 @@ mod action_cache;
+ pub use self::action_cache::{
+     discard_prefetch as discard_prefetched_actions, prefetch as prefetch_actions,
+ };
+-pub(crate) use self::action_cache::shared_probe_path;
++pub(crate) use self::action_cache::{
++    is_enabled as action_cache_enabled, shared_probe_path_for, shared_probe_target,
++};
+ pub mod artifact;
+ mod build_config;
+ pub(crate) mod build_context;
+@@ -54,18 +56,16 @@ mod locking;
  mod lto;
  #[cfg(all(
      feature = "ohm-defaults",
@@ -41,7 +995,7 @@
  ))]
  pub mod native_link_driver;
  mod unused_library;
-@@ -2251,10 +2249,9 @@
+@@ -2251,10 +2251,9 @@ fn rustc(
      let build_scripts = build_runner.build_scripts.get(unit).cloned();
      #[cfg(all(
          feature = "ohm-defaults",
@@ -55,7 +1009,7 @@
      ))]
      let declared_link = relink_cache.as_ref().and_then(|_| {
          let scripts = build_scripts.as_ref()?;
-@@ -2718,8 +2715,6 @@
+@@ -2718,8 +2717,6 @@ fn rustc(
          // located somewhere in there.
          // Finally, if custom environment variables have been produced by
          // previous build scripts, we include them in the rustc invocation.
@@ -64,7 +1018,7 @@
          let mut build_script_overrides_loader = false;
          #[cfg(all(
              feature = "ohm-defaults",
-@@ -2732,10 +2727,9 @@
+@@ -2732,10 +2729,9 @@ fn rustc(
              let script_outputs = build_script_outputs.lock().unwrap();
              #[cfg(all(
                  feature = "ohm-defaults",
@@ -78,7 +1032,7 @@
              ))]
              if let Some((linker, roots)) = &declared_link {
                  declared_inputs = native_link_driver::declarations(
-@@ -5539,18 +5533,16 @@
+@@ -5539,18 +5535,16 @@ fn one_thread_repeat(
      command.remove_arg("--scint=early-start");
      #[cfg(all(
          feature = "ohm-defaults",
@@ -103,29 +1057,193 @@
      )))]
      let driver: Option<std::ffi::OsString> = None;
      let driver = driver.unwrap_or_else(|| "cc".into());
---- a/src/compiler/action_cache.rs
-+++ b/src/compiler/action_cache.rs
-@@ -4245,7 +4245,11 @@
-                     Path::new(&entry.file_name()).extension() != Some(OsStr::new("rlink-objects"))
-                 })
-             });
--        if is_edit && !super::on_save::is_watched() {
-+        #[cfg(target_os = "linux")]
-+        let store_later = is_edit && super::on_save::is_watched();
-+        #[cfg(not(target_os = "linux"))]
-+        let store_later = false;
-+        if is_edit && !store_later {
-             if self.cache.trace {
-                 eprintln!("action bypass {} (edited)", self.name);
-             }
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -317,3 +317,8 @@
- 
- [lints]
- workspace = true
+diff --git a/src/context/mod.rs b/src/context/mod.rs
+index 097dc18..2efe730 100644
+--- a/src/context/mod.rs
++++ b/src/context/mod.rs
+@@ -281,6 +281,8 @@ pub struct GlobalContext {
+     future_incompat_config: OnceLock<CargoFutureIncompatConfig>,
+     net_config: OnceLock<CargoNetConfig>,
+     build_config: OnceLock<CargoBuildConfig>,
++    /// Result of [`GlobalContext::uses_bundled_compiler`] for the current configuration.
++    bundled_compiler: Mutex<Option<(bool, bool)>>,
+     target_cfgs: OnceLock<Vec<(String, TargetCfgConfig)>>,
+     doc_extern_map: OnceLock<RustdocExternMap>,
+     progress_config: ProgressConfig,
+@@ -420,6 +422,7 @@ impl GlobalContext {
+             future_incompat_config: Default::default(),
+             net_config: Default::default(),
+             build_config: Default::default(),
++            bundled_compiler: Mutex::new(None),
+             target_cfgs: Default::default(),
+             doc_extern_map: Default::default(),
+             progress_config: ProgressConfig::default(),
+@@ -731,6 +734,7 @@ impl GlobalContext {
+         self.values.replace(values);
+         // Compiler selection may have populated these before install changed roots.
+         self.build_config.take();
++        self.bundled_compiler = Mutex::new(None);
+         self.unstable_flags.incompatible_compiler.take();
+         self.unstable_flags.scint_proxy.take();
+         self.merge_cli_args()?;
+@@ -1213,6 +1217,7 @@ impl GlobalContext {
+         unstable_flags: &[String],
+         cli_config: &[String],
+     ) -> CargoResult<()> {
++        *self.bundled_compiler.lock().unwrap() = None;
+         for warning in self
+             .unstable_flags
+             .parse(unstable_flags, self.nightly_features_allowed)?
+@@ -1909,11 +1914,23 @@ impl GlobalContext {
+     #[cfg(test)]
+     pub(crate) fn assume_bundled_compiler(&mut self) {
+         self.unstable_flags.incompatible_compiler.take();
++        *self.bundled_compiler.lock().unwrap() = None;
+     }
+
+     // Requires tools from the same Cargo distribution. A wrapper can substitute a different
+     // compiler even after a successful query, so behind one every compile is acknowledged.
+     pub(crate) fn uses_bundled_compiler(&self) -> bool {
++        if let Some((never_compiles, result)) = *self.bundled_compiler.lock().unwrap()
++            && never_compiles == self.never_compiles
++        {
++            return result;
++        }
++        let result = self.detect_bundled_compiler();
++        *self.bundled_compiler.lock().unwrap() = Some((self.never_compiles, result));
++        result
++    }
 +
-+[profile.dev]
-+debug = "line-tables-only"
-+[profile.dev.package."*"]
-+debug = false
++    fn detect_bundled_compiler(&self) -> bool {
+         let (Ok(build), Ok(exe)) = (self.build_config(), cargo_util::certificate::current_exe()) else {
+             return false;
+         };
+diff --git a/src/util/rustc.rs b/src/util/rustc.rs
+index 4767f0d..fbaca9d 100644
+--- a/src/util/rustc.rs
++++ b/src/util/rustc.rs
+@@ -108,18 +108,29 @@ impl Rustc {
+         apply_env_config(gctx, &mut cmd)?;
+         cmd.env(crate::CARGO_ENV, gctx.cargo_exe()?);
+         cmd.arg("-vV");
+-        // Separate Rustc objects can overlap before the first cache is flushed.
+-        let probe_key = (wrapper.is_none() && workspace_wrapper.is_none())
+-            .then(|| {
+-                Some((
+-                    cache.cache_location.clone()?,
+-                    cache.data.rustc_fingerprint,
+-                    process_fingerprint(&cmd, 0)?,
+-                    env::current_dir().ok()?,
+-                    env::vars_os().collect::<Vec<_>>(),
+-                ))
+-            })
++        let version_fingerprint = (wrapper.is_none() && workspace_wrapper.is_none())
++            .then(|| process_fingerprint(&cmd, 0))
+             .flatten();
++        // A warm cache hit needs no version probe to share with later Rustc objects.
++        let cached_version = version_fingerprint
++            .is_some_and(|key| cache.data.outputs.contains_key(&key))
++            && gctx.version_probe.get().is_none();
++        // Separate Rustc objects can overlap before the first cache is flushed.
++        let probe_key = if cached_version {
++            None
++        } else {
++            (wrapper.is_none() && workspace_wrapper.is_none())
++                .then(|| {
++                    Some((
++                        cache.cache_location.clone()?,
++                        cache.data.rustc_fingerprint,
++                        version_fingerprint?,
++                        env::current_dir().ok()?,
++                        env::vars_os().collect::<Vec<_>>(),
++                    ))
++                })
++                .flatten()
++        };
+         let mut host_probe = None;
+         if let Some(key) = &probe_key
+             && let Some(probe) = gctx.version_probe.get()
+@@ -691,7 +702,7 @@ impl Rustc {
+ struct Cache {
+     cache_location: Option<PathBuf>,
+     /// Survives the target directory. Holds only results that no other file influences.
+-    shared_location: Option<PathBuf>,
++    shared_probe: Option<(PathBuf, u64)>,
+     dirty: bool,
+     data: CacheData,
+ }
+@@ -820,8 +831,8 @@ impl Cache {
+                     successes: HashMap::default(),
+                 };
+                 let mut dirty = true;
+-                let shared_location =
+-                    crate::compiler::shared_probe_path(gctx, rustc_fingerprint);
++                let shared_probe =
++                    crate::compiler::shared_probe_target(gctx, rustc_fingerprint);
+                 let data = match read(&cache_location) {
+                     Ok(mut data) => {
+                         if data.rustc_fingerprint == rustc_fingerprint {
+@@ -854,13 +865,18 @@ impl Cache {
+                     }
+                     Err(e) => {
+                         debug!("failed to read rustc info cache: {}", e);
+-                        let shared = shared_location.as_deref().and_then(|p| read(p).ok());
++                        let shared = shared_probe
++                            .as_ref()
++                            .map(|(home, compiler)| {
++                                crate::compiler::shared_probe_path_for(home, *compiler)
++                            })
++                            .and_then(|p| read(&p).ok());
+                         if let Some(shared) =
+                             shared.filter(|s| s.rustc_fingerprint == rustc_fingerprint)
+                         {
+                             return Cache {
+                                 cache_location: Some(cache_location),
+-                                shared_location: None,
++                                shared_probe: None,
+                                 dirty,
+                                 data: shared,
+                             };
+@@ -876,7 +892,7 @@ impl Cache {
+                 };
+                 return Cache {
+                     cache_location: Some(cache_location),
+-                    shared_location,
++                    shared_probe,
+                     dirty,
+                     data,
+                 };
+@@ -893,7 +909,7 @@ impl Cache {
+                 debug!("rustc info cache disabled");
+                 Cache {
+                     cache_location: None,
+-                    shared_location: None,
++                    shared_probe: None,
+                     dirty: false,
+                     data: CacheData::default(),
+                 }
+@@ -912,7 +928,7 @@ impl Cache {
+             let arg = arg.as_encoded_bytes();
+             arg.starts_with(b"@") || arg.ends_with(b".json")
+         }) {
+-            self.shared_location = None;
++            self.shared_probe = None;
+         }
+         let output = if let Some(key) = process_fingerprint(cmd, extra_fingerprint) {
+             if let std::collections::hash_map::Entry::Vacant(e) = self.data.outputs.entry(key) {
+@@ -955,10 +971,14 @@ impl Drop for Cache {
+             match paths::write(path, json.as_bytes()) {
+                 Ok(()) => {
+                     info!("updated rustc info cache");
+-                    if let Some(shared) = &self.shared_location
++                    if let Some((home, compiler)) = &self.shared_probe
+                         && self.data.previous.is_none()
+                     {
+                         self.data.build_hints.clear();
++                        let shared = crate::compiler::shared_probe_path_for(home, *compiler);
++                        if let Some(parent) = shared.parent() {
++                            let _ = std::fs::create_dir_all(parent);
++                        }
+                         _ = paths::write_atomic(shared, serde_json::to_vec(&self.data).unwrap());
+                     }
+                 }

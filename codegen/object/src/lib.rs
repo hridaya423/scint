@@ -1,7 +1,13 @@
 //! Writes an ELF object for x86-64 Linux from finished functions, in one pass into one buffer: code, relocations, unwind tables,
 //! exception tables, line tables and debug info.
 mod debug;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod macho;
 mod unwind;
+#[cfg(target_os = "windows")]
+mod coff;
+#[cfg(target_os = "windows")]
+pub use coff::{Checksums, Object};
 pub use debug::{Global, Member, Name, Routine, Space, Type, TypeKind, Variable, Variants, Within, keep};
 pub use unwind::{Call, Change, Pad};
 
@@ -50,6 +56,15 @@ impl Rel {
 /// A symbol of the object. Local ones get their final number at once, the others when the number of local ones is known.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Sym(u32);
+impl Sym {
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
+    pub(crate) fn from_raw(raw: u32) -> Sym {
+        Sym(raw)
+    }
+}
+#[cfg(not(target_os = "windows"))]
 const GLOBAL: u32 = 1 << 31;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,6 +142,7 @@ pub struct Block {
     pub ranges: (u32, u32),
 }
 
+#[cfg(not(target_os = "windows"))]
 #[derive(Clone, Copy, Default)]
 struct Head {
     name: u32,
@@ -140,6 +156,7 @@ struct Head {
     entry: u64,
 }
 
+#[cfg(not(target_os = "windows"))]
 pub struct Object {
     out: Vec<u8>,
     heads: Vec<Head>,
@@ -155,21 +172,35 @@ pub struct Object {
     far: Vec<(Sym, u32)>,
 }
 
+#[cfg(not(target_os = "windows"))]
 const ALLOC: u64 = 2;
+#[cfg(not(target_os = "windows"))]
 const WRITE: u64 = 1;
+#[cfg(not(target_os = "windows"))]
 const EXEC: u64 = 4;
+#[cfg(not(target_os = "windows"))]
 const TLS: u64 = 0x400;
+#[cfg(not(target_os = "windows"))]
 const GROUP: u64 = 0x200;
+#[cfg(not(target_os = "windows"))]
 const LINK_ORDER: u64 = 0x80;
+#[cfg(not(target_os = "windows"))]
 const RETAIN: u64 = 0x20_0000;
+#[cfg(not(target_os = "windows"))]
 const PROGBITS: u32 = 1;
+#[cfg(not(target_os = "windows"))]
 const NOBITS: u32 = 8;
+#[cfg(not(target_os = "windows"))]
 const RELA: u32 = 4;
+#[cfg(not(target_os = "windows"))]
 const TO_SYMTAB: u32 = u32::MAX;
 /// Section numbers from here on stand elsewhere, and a field that is too small for them says so.
+#[cfg(not(target_os = "windows"))]
 const FIRST_FAR: u32 = 0xff00;
+#[cfg(not(target_os = "windows"))]
 const ELSEWHERE: u16 = 0xffff;
 
+#[cfg(not(target_os = "windows"))]
 impl Object {
     /// `debug`: DWARF's version (4 or 5), producer, name of the main source file, directory; none for no debug info.
     pub fn new(debug: Option<(u8, [&str; 3])>) -> Object {

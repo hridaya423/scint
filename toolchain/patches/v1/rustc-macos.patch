@@ -1,0 +1,11 @@
+diff --git a/src/librustdoc/doctest/cache.rs b/src/librustdoc/doctest/cache.rs
+index 8b8e6241..57fc618b 100644
+--- a/src/librustdoc/doctest/cache.rs
++++ b/src/librustdoc/doctest/cache.rs
+@@ -1565,5 +1565,5 @@ fn umask() -> u32 {
+         let mask = libc::umask(0o022);
+         libc::umask(mask);
+-        mask
++        u32::from(mask)
+     }
+ }

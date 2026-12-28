@@ -10,3 +10,10 @@ debug = "line-tables-only"
 debug = false
 
 [workspace]
+
+[target.aarch64-apple-darwin.dependencies]
+object_writer = { package = "object", version = "0.39.1", default-features = false, features = ["write_std", "macho"] }
+
+[dev-dependencies]
+form = { path = "../form" }
+machine = { path = "../machine" }

@@ -33,3 +33,6 @@ debug = "line-tables-only"
 [profile.release]
 debug = "line-tables-only"
 panic = "unwind"
+
+[profile.dev.package."*"]
+debug = false

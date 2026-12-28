@@ -13,6 +13,10 @@ export SCINT_RUST_SRC=$PWD/rust
 git init -q rust
 git init -q rust/src/tools/cargo
 bash "$here/apply-all-scint-patches.sh"
+loader="$here/../../scripts/apply-native-loader.sh"
+(cd rust/src/tools/cargo && bash "$loader" cargo)
+git -C rust update-index --cacheinfo "160000,$(git -C rust/src/tools/cargo rev-parse HEAD),src/tools/cargo"
+(cd rust && bash "$loader" rustc)
 backtrace=$(git -C rust ls-tree HEAD library/backtrace | awk '$2 == "commit" {print $3}')
 [[ $backtrace =~ ^[a-f0-9]{40}$ ]]
 git init -q rust/library/backtrace

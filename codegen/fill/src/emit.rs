@@ -1,25 +1,132 @@
 //! A filled unit becomes an object file: machine code for each function, then symbols, variables and relocations.
+//!
+//! The optimizer, debug conversion and symbol handling are shared by every target. A target supplies
+//! the machine code generator and the object writer (`x86_64` for ELF, `arm64_macho` for Darwin).
 use form::{Body, Const, Kind as Operand, Op, Ref};
-use machine::compile::{Frame, LIB, Row, Unit as Around};
-use machine::x64::Fix;
-use object::{Block, Call, Change, Function as Finished, Kind as RelKind, Line, Object, Pad, Place as Where, Reach, Rel, Sym, Variable};
+use machine::compile::{Frame, LIB};
+use object::{Block, Call, Change, Global, Line, Place as Where, Reach, Routine, Space, Type, Variable};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_hir::attrs::Linkage;
 use rustc_middle::mono::Visibility;
+use std::sync::Arc;
 
 use crate::Unit;
 use crate::cx::{Kind, Place, Scope, Watched};
 
-struct Symbols<'a> {
+/// Fixup kinds the machine code generators can leave for the object writer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Fix {
+    X86Rel,
+    X86Call,
+    X86Got,
+    X86TpOff,
+    X86GotTpOff,
+    X86TlsGd,
+    ArmBranch26,
+    ArmPage21,
+    ArmPageOff12,
+    ArmGotPage21,
+    ArmGotPageOff12,
+    ArmTlvPage21,
+    ArmTlvPageOff12,
+    Abs64,
+}
+
+/// What an undefined symbol is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OutKind {
+    Function,
+    Data,
+    Thread,
+}
+
+pub(crate) struct RelocParts {
+    pub at: u32,
+    pub sym: u32,
+    pub add: i64,
+    pub fix: Fix,
+}
+
+pub(crate) struct RowOut {
+    pub start: u32,
+    pub end: u32,
+    pub pad: Option<(u32, bool)>,
+}
+
+/// One finished function, as the architecture's machine code generator leaves it.
+pub(crate) struct Compiled<Rel> {
+    pub begin: u32,
+    pub code: Box<[u8]>,
+    pub relocs: Box<[Rel]>,
+    pub rows: Box<[RowOut]>,
+    pub frame: Box<[(u32, Frame)]>,
+    pub lines: Box<[(u32, u32)]>,
+    pub slots: Box<[u32]>,
+    pub debug_size: Option<u32>,
+    pub prologue: Option<u32>,
+}
+
+pub(crate) struct DebugOut<'a> {
+    pub routine: Option<u32>,
+    pub lines: &'a [Line],
+    pub blocks: &'a [Block],
+    pub variables: &'a [Variable],
+    pub pieces: &'a [(u32, u32)],
+    pub places: &'a [u8],
+}
+
+/// What an architecture's object writer must provide.
+pub(crate) trait Writer {
+    type Sym: Copy;
+    type OutReloc: Copy;
+    type Section;
+
+    fn new(debug: Option<(u8, [&str; 3])>) -> Result<Self, String>
+    where Self: Sized;
+    #[cfg(windows)]
+    fn set_checksums(&mut self, checksums: object::Checksums);
+    fn set_personality(&mut self, sym: Self::Sym, name: &str) -> Result<(), String>;
+    fn symbol(&mut self, name: &str, reach: Reach, kind: OutKind) -> Result<Self::Sym, String>;
+    fn thread_symbol(&mut self, name: &str, reach: Reach) -> Result<Self::Sym, String>;
+    fn function_symbol(&mut self, reach: Reach) -> Result<Self::Sym, String>;
+    fn another_name(&mut self, name: &str, reach: Reach, of: Self::Sym) -> Result<(), String>;
+    fn data(&mut self, sym: Self::Sym, name: &str, place: Where, align: u32, bytes: &[u8], size: u64, rels: &[Self::OutReloc]) -> Result<Self::Section, String>;
+    fn data_in(&mut self, sym: Self::Sym, name: &str, section: &str, writable: bool, align: u32, bytes: &[u8], rels: &[Self::OutReloc]) -> Result<Self::Section, String>;
+    fn keep(&mut self, section: Self::Section) -> Result<(), String>;
+    fn function(&mut self, sym: Self::Sym, name: &str, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String>;
+    fn reloc(&self, at: u32, sym: Self::Sym, add: i64, fix: Fix, code: &[u8]) -> Result<Self::OutReloc, String>;
+    fn file(&mut self, path: &str) -> u32;
+    fn routine(&mut self, r: &Arc<Routine>) -> u32;
+    fn global(&mut self, g: Global, sym: Self::Sym) -> Result<(), String>;
+    fn scripts(&mut self, bytes: &[u8]) -> Result<(), String>;
+    fn error(&self) -> Option<String> {
+        None
+    }
+    fn finish(self, types: &[(u32, Arc<Type>)], spaces: &[(u32, Arc<Space>)]) -> Result<Vec<u8>, String>;
+}
+
+/// What an architecture backend provides to the shared emitter.
+pub(crate) trait Backend: Default {
+    type Reloc: Copy + Send + Sync;
+    type Out: Writer;
+
+    fn configure(&mut self, step: u32, checks: Checks);
+    fn compile(&mut self, body: &Body, near: &[bool], name: &str) -> Result<Compiled<Self::Reloc>, String>;
+    fn plain(&mut self, body: &Body, near: &[bool]) -> Result<Compiled<Self::Reloc>, String>;
+    fn reloc_parts(r: &Self::Reloc) -> RelocParts;
+    fn libs() -> &'static [&'static str; 5];
+}
+
+struct Symbols<'a, W: Writer> {
     unit: &'a Unit,
     hidden: bool,
     defined: Vec<bool>,
-    made: Vec<Option<Sym>>,
-    library: FxHashMap<&'static str, Sym>,
+    made: Vec<Option<W::Sym>>,
+    library: FxHashMap<&'static str, W::Sym>,
     /// Which function stands for each, or empty.
     same: Vec<u32>,
 }
-impl Symbols<'_> {
+impl<W: Writer> Symbols<'_, W> {
     fn reach(&self, s: u32) -> Result<Reach, String> {
         let n = &self.unit.symbols[s as usize];
         if !self.defined[s as usize] {
@@ -47,30 +154,37 @@ impl Symbols<'_> {
     fn is_near(&self, s: u32) -> bool {
         self.defined[s as usize] && matches!(self.reach(s), Ok(Reach::Local | Reach::Hidden | Reach::WeakHidden))
     }
-    fn get(&mut self, o: &mut Object, s: u32) -> Result<Sym, String> {
+    fn get(&mut self, o: &mut W, s: u32) -> Result<W::Sym, String> {
         let s = self.same.get(s as usize).copied().unwrap_or(s);
         if let Some(m) = self.made[s as usize] {
             return Ok(m);
         }
         let reach = self.reach(s)?;
-        // What is defined here shares its name with its section.
         let n = &self.unit.symbols[s as usize];
-        let m = match n.kind {
-            _ if self.defined[s as usize] => o.function_symbol(reach),
-            Kind::Thread => o.thread_symbol(plain_name(&n.name), reach),
-            _ => o.symbol(plain_name(&n.name), reach),
+        let name = plain_name(&n.name);
+        let kind = match n.kind {
+            Kind::Function => OutKind::Function,
+            Kind::Data => OutKind::Data,
+            Kind::Thread => OutKind::Thread,
+        };
+        let m = if self.defined[s as usize] {
+            o.function_symbol(reach)?
+        } else if n.kind == Kind::Thread {
+            o.thread_symbol(name, reach)?
+        } else {
+            o.symbol(name, reach, kind)?
         };
         self.made[s as usize] = Some(m);
         Ok(m)
     }
     /// A function that the machine code calls by itself.
-    fn library(&mut self, o: &mut Object, name: &'static str) -> Result<Sym, String> {
+    fn library(&mut self, o: &mut W, name: &'static str) -> Result<W::Sym, String> {
         if let Some(&s) = self.library.get(name) {
             return Ok(s);
         }
         let s = match self.unit.symbols.iter().position(|n| n.name == name) {
             Some(s) => self.get(o, s as u32)?,
-            None => o.symbol(name, Reach::Global),
+            None => o.symbol(name, Reach::Global, OutKind::Function)?,
         };
         self.library.insert(name, s);
         Ok(s)
@@ -81,21 +195,9 @@ fn plain_name(n: &str) -> &str {
     n.strip_prefix('\u{1}').unwrap_or(n)
 }
 
-/// The functions through which a program reaches its allocator, as stock makes them at every opt-level: each jumps to the function
-/// beside it, and the last one, without a target, does nothing.
-pub fn allocator(functions: &[(String, Option<String>)], reach: Reach) -> Vec<u8> {
-    let mut o = Object::new(None);
-    for (name, to) in functions {
-        let sym = o.function_symbol(reach);
-        let rels: Vec<Rel> = to.iter().map(|t| Rel { at: 1, kind: RelKind::Plt32, sym: o.symbol(t, Reach::Hidden), add: -4 }).collect();
-        let (code, align): (&[u8], u32) = if to.is_some() { (&[0xe9, 0, 0, 0, 0], 8) } else { (&[0xc3], 1) };
-        o.function(&Finished { sym, name, routine: None, code, align, rels: &rels, calls: &[], frame: &[], lines: &[], blocks: &[], variables: &[], pieces: &[], places: &[] });
-    }
-    o.finish(&[], &[])
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Checks {
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) enum Checks {
+    #[default]
     None,
     Cheap,
     All,
@@ -104,12 +206,45 @@ enum Checks {
 /// With `merge` equal functions share their code; `SAME=0` leaves that out.
 /// `OPT=0` leaves the optimizer out, 2 runs it; without the variable `optimize` decides, as a debugger wants every variable where it was put.
 /// `alone`: LLVM cannot take over any more, so a function that the code generator refuses gets the simple one.
-pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, mut cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+pub fn object(unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let result = crate::arm64_macho::object(unit, hidden, optimize, merge, alone, cost);
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let result = object_with::<crate::x86_64::X86>(unit, hidden, optimize, merge, alone, cost);
+    result
+}
+
+pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, mut cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
     if let Some(why) = &unit.refused {
         return Err(why.clone());
     }
     if unit.assembly > 0 {
         return Err("assembly outside of functions".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if !unit.raw.is_empty() {
+            return Err("assembly on Windows".into());
+        }
+        for n in &unit.symbols {
+            if n.kind == Kind::Thread {
+                return Err("thread-local data on Windows".into());
+            }
+            if n.weak && n.linkage.is_none() {
+                return Err("an undefined weak reference on Windows".into());
+            }
+            if let Some(d) = &n.data {
+                if d.section.is_some() {
+                    return Err("a variable in a named section on Windows".into());
+                }
+                if d.kept {
+                    return Err("a kept variable on Windows".into());
+                }
+                if d.align > 8192 {
+                    return Err("an alignment above 8192 bytes on Windows".into());
+                }
+            }
+        }
     }
     if let Some(why) = unit.functions.iter().find_map(|f| f.body.as_ref().err()) {
         return Err(why.clone());
@@ -129,17 +264,23 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
         })
         .collect();
     let table = Table { places: std::mem::take(&mut unit.places), watched: std::mem::take(&mut unit.watched) };
+    #[cfg(windows)]
+    let checksums = std::mem::take(&mut unit.checksums);
     let unit = &unit;
-    let mut s = Symbols { unit, hidden, defined: unit.symbols.iter().map(|n| n.data.is_some()).collect(), made: vec![None; unit.symbols.len()], library: Default::default(), same: vec![] };
+    let mut s = Symbols::<B::Out> { unit, hidden, defined: unit.symbols.iter().map(|n| n.data.is_some()).collect(), made: vec![None; unit.symbols.len()], library: Default::default(), same: vec![] };
     for sym in unit.functions.iter().map(|f| f.sym).chain(unit.raw.iter().map(|r| r.sym)) {
         s.defined[sym as usize] = true;
     }
-    let mut o = Object::new(unit.debug.as_ref().map(|(v, d)| (*v, [&d[0][..], &d[1], &d[2]])));
+    let dbg_opt = unit.debug.as_ref().map(|(v, d)| (*v, [d[0].as_str(), d[1].as_str(), d[2].as_str()]));
+    let mut o = <B::Out as Writer>::new(dbg_opt)?;
+    #[cfg(windows)]
+    o.set_checksums(checksums);
     let mut debug = Debug { unit, table, files: vec![None; unit.scopes.len()], lines: Vec::new(), nodes: Vec::new(), count: 0, pieces: Vec::new(), node_of: Default::default(), found: Vec::new(), rank: Default::default(), places: Vec::new() };
 
     if let Some(p) = unit.symbols.iter().position(|n| n.name == "rust_eh_personality") {
+        let name = plain_name(&unit.symbols[p].name).to_string();
         let p = s.get(&mut o, p as u32)?;
-        o.personality(p);
+        o.set_personality(p, &name)?;
     }
     let ours = form::switch("FILL_CODE").map_or(true, |v| v != "plain");
     // FILL_PLAIN=FROM-TO: functions whose number (a hash of the name) lies in that half-open range of 0..65536 are plain. `find.sh` halves it.
@@ -237,32 +378,21 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
     let mut jobs: Vec<usize> = (0..funcs.len()).filter(|&k| alive[k]).collect();
     let bodies: Vec<std::sync::Mutex<Body>> = funcs.iter_mut().map(|f| std::sync::Mutex::new(std::mem::take(&mut f.body))).collect();
     drop(funcs);
-    let codes: Vec<std::sync::OnceLock<Result<Code, String>>> = unit.functions.iter().map(|_| Default::default()).collect();
+    let codes: Vec<std::sync::OnceLock<Result<Code<B::Reloc>, String>>> = unit.functions.iter().map(|_| Default::default()).collect();
     // Large ones first, so that no thread is left with one at the end.
     jobs.sort_by_key(|&k| std::cmp::Reverse(bodies[k].lock().unwrap().insts.len()));
     opt::team::each(&mut crew, jobs.len(), |next| {
-        let (mut plain, mut machine) = (plain::Compiler::default(), machine::compile::Compiler::default());
-        machine.tight = step > 0;
-        #[cfg(feature = "check")]
-        {
-            machine.keep_loose = checks == Checks::Cheap;
-        }
-        let (mut spare, mut wide, mut late, mut vectors) = (Body::default(), opt::wide::Wide::default(), opt::Opt::default(), form::late::Late::new(crate::vectors::V256));
         let (mut lanes, mut bundle, mut sides, mut sink, mut down, mut alike) = (opt::lanes::Lanes::default(), opt::bundle::Bundle::default(), opt::sides::Sides::default(), opt::sink::Sink::default(), opt::down::Down::default(), opt::alike::Alike::default());
         let off = form::switch("OFF").unwrap_or_default();
         let on = |n: &str| !off.split(',').any(|x| x == n);
+        let (mut spare, mut wide, mut late, mut vectors) = (Body::default(), opt::wide::Wide::default(), opt::Opt::default(), form::late::Late::new(crate::vectors::V256));
         late.walk.data = opt.walk.data.clone();
         while let Some(j) = next() {
             let f = &unit.functions[jobs[j]];
             let mut body = std::mem::take(&mut *bodies[jobs[j]].lock().unwrap());
             let mut tables = vec![];
-            macro_rules! with {
-                ($c:expr, $body:expr) => {{
-                    $c.asm.clear();
-                    let begin = $c.compile(&$body, &Around { is_local: &|g| near.get(g as usize).is_none_or(|n| *n) })?;
-                    Ok(Code { begin, code: $c.asm.code[..].into(), relocs: $c.asm.relocs[..].into(), rows: $c.rows[..].into(), frame: $c.frame[..].into(), lines: $c.lines[..].into(), slots: $c.slot_at[..].into(), body: Body::default(), tables: vec![] })
-                }};
-            }
+            let mut machine = B::default();
+            machine.configure(step, checks);
             let before = alone.then(|| body.clone());
             macro_rules! passes {
                 ($b:expr) => {{
@@ -297,19 +427,16 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
                     if checks != Checks::None && let Err(e) = opt::verify(&body) {
                         panic!("a wrong form at the end: {e}");
                     }
-                    let made = with!(machine, body);
-                    #[cfg(feature = "check")]
-                    if let Ok(Code { begin, .. }) = &made
-                        && let Err(e) = if checks == Checks::All { machine.check_both(&body, &Around { is_local: &|g| near.get(g as usize).is_none_or(|n| *n) }, *begin, 0).map(|_| ()) } else { machine.check_merged(*begin, 0) }
-                    {
-                        panic!("wrong machine code in {}: {e}", unit.symbols[f.sym as usize].name);
-                    }
+                    let made = machine.compile(&body, &near, &unit.symbols[f.sym as usize].name);
                     #[cfg(feature = "check")]
                     if checks != Checks::None && made.is_ok() {
                         crate::CHECKED[(checks == Checks::Cheap) as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     made
                 }};
+            }
+            macro_rules! simple {
+                () => {{ machine.plain(&body, &near) }};
             }
             opt::WRECK.set(if broken.0 == f.sym { broken.1 } else { "" });
             let made = opt::quiet::catch(|| {
@@ -329,7 +456,7 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
                 if ours && !range.as_ref().is_some_and(|r| r.contains(&number(unit, f))) {
                     checked!()
                 } else {
-                    with!(plain, body)
+                    simple!()
                 }
             });
             let mut made = made.unwrap_or_else(|why| Err(format!("a panic in the code generator: {why}")));
@@ -343,12 +470,8 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
                 (wide, vectors) = (Default::default(), form::late::Late::new(crate::vectors::V256));
                 late = opt::Opt::default();
                 late.walk.data = opt.walk.data.clone();
-                machine = machine::compile::Compiler::default();
-                machine.tight = step > 0;
-                #[cfg(feature = "check")]
-                {
-                    machine.keep_loose = checks == Checks::Cheap;
-                }
+                machine = B::default();
+                machine.configure(step, checks);
                 let mut dropped = vec![];
                 let again = match n {
                     0 => opt::carefully(&mut body, |b| passes!(b)).and_then(|d| {
@@ -362,7 +485,7 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
                     }),
                     _ => opt::quiet::catch(|| {
                         vectors.run(&mut body, &mut spare);
-                        with!(plain, body)
+                        simple!()
                     }),
                 };
                 made = again.unwrap_or_else(Err).map_err(|more: String| format!("{why}; {way}: {more}"));
@@ -371,7 +494,7 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
                 }
             }
             opt::WRECK.set("");
-            let made = made.map(|c| Code { body, tables, ..c });
+            let made = made.map(|c| Code { begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue, body, tables });
             let _ = codes[jobs[j]].set(made);
         }
     });
@@ -384,41 +507,40 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
     for (f, code) in unit.functions.iter().zip(codes) {
         let Some(made) = code.into_inner() else { continue };
         // The function starts at `begin`; rows and frame count from there, relocations do not.
-        let Code { begin, code, relocs, rows, frame, lines, slots, body, tables } = made?;
+        let Code { begin, code, relocs, rows, frame, lines, slots, debug_size, prologue: prologue_opt, body, tables } = made?;
         // Tables that the optimizer made have the numbers behind the unit's symbols.
         let mut own = vec![];
         for (k, t) in tables.iter().enumerate() {
-            let sym = o.function_symbol(Reach::Local);
-            let rels = t.places.iter().map(|&(at, to)| Ok(Rel { at, kind: RelKind::Abs64, sym: s.get(&mut o, to as u32)?, add: 0 })).collect::<Result<Vec<_>, String>>()?;
+            let sym = o.function_symbol(Reach::Local)?;
+            let rels = t.places.iter().map(|&(at, to)| {
+                let sym = s.get(&mut o, to as u32)?;
+                o.reloc(at, sym, 0, Fix::Abs64, &[])
+            }).collect::<Result<Vec<_>, String>>()?;
             let name = format!("switch.table.{}.{k}", plain_name(&unit.symbols[f.sym as usize].name));
-            o.data(sym, &name, if rels.is_empty() { Where::ReadOnly } else { Where::ReadOnlyAfterLoad }, 8, &t.bytes, &rels);
+            o.data(sym, &name, if rels.is_empty() { Where::ReadOnly } else { Where::ReadOnlyAfterLoad }, 8, &t.bytes, t.bytes.len() as u64, &rels)?;
             own.push(sym);
         }
         let b = &body;
         size[1] += b.insts.len();
         size[2] += code.len() - begin as usize;
+        let fn_code = &code[begin as usize..];
         let rels = relocs.iter().map(|r| {
-            let sym = if r.sym >= LIB { s.library(&mut o, plain::LIBS[(r.sym - LIB) as usize])? } else if let Some(&t) = (r.sym as usize).checked_sub(unit.symbols.len()).and_then(|k| own.get(k)) { t } else { s.get(&mut o, r.sym)? };
-            let kind = match r.fix {
-                Fix::Rel => RelKind::Pc32,
-                Fix::Call => RelKind::Plt32,
-                // The byte before the opcode says whether the instruction has a REX prefix.
-                Fix::Got if r.at >= 3 && code[r.at as usize - 3] & 0xf0 == 0x40 => RelKind::RexGotPcRelX,
-                Fix::Got => RelKind::GotPcRelX,
-                Fix::TpOff => RelKind::TpOff32,
-                Fix::GotTpOff => RelKind::GotTpOff,
-                Fix::TlsGd => RelKind::TlsGd,
-            };
-            Ok(Rel { at: r.at - begin, kind, sym, add: r.add as i64 })
+            let p = B::reloc_parts(r);
+            #[cfg(target_os = "windows")]
+            if matches!(p.fix, Fix::X86Got | Fix::X86TpOff | Fix::X86GotTpOff | Fix::X86TlsGd) {
+                return Err("a GOT or TLS relocation on Windows".into());
+            }
+            let sym = if p.sym >= LIB { s.library(&mut o, B::libs()[(p.sym - LIB) as usize])? } else if let Some(&t) = (p.sym as usize).checked_sub(unit.symbols.len()).and_then(|k| own.get(k)) { t } else { s.get(&mut o, p.sym)? };
+            o.reloc(p.at - begin, sym, p.add, p.fix, fn_code)
         });
-        let rels = rels.collect::<Result<Vec<Rel>, String>>()?;
-        let call = |r: &Row| Call {
+        let rels = rels.collect::<Result<Vec<_>, String>>()?;
+        let call = |r: &RowOut| Call {
             start: r.start,
             end: r.end,
             pad: match r.pad {
-                None => Pad::None,
-                Some((p, false)) => Pad::Cleanup(p),
-                Some((p, true)) => Pad::Handler(p),
+                None => object::Pad::None,
+                Some((p, false)) => object::Pad::Cleanup(p),
+                Some((p, true)) => object::Pad::Handler(p),
             },
         };
         let change = |&(at, f): &(u32, Frame)| {
@@ -431,7 +553,7 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
             };
             (at, f)
         };
-        let size = frame.iter().map(|&(_, f)| if let Frame::Size(n) | Frame::Base(_, n) = f { n } else { 0 }).max().unwrap_or(8);
+        let size = debug_size.unwrap_or_else(|| frame.iter().map(|&(_, f)| if let Frame::Size(n) | Frame::Base(_, n) = f { n } else { 0 }).max().unwrap_or(8));
         // The prologue ends where the frame has its size for the first time.
         let mut prologue = 0;
         for w in frame.iter().take_while(|(_, f)| matches!(f, Frame::Size(_) | Frame::Base(..) | Frame::Saved(..))).scan(0, |before, &(at, f)| match f {
@@ -440,38 +562,47 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
         }) {
             prologue = w;
         }
+        let prologue = prologue_opt.unwrap_or(prologue);
         let (calls, frame): (Vec<Call>, Vec<_>) = (rows.iter().map(call).collect(), frame.iter().map(change).collect());
         let sym = s.get(&mut o, f.sym)?;
         let name = plain_name(&unit.symbols[f.sym as usize].name);
-        let code = &code[begin as usize..];
+        let code = fn_code;
         let (mut routine, mut blocks, mut variables) = (None, Vec::new(), Vec::new());
         if unit.debug.is_some() {
             debug.trace(&mut o, f.scope, &lines, prologue, code.len() as u32);
-            debug.variables(&mut o, b, size, &slots);
-            (blocks, variables) = debug.blocks(&mut o);
-            // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
-            // then shows its symbol's full name.
-            let bare = |s: u32| matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0) && !b.place.iter().filter(|p| **p != 0).map(|&p| &debug.table.places[p as usize]).any(|p| p.inlined_at != 0);
-            let shown = f.scope.filter(|&s| !bare(s));
-            routine = debug.routine(&mut o, shown);
+            if cfg!(windows) {
+                routine = debug.routine(&mut o, f.scope);
+            } else {
+                debug.variables(&mut o, b, size, &slots);
+                (blocks, variables) = debug.blocks(&mut o);
+                // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
+                // then shows its symbol's full name.
+                let bare = |s: u32| matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0) && !b.place.iter().filter(|p| **p != 0).map(|&p| &debug.table.places[p as usize]).any(|p| p.inlined_at != 0);
+                let shown = f.scope.filter(|&s| !bare(s));
+                routine = debug.routine(&mut o, shown);
+            }
         }
-        o.function(&Finished { sym, name, routine, code, align: f.align, rels: &rels, calls: &calls, frame: &frame, lines: &debug.lines, blocks: &blocks, variables: &variables, pieces: &debug.pieces, places: &debug.places });
+        let debug_out = unit.debug.is_some().then(|| DebugOut { routine, lines: &debug.lines, blocks: &blocks, variables: &variables, pieces: &debug.pieces, places: &debug.places });
+        o.function(sym, name, f.align, code, &rels, &calls, &frame, debug_out)?;
     }
     for sym in names_left {
         let (of, reach) = (s.get(&mut o, sym)?, s.reach(sym)?);
-        o.another_name(plain_name(&unit.symbols[sym as usize].name), reach, of);
+        o.another_name(plain_name(&unit.symbols[sym as usize].name), reach, of)?;
     }
     for r in &unit.raw {
         let sym = s.get(&mut o, r.sym)?;
         let frame: Vec<_> = r.frame.iter().map(|&(at, n)| (at, Change::Size(n))).collect();
-        o.function(&Finished { sym, name: &unit.symbols[r.sym as usize].name, routine: None, code: &r.code, align: 16, rels: &[], calls: &[], frame: &frame, lines: &[], blocks: &[], variables: &[], pieces: &[], places: &[] });
+        o.function(sym, &unit.symbols[r.sym as usize].name, 16, &r.code, &[], &[], &frame, None)?;
     }
     for (sym, g) in &unit.globals {
         let sym = s.get(&mut o, *sym)?;
-        o.global(g.clone(), sym);
+        o.global(g.clone(), sym)?;
     }
     if !unit.scripts.is_empty() {
-        o.scripts(&unit.scripts);
+        o.scripts(&unit.scripts)?;
+    }
+    if let Some(e) = o.error() {
+        return Err(e);
     }
     spent[2] = t.elapsed();
     if let Ok(p) = form::switch("OPT_LOG") {
@@ -482,7 +613,10 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
     for (k, n) in unit.symbols.iter().enumerate() {
         let Some(d) = &n.data else { continue };
         let sym = s.get(&mut o, k as u32)?;
-        let rels = d.places.iter().map(|&(at, to, add)| Ok(Rel { at, kind: RelKind::Abs64, sym: s.get(&mut o, to)?, add })).collect::<Result<Vec<_>, String>>()?;
+        let rels = d.places.iter().map(|&(at, to, add)| {
+            let sym = s.get(&mut o, to)?;
+            o.reloc(at, sym, add, Fix::Abs64, &[])
+        }).collect::<Result<Vec<_>, String>>()?;
         let align = u32::try_from(d.align).map_err(|_| "an unusual alignment")?;
         let name = plain_name(&n.name);
         let zero = rels.is_empty() && d.bytes.iter().all(|&b| b == 0);
@@ -496,25 +630,27 @@ pub fn object(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: 
         };
         let at = match d.section {
             Some(_) if n.kind == Kind::Thread => return Err("a thread-local variable in a section of its own".into()),
-            Some(t) => o.data_in(sym, name, t.as_str(), d.mutable || !rels.is_empty(), align, &d.bytes, &rels),
-            None => o.data(sym, name, to, align, &d.bytes, &rels),
+            Some(t) => o.data_in(sym, name, t.as_str(), d.mutable || !rels.is_empty(), align, &d.bytes, &rels)?,
+            None => o.data(sym, name, to, align, &d.bytes, d.bytes.len() as u64, &rels)?,
         };
         if d.kept {
-            o.keep(at);
+            o.keep(at)?;
         }
     }
-    Ok(o.finish(&unit.types, &unit.spaces))
+    o.finish(&unit.types, &unit.spaces)
 }
 
 /// What the machine code generator leaves for the object, and the body it was made from.
-struct Code {
+struct Code<Rel> {
     begin: u32,
     code: Box<[u8]>,
-    relocs: Box<[machine::x64::Reloc]>,
-    rows: Box<[Row]>,
+    relocs: Box<[Rel]>,
+    rows: Box<[RowOut]>,
     frame: Box<[(u32, Frame)]>,
     lines: Box<[(u32, u32)]>,
     slots: Box<[u32]>,
+    debug_size: Option<u32>,
+    prologue: Option<u32>,
     body: Body,
     tables: Vec<opt::table::Table>,
 }
@@ -598,7 +734,7 @@ struct Debug<'a> {
 }
 impl<'a> Debug<'a> {
     /// The file that a scope is in.
-    fn file(&mut self, o: &mut Object, scope: u32) -> u32 {
+    fn file<W: Writer>(&mut self, o: &mut W, scope: u32) -> u32 {
         if let Some(f) = self.files[scope as usize] {
             return f;
         }
@@ -610,7 +746,7 @@ impl<'a> Debug<'a> {
         self.files[scope as usize] = Some(f);
         f
     }
-    fn routine(&self, o: &mut Object, scope: Option<u32>) -> Option<u32> {
+    fn routine<W: Writer>(&self, o: &mut W, scope: Option<u32>) -> Option<u32> {
         match &self.unit.scopes[scope? as usize] {
             Scope::Function(r) => Some(o.routine(r)),
             _ => None,
@@ -647,7 +783,7 @@ impl<'a> Debug<'a> {
         self.node_of.insert((scope, inlined_at), n);
         n
     }
-    fn trace(&mut self, o: &mut Object, scope: Option<u32>, places: &[(u32, u32)], prologue: u32, end: u32) {
+    fn trace<W: Writer>(&mut self, o: &mut W, scope: Option<u32>, places: &[(u32, u32)], prologue: u32, end: u32) {
         self.lines.clear();
         self.count = 0;
         self.node_of.clear();
@@ -692,7 +828,7 @@ impl<'a> Debug<'a> {
         }
     }
     /// Finds the variables of a body. `size` is the frame's, from the return address on; `slots` count from its other end.
-    fn variables(&mut self, o: &mut Object, b: &Body, size: u32, slots: &[u32]) {
+    fn variables<W: Writer>(&mut self, o: &mut W, b: &Body, size: u32, slots: &[u32]) {
         self.found.clear();
         self.places.clear();
         let watched = std::mem::take(&mut self.table.watched);
@@ -725,7 +861,7 @@ impl<'a> Debug<'a> {
         });
     }
     /// The blocks and calls found by `trace`, each before those inside it, with their variables.
-    fn blocks(&mut self, o: &mut Object) -> (Vec<Block>, Vec<Variable>) {
+    fn blocks<W: Writer>(&mut self, o: &mut W) -> (Vec<Block>, Vec<Variable>) {
         let unit = self.unit;
         let mut first = u32::MAX;
         self.pieces.clear();

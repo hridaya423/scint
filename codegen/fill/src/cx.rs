@@ -168,6 +168,8 @@ pub struct Cx<'tcx> {
     /// The last one asked for: scope, call, position, number.
     pub last_place: Cell<(u32, u32, u32, u32)>,
     pub scopes: RefCell<Vec<Scope>>,
+    #[cfg(windows)]
+    pub checksums: RefCell<object::Checksums>,
     /// Names as text, by the address of the file, which the source map keeps alive.
     pub files: RefCell<FxHashMap<*const rustc_span::SourceFile, std::sync::Arc<str>>>,
     /// For the debugger.
@@ -191,6 +193,42 @@ pub struct Cx<'tcx> {
     pub needs: RefCell<rustc_data_structures::fx::FxHashMap<u32, u32>>,
     /// Why the whole unit has to be LLVM's.
     pub llvm: Cell<Option<&'static str>>,
+}
+
+/// Windows has no funclets here: blocks that only the unwinder would enter may only jump or stop. Anything else in them
+/// (a drop, a call, a store) needs LLVM.
+#[cfg(target_os = "windows")]
+fn unwinding_cleanups_are_trivial(b: &Body) -> bool {
+    let mut seen = vec![false; b.blocks.len()];
+    let mut work = vec![0usize];
+    if seen.is_empty() {
+        return true;
+    }
+    seen[0] = true;
+    while let Some(k) = work.pop() {
+        let block = b.blocks[k];
+        if block.start == block.end {
+            continue;
+        }
+        let last = &b.insts[block.end as usize - 1];
+        b.edges(last, |to, _, _, _| {
+            if let Some(s) = seen.get_mut(to as usize) && !*s {
+                *s = true;
+                work.push(to as usize);
+            }
+        });
+    }
+    for (k, block) in b.blocks.iter().enumerate() {
+        if seen[k] {
+            continue;
+        }
+        for i in &b.insts[block.start as usize..block.end as usize] {
+            if !matches!(i.op, form::Op::Jump | form::Op::Branch | form::Op::Switch | form::Op::Never | form::Op::Live | form::Op::Dead) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 impl<'tcx> Cx<'tcx> {
@@ -218,6 +256,8 @@ impl<'tcx> Cx<'tcx> {
             last_call: Cell::new((0, 0)),
             last_place: Cell::new((u32::MAX, 0, 0, 0)),
             scopes: Default::default(),
+            #[cfg(windows)]
+            checksums: Default::default(),
             files: Default::default(),
             world: RefCell::new(crate::types::World::take(tcx)),
             used: Default::default(),
@@ -240,7 +280,23 @@ impl<'tcx> Cx<'tcx> {
     pub fn file_name(&self, f: &rustc_span::SourceFile) -> std::sync::Arc<str> {
         self.files.borrow_mut().entry(f).or_insert_with(|| {
             let own = self.tcx.sess.psess.source_map().working_dir().path(rustc_span::RemapPathScopeComponents::DEBUGINFO);
-            path_for_debug(&f.name, own).into()
+            let path: std::sync::Arc<str> = path_for_debug(&f.name, own).into();
+            #[cfg(windows)]
+            {
+                use rustc_span::SourceFileHashAlgorithm as Hash;
+                let kind = match f.src_hash.kind {
+                    Hash::Md5 => Some(1),
+                    Hash::Sha1 => Some(2),
+                    Hash::Sha256 => Some(3),
+                    Hash::Blake3 => None,
+                };
+                let checksum = kind.map(|k| (k, f.src_hash.hash_bytes().to_vec()));
+                // Two different sources can be remapped to the same debug path.
+                self.checksums.borrow_mut().entry(path.clone()).and_modify(|old| {
+                    if *old != checksum { *old = None; }
+                }).or_insert(checksum);
+            }
+            path
         }).clone()
     }
     pub fn shape(&self, s: Shape) -> T {
@@ -488,6 +544,13 @@ impl<'tcx> Cx<'tcx> {
             None => {
                 let mut b = Body::default();
                 f.draft.finish(&mut b);
+                #[cfg(target_os = "windows")]
+                if !unwinding_cleanups_are_trivial(&b) {
+                    Err("a cleanup that does more than resume on Windows".into())
+                } else {
+                    Ok(b)
+                }
+                #[cfg(not(target_os = "windows"))]
                 Ok(b)
             }
         };
@@ -533,9 +596,31 @@ impl<'tcx> Cx<'tcx> {
         self.sig_of.borrow_mut().insert(key, s);
         s
     }
+    fn arm64_darwin(&self) -> bool {
+        self.tcx.sess.target.arch.desc() == "aarch64" && self.tcx.sess.target.is_like_darwin
+    }
+    /// The Darwin ARM64 backend only handles a single integer-unit cast; aggregate casts can change
+    /// register grouping, and the form does not carry the grouping needed to split them safely.
+    fn simple_arm64_cast(&self, cast: &CastTarget) -> bool {
+        let (unit, total) = (cast.rest.unit.size.bytes(), cast.rest.total.bytes());
+        cast.prefix.is_empty()
+            && cast.rest_offset.is_none()
+            && !cast.rest.is_consecutive
+            && cast.rest.unit.kind == RegKind::Integer
+            && unit > 0
+            && unit <= 8
+            && total > 0
+            && total <= unit
+    }
     fn fill_signature(&self, abi: &FnAbi<'tcx, Ty<'tcx>>, s: &mut Signature) -> Result<(), &'static str> {
         // A refused function is still filled to its end, so its parameters need their types.
         let mut bad = Ok(());
+        let strict = self.arm64_darwin();
+        let refuse = |bad: &mut Result<(), &'static str>, why: &'static str| {
+            if strict && bad.is_ok() {
+                *bad = Err(why);
+            }
+        };
         s.conv = match abi.conv {
             CanonAbi::C => Conv::C,
             CanonAbi::Rust => Conv::Rust,
@@ -549,8 +634,14 @@ impl<'tcx> Cx<'tcx> {
                 Conv::C
             }
         };
+        if strict && !matches!(s.conv, Conv::C | Conv::Rust | Conv::Cold) {
+            refuse(&mut bad, "an unusual calling convention on arm64-darwin");
+        }
         let flag = |on: bool, f: u8| if on { f } else { 0 };
         s.flags = flag(!abi.can_unwind, NO_UNWIND) | flag(abi.c_variadic, VARIADIC) | flag(abi.ret.layout.is_uninhabited(), NO_RETURN);
+        if strict && abi.c_variadic {
+            refuse(&mut bad, "a variadic signature on arm64-darwin");
+        }
         let how = |a: &ArgAttributes| match a.arg_ext {
             ArgExtension::None => How::Plain,
             ArgExtension::Zext => How::ZExt,
@@ -604,6 +695,9 @@ impl<'tcx> Cx<'tcx> {
                 bad = bad.and(self.registers_of(t[1], how(b), &mut s.results));
             }
             PassMode::Cast { cast, .. } => {
+                if strict && !self.simple_arm64_cast(cast) {
+                    refuse(&mut bad, "an aggregate cast return on arm64-darwin");
+                }
                 s.ret = self.cast_backend_type(cast);
                 bad = bad.and(self.registers_of(s.ret, How::Plain, &mut s.results));
             }
@@ -657,6 +751,9 @@ impl<'tcx> Cx<'tcx> {
                     if *pad_i32_count > 0 {
                         return Err("padding between arguments");
                     }
+                    if strict && !self.simple_arm64_cast(cast) {
+                        refuse(&mut bad, "an aggregate cast argument on arm64-darwin");
+                    }
                     let t = self.cast_backend_type(cast);
                     s.params.push(t);
                     bad = bad.and(self.registers_of(t, How::Plain, &mut s.args));
@@ -675,6 +772,12 @@ impl<'tcx> Cx<'tcx> {
                         }
                         _ => return Err("an unusual way to pass an argument"),
                     };
+                    if strict && meta_attrs.is_some() {
+                        refuse(&mut bad, "an indirect argument with metadata on arm64-darwin");
+                    }
+                    if strict && matches!(mode, IndirectMode::OnStack) {
+                        refuse(&mut bad, "an argument passed on the stack on arm64-darwin");
+                    }
                     alone(attrs, s.args.len(), &mut s.alone, &mut s.real);
                     s.args.push(Arg { ty: form::Ty::Ptr, how, align, flags: promises(attrs), size });
                     if meta_attrs.is_some() {
@@ -1114,6 +1217,14 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
         }
         if attrs.patchable_function_entry.is_some() || attrs.instrument_fn.is_some() {
             self.llvm.set(Some("a function with a prepared entry"));
+        }
+        if self.arm64_darwin() {
+            if !attrs.target_features.is_empty() {
+                self.llvm.set(Some("target features on arm64-darwin"));
+            }
+            if attrs.flags.contains(CodegenFnAttrFlags::NAKED) {
+                self.llvm.set(Some("a naked function on arm64-darwin"));
+            }
         }
         if let Some(a) = attrs.alignment.filter(|a| a.bytes() > 16) {
             self.aligned.borrow_mut().insert(s, a.bytes() as u32);
