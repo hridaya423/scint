@@ -1,0 +1,676 @@
+//! Fills the form from MIR, through the same builder that rustc's LLVM back end implements. Loaded with `-Zcodegen-backend`.
+//! `FILL_DUMP=directory` writes every function and what was refused.
+#![feature(rustc_private)]
+
+extern crate rustc_abi;
+extern crate rustc_ast;
+extern crate rustc_codegen_llvm;
+extern crate rustc_codegen_ssa;
+extern crate rustc_data_structures;
+extern crate rustc_driver;
+extern crate rustc_errors;
+extern crate rustc_hir;
+extern crate rustc_index;
+extern crate rustc_metadata;
+extern crate rustc_middle;
+extern crate rustc_session;
+extern crate rustc_span;
+extern crate rustc_structures;
+extern crate rustc_symbol_mangling;
+extern crate rustc_target;
+
+mod asm;
+mod assembler;
+mod bx;
+mod cost;
+mod crew;
+mod cx;
+mod emit;
+mod intrinsic;
+mod inform;
+mod keep;
+mod lanes;
+mod lto;
+mod vectors;
+mod same;
+mod split;
+mod types;
+mod value;
+
+use std::any::Any;
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use std::time::Instant;
+
+use rustc_ast::expand::allocator::AllocatorMethod;
+use rustc_codegen_llvm::{LlvmCodegenBackend, ModuleLlvm};
+use rustc_codegen_ssa::back::archive::ArArchiveBuilderBuilder;
+use rustc_codegen_ssa::back::link::link_binary;
+use rustc_codegen_ssa::back::lto::{SerializedModule, ThinModule, ThinShared};
+use rustc_codegen_ssa::back::write::{CodegenContext, EmitObj, FatLtoInput, ModuleConfig, OngoingCodegen, SharedEmitter, TargetMachineFactoryFn, ThinLtoInput};
+use rustc_codegen_ssa::base::{codegen_crate, maybe_create_entry_wrapper};
+use rustc_codegen_ssa::mono_item::MonoItemExt;
+use rustc_codegen_ssa::traits::*;
+use rustc_codegen_ssa::{CompiledModule, CompiledModules, CrateInfo, ModuleCodegen, TargetConfig};
+use rustc_data_structures::profiling::SelfProfilerRef;
+use rustc_errors::{DiagCtxt, DiagCtxtHandle};
+use rustc_hir::def_id::LOCAL_CRATE;
+use rustc_metadata::EncodedMetadata;
+use rustc_middle::dep_graph::{DepKind, WorkProduct, WorkProductMap};
+use rustc_middle::mono::{CodegenUnit, MonoItemPartitions};
+use rustc_middle::ty::TyCtxt;
+use rustc_middle::util::Providers;
+use rustc_session::config::{CodegenOptions, InstrumentCoverage, Lto, LtoCli, OptLevel, Options, OutputFilenames, OutputType, PrintRequest, UnstableOptions};
+use rustc_session::{CodegenBackendInit, EarlySession, IncrCompSession, Session};
+use rustc_span::Symbol;
+use rustc_structures::CrateType;
+
+use crate::bx::Bx;
+use crate::cx::{Cx, Function, Kind, Named, Place};
+
+/// A filled codegen unit.
+pub struct Unit {
+    pub functions: Vec<Function>,
+    pub raw: Vec<cx::Raw>,
+    pub symbols: Vec<Named>,
+    pub places: Vec<Place>,
+    pub assembly: u32,
+    pub scopes: Vec<cx::Scope>,
+    /// For the debugger: what `Op::Watch` refers to, types, namespaces, static variables with their symbols, scripts.
+    pub variables: Vec<cx::Variable>,
+    pub watched: Vec<cx::Watched>,
+    pub types: Vec<(u32, std::sync::Arc<object::Type>)>,
+    pub spaces: Vec<(u32, std::sync::Arc<object::Space>)>,
+    pub globals: Vec<(u32, object::Global)>,
+    pub scripts: Vec<u8>,
+    /// DWARF's version, then producer, name and directory of the unit, if debug info is wanted.
+    pub debug: Option<(u8, [String; 3])>,
+    /// Why LLVM has to make it.
+    pub refused: Option<String>,
+    pub nanoseconds: u64,
+}
+pub enum Module {
+    /// Only for counting and for the interpreter (`FILL_DUMP`).
+    Filled(Unit),
+    /// Finished.
+    Object(Vec<u8>),
+    /// For the program's step of LTO.
+    Form(Vec<u8>),
+    Llvm(ModuleLlvm),
+    Gone,
+}
+type L = LlvmCodegenBackend;
+
+fn llvm() -> L {
+    // SAFETY: it is an empty struct whose only field is private; the size is checked by `transmute`.
+    unsafe { std::mem::transmute::<(), L>(()) }
+}
+
+/// Why LLVM makes the whole crate, as in stock: somebody asks for its own formats, or for what we do not have.
+fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
+    let c = &o.cg;
+    let z = &o.unstable_opts;
+    let formats = |t: &OutputType| matches!(t, OutputType::Assembly | OutputType::Bitcode | OutputType::LlvmAssembly | OutputType::ThinLinkBitcode);
+    let lto = lto::wanted(o, types);
+    let reasons = [
+        (!lto && (!matches!(c.lto, LtoCli::Unspecified | LtoCli::No) || c.linker_plugin_lto.enabled()), "whole crate: LTO"),
+        (!lto && c.embed_bitcode && types.contains(&CrateType::Rlib), "whole crate: a library with bitcode"),
+        (o.output_types.keys().any(formats) || c.save_temps, "whole crate: assembly or bitcode asked for"),
+        (c.target_cpu.is_some() || !c.target_feature.is_empty(), "whole crate: target-cpu or target-feature"),
+        (!c.llvm_args.is_empty() || !c.passes.is_empty() || c.code_model.is_some(), "whole crate: options for LLVM"),
+        (c.instrument_coverage != InstrumentCoverage::No || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
+        (z.sanitizer != Default::default(), "whole crate: a sanitizer"),
+        (o.debuginfo == rustc_session::config::DebugInfo::LineDirectivesOnly, "whole crate: debug info of line directives only"),
+        // A variable in a register has no place in our debug information yet, so optimized code would show a debugger far fewer than stock's.
+        // The program's step of LTO can optimize a library of opt-level 0 too. `FILL_VARS=1`: ours all the same, for the tests of what we do write.
+        (o.debuginfo == rustc_session::config::DebugInfo::Full && (lto && matches!(types, [CrateType::Rlib]) || o.optimize != OptLevel::No) && form::switch("FILL_VARS").as_deref() != Ok("1"), "whole crate: variables for a debugger in optimized code"),
+        // After `--remap-path-prefix` or trim-paths: stock's reader puts the directory of the unit that inlined a file before that of the file,
+        // and the one unit of a joined program cannot say both.
+        (lto && o.debuginfo != rustc_session::config::DebugInfo::None && !o.working_dir.path(rustc_span::RemapPathScopeComponents::DEBUGINFO).is_absolute(), "whole crate: lines with a relative directory, for LTO"),
+        // Such crates want small code first, which our optimizer does not know how to weigh.
+        (matches!(o.optimize, OptLevel::Size | OptLevel::SizeMin), "whole crate: opt-level s or z"),
+        (o.target_triple.tuple() != "x86_64-unknown-linux-gnu", "whole crate: another target"),
+        (form::switch_os("FILL_LLVM").is_some(), "whole crate: FILL_LLVM"),
+    ];
+    reasons.iter().find(|r| r.0).map(|r| r.1).or_else(|| changed(o))
+}
+/// An option that changes the code or its form in a way that we do not know. Nothing of the kind may be dropped in silence.
+fn changed(o: &Options) -> Option<&'static str> {
+    macro_rules! look {
+        ($now:expr, $stock:expr, $($name:ident)*) => {{
+            let (now, stock) = ($now, $stock);
+            $(if format!("{:?}", now.$name) != format!("{:?}", stock.$name) {
+                return Some(concat!("whole crate: the option ", stringify!($name)));
+            })*
+        }};
+    }
+    look!(&o.cg, CodegenOptions::default(), force_frame_pointers force_unwind_tables jump_tables no_prepopulate_passes no_redzone no_vectorize_loops no_vectorize_slp profile_sample_use relocation_model remark);
+    look!(&o.unstable_opts, UnstableOptions::default(),
+        annotate_moves autodiff autodiff_post_passes branch_protection cf_protection codegen_emit_retag codegen_source_order debug_info_type_line_numbers debuginfo_compression
+        debuginfo_for_profiling default_visibility direct_access_external_data ehcont_guard embed_source emit_stack_sizes fixed_x18 function_return
+        function_sections has_thread_local indirect_branch_cs_prefix inline_llvm instrument_mcount instrument_xray large_data_threshold lint_llvm_ir llvm_module_flag
+        llvm_plugins llvm_target_feature llvm_time_trace llvm_writable merge_functions min_function_alignment no_generate_arange_section no_unique_section_names offload packed_stack
+        panic_in_drop patchable_function_entry plt pointer_authentication print_codegen_stats print_codegen_stats_json print_llvm_passes reg_struct_return regparm
+        relax_elf_relocations remark_dir retpoline retpoline_external_thunk small_data_threshold split_dwarf_inlining split_dwarf_kind split_lto_unit src_hash_algorithm
+        stack_protector time_llvm_passes tls_model trap_unreachable tune_cpu use_ctors_section use_sync_unwind verbose_asm verify_llvm_ir
+        virtual_function_elimination);
+    if o.cg.split_debuginfo.is_some_and(|s| s != rustc_target::spec::SplitDebuginfo::Off) {
+        return Some("whole crate: debug info in files of its own");
+    }
+    let dwarf = o.cg.dwarf_version.or(o.unstable_opts.dwarf_version);
+    dwarf.is_some_and(|v| v < 4).then_some("whole crate: an old version of DWARF")
+}
+/// Functions whose finished code went through all checks, and through the cheap ones, since the last line of the log.
+pub static CHECKED: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+/// One line in `FILL_LOG`: name, functions, "ours" or the reason for LLVM.
+fn log(name: &str, functions: usize, why: &str) {
+    if let Some(to) = std::env::var_os("FILL_LOG") {
+        // One write, because many compilers share the file.
+        let line = format!("{name}\t{functions}\t{why}\n");
+        let _ = std::fs::OpenOptions::new().append(true).create(true).open(&to).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        checked(name);
+    }
+}
+/// A gate must be able to show that the checks ran: beside the log, name, functions with all checks, functions with the cheap ones.
+fn checked(name: &str) {
+    if let Some(mut beside) = std::env::var_os("FILL_LOG") {
+        let [all, cheap] = [0, 1].map(|k| CHECKED[k].swap(0, std::sync::atomic::Ordering::Relaxed));
+        beside.push(".checks");
+        let line = format!("{name}\t{all}\t{cheap}\n");
+        let _ = std::fs::OpenOptions::new().append(true).create(true).open(beside).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }
+}
+fn dumps() -> bool {
+    form::switch_os("FILL_DUMP").is_some()
+}
+
+static STOCK: std::sync::OnceLock<for<'a> fn(TyCtxt<'a>, ()) -> MonoItemPartitions<'a>> = std::sync::OnceLock::new();
+
+#[derive(Clone)]
+struct Fill;
+
+impl CodegenBackend for Fill {
+    fn name(&self) -> &'static str {
+        "llvm"
+    }
+    fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
+        #[cfg(feature = "plant")]
+        opt::tidy::PLANT.store(form::switch("FILL_PLANT").map_or(0, |n| n.parse().unwrap()), std::sync::atomic::Ordering::Relaxed);
+        let mut i = L::new().init(sess);
+        if all_llvm(&sess.opts, &sess.opts.crate_types).is_none() {
+            // Without the bodies that LLVM replaces, a function of ours that uses them could not be linked.
+            i.replaced_intrinsics.clear();
+            // Otherwise rustc warns that thin LTO is not to be had.
+            i.thin_lto_supported = lto::wanted(&sess.opts, &sess.opts.crate_types) && sess.opts.cg.lto == LtoCli::Thin;
+        }
+        i
+    }
+    fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
+        L::new().print(req, out, sess)
+    }
+    fn print_passes(&self) {
+        L::new().print_passes()
+    }
+    fn print_version(&self) {
+        L::new().print_version()
+    }
+    fn has_zstd(&self) -> bool {
+        L::new().has_zstd()
+    }
+    fn has_mnemonic(&self, sess: &Session, m: &str) -> bool {
+        L::new().has_mnemonic(sess, m)
+    }
+    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
+        L::new().target_config(sess)
+    }
+    fn target_cpu(&self, sess: &Session) -> String {
+        L::new().target_cpu(sess)
+    }
+    fn provide(&self, p: &mut Providers) {
+        L::new().provide(p);
+        STOCK.get_or_init(|| p.queries.collect_and_partition_mono_items);
+        p.queries.collect_and_partition_mono_items = |tcx, ()| {
+            let units = STOCK.get().unwrap()(tcx, ());
+            if all_llvm(&tcx.sess.opts, tcx.crate_types()).is_some() || dumps() || form::switch_os("FILL_WHOLE").is_some() {
+                return units;
+            }
+            let all = quiet("splitting", || split::split(tcx, units)).unwrap_or_else(|why| {
+                log("split", 0, &why);
+                units
+            });
+            types::forget();
+            all
+        };
+    }
+    fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
+        let part = lto::choose(tcx);
+        match all_llvm(&tcx.sess.opts, tcx.crate_types()) {
+            Some(why) if !dumps() && part == lto::Part::None => {
+                if std::env::var_os("FILL_LOG").is_some() && tcx.sess.opts.output_types.should_codegen() {
+                    let units = tcx.collect_and_partition_mono_items(()).codegen_units;
+                    log(tcx.crate_name(LOCAL_CRATE).as_str(), units.iter().map(|u| u.items().len()).sum(), why);
+                }
+                L::new().codegen_crate(tcx)
+            }
+            _ => {
+                bx::LINES.with_borrow_mut(Vec::clear);
+                let all = codegen_crate(self.clone(), tcx);
+                types::forget();
+                Box::new(all)
+            }
+        }
+    }
+    fn link(&self, sess: &Session, modules: CompiledModules, mut info: CrateInfo, metadata: EncodedMetadata, out: &OutputFilenames) {
+        if matches!(lto::part(), lto::Part::Program { .. }) {
+            // rustc leaves out what it thinks LTO has read. The linker takes from each library only the machine code that is asked for.
+            let read = lto::READ.lock().unwrap();
+            let rest = info.used_crates.iter().copied().filter(|c| !info.used_crate_source[c].rlib.as_ref().is_some_and(|p| read.contains(p)));
+            info.is_no_builtins.extend(rest);
+        }
+        link_binary(sess, &ArArchiveBuilderBuilder, modules, info, metadata, out, self.name());
+    }
+    fn join_codegen(&self, ongoing: Box<dyn Any>, sess: &Session, incr: Option<&IncrCompSession>, out: &OutputFilenames, info: &CrateInfo) -> (CompiledModules, WorkProductMap) {
+        match ongoing.downcast::<OngoingCodegen<Fill>>() {
+            Ok(o) => {
+                SESSION.store((sess as *const Session).cast_mut(), Relaxed);
+                rustc_span::with_session_globals(|g| GLOBALS.store((g as *const rustc_span::SessionGlobals).cast_mut(), Relaxed));
+                let mut all = o.join(sess, incr, info);
+                SESSION.store(std::ptr::null_mut(), Relaxed);
+                GLOBALS.store(std::ptr::null_mut(), Relaxed);
+                all.0.modules.append(&mut lto::BESIDE.lock().unwrap());
+                all
+            }
+            Err(o) => L::new().join_codegen(o, sess, incr, out, info),
+        }
+    }
+}
+
+/// Whether LLVM makes the crate of a program that takes part in our LTO, because libraries have forms.
+fn llvm_beside(tcx: TyCtxt<'_>) -> Option<&'static str> {
+    matches!(lto::part(), lto::Part::Program { llvm: true }).then(|| all_llvm(&tcx.sess.opts, tcx.crate_types())).flatten()
+}
+
+impl ExtraBackendMethods for Fill {
+    type Module = Module;
+    fn codegen_allocator(&self, tcx: TyCtxt<'_>, name: &str, methods: &[AllocatorMethod]) -> Module {
+        use rustc_ast::expand::allocator::{NO_ALLOC_SHIM_IS_UNSTABLE, default_fn_name, global_fn_name};
+        use rustc_target::spec::SymbolVisibility;
+        if dumps() {
+            return Module::Llvm(llvm().codegen_allocator(tcx, name, methods));
+        }
+        let mangled = |n: &str| rustc_symbol_mangling::mangle_internal_symbol(tcx, n);
+        let mut all: Vec<_> = methods.iter().map(|m| (mangled(&global_fn_name(m.name)), Some(mangled(&default_fn_name(m.name))))).collect();
+        all.push((mangled(NO_ALLOC_SHIM_IS_UNSTABLE), None));
+        if tcx.sess.target.arch.desc() == "x86_64" && tcx.sess.target.os.desc() == "linux" {
+            *lto::ALLOCATOR.lock().unwrap() = all.clone();
+        }
+        let reach = match tcx.sess.default_visibility() {
+            SymbolVisibility::Hidden => object::Reach::Hidden,
+            SymbolVisibility::Protected => object::Reach::Protected,
+            SymbolVisibility::Interposable => object::Reach::Global,
+        };
+        Module::Object(emit::allocator(&all, reach))
+    }
+    fn compile_codegen_unit(&self, tcx: TyCtxt<'_>, name: Symbol, bitcode: bool) -> (ModuleCodegen<Module>, u64) {
+        if split::is_llvms(name) {
+            return as_ours(llvm().compile_codegen_unit(tcx, name, bitcode));
+        }
+        if let Some(why) = llvm_beside(tcx) {
+            log(name.as_str(), tcx.codegen_unit(name).items().len(), why);
+            return as_ours(llvm().compile_codegen_unit(tcx, name, bitcode));
+        }
+        let start = Instant::now();
+        let ours = |r: Result<Module, String>| {
+            log(name.as_str(), tcx.codegen_unit(name).items().len(), r.as_ref().err().map_or("ours", |w| w));
+            r.ok()
+        };
+        // A task without a name, because only the one who makes the unit may record what the unit depends on. LLVM reads more than we do.
+        let unit = tcx.codegen_unit(name);
+        let (module, reads) = tcx.dep_graph.with_anon_task(tcx, DepKind::TraitSelect, || ours(unit_module(tcx, unit)));
+        match module {
+            Some(m) => {
+                let (m, _) = tcx.dep_graph.with_task(unit.codegen_dep_node(tcx), tcx, || { tcx.dep_graph.read_index(reads); m }, None);
+                let cost = start.elapsed().as_nanos() as u64;
+                (ModuleCodegen::new_regular(name.to_string(), m), cost)
+            }
+            None => as_ours(llvm().compile_codegen_unit(tcx, name, bitcode)),
+        }
+    }
+}
+fn as_ours((m, cost): (ModuleCodegen<ModuleLlvm>, u64)) -> (ModuleCodegen<Module>, u64) {
+    (ModuleCodegen { name: m.name, module_llvm: Module::Llvm(m.module_llvm), kind: m.kind, thin_lto_buffer: m.thin_lto_buffer }, cost)
+}
+/// The other way, if it is LLVM's.
+fn as_llvm(m: &mut ModuleCodegen<Module>) -> Option<ModuleCodegen<ModuleLlvm>> {
+    match std::mem::replace(&mut m.module_llvm, Module::Gone) {
+        Module::Llvm(l) => Some(ModuleCodegen { name: std::mem::take(&mut m.name), module_llvm: l, kind: m.kind, thin_lto_buffer: m.thin_lto_buffer.take() }),
+        other => {
+            m.module_llvm = other;
+            None
+        }
+    }
+}
+
+/// A panic of ours becomes a reason for LLVM. What the filling keeps from unit to unit may be half done then.
+fn quiet<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, String> {
+    opt::quiet::catch_unless(f, |e| e.is::<rustc_errors::FatalErrorMarker>()).map_err(|why| {
+        bx::LINES.with_borrow_mut(Vec::clear);
+        types::forget();
+        format!("a panic in {what}: {why}")
+    })
+}
+/// `FILL_BREAK=form:PASS:NAME`: that pass of a unit or of LTO breaks the form of the function whose symbol ends with NAME; `store:PASS:NAME`
+/// the same while a library writes its forms. PASS can be `all`. For tests.
+fn wrecks(when: &str, unit: &Unit) -> (u32, &'static str) {
+    static NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| form::switch("FILL_BREAK").ok());
+    let of = |v: &'static String| {
+        let (pass, name) = v.strip_prefix(when)?.strip_prefix(':')?.split_once(':')?;
+        Some((unit.functions.iter().map(|f| f.sym).find(|&s| unit.symbols[s as usize].name.ends_with(name))?, pass))
+    };
+    NAME.as_ref().and_then(of).unwrap_or((u32::MAX, ""))
+}
+/// `FILL_BREAK=NAME`: a panic in the code generator for each function with that in its name; `fill:NAME` while it is filled. For tests.
+fn breaks(filling: bool, name: &str) {
+    static NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| form::switch("FILL_BREAK").ok());
+    if let Some(v) = &*NAME {
+        let (at, n) = v.strip_prefix("fill:").map_or((false, &v[..]), |n| (true, n));
+        assert!(at != filling || !name.contains(n), "FILL_BREAK");
+    }
+}
+pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> Result<Module, String> {
+    let mut cost = if whole.name().as_str() == "trial" { None } else { cost::Cost::new() };
+    let start = Instant::now();
+    let optimize = tcx.sess.opts.optimize != OptLevel::No;
+    let merge = matches!(tcx.sess.opts.optimize, OptLevel::More | OptLevel::Aggressive | OptLevel::Size | OptLevel::SizeMin);
+    let mut unit = quiet("filling", || fill_unit(tcx, whole))?;
+    unit.nanoseconds = start.elapsed().as_nanos() as u64;
+    if let Some(c) = &mut cost {
+        c.lap(0);
+    }
+    if dumps() {
+        return Ok(Module::Filled(unit));
+    }
+    // FILL_REPEAT=N, for cost.sh: fills again N times and prints statements, instructions, and the time of the first, the fastest and the machine code.
+    if let Some(n) = form::switch("FILL_REPEAT").ok().and_then(|n| n.parse::<u32>().ok())
+        && whole.name().as_str() != "trial"
+    {
+        let time = |f: &mut dyn FnMut()| {
+            let s = Instant::now();
+            f();
+            s.elapsed().as_nanos() as u64
+        };
+        let again = (0..n).map(|_| time(&mut || drop(fill_unit(tcx, whole)))).min().unwrap_or(0);
+        let code = (0..5).map(|_| { let mut u = Some(fill_unit(tcx, whole)); time(&mut || drop(emit::object(u.take().unwrap(), false, optimize, merge, false, None))) }).min().unwrap_or(0);
+        let insts: usize = unit.functions.iter().filter_map(|f| f.body.as_ref().ok()).map(|b| b.insts.len()).sum();
+        let mir: usize = whole.items().values().map(|d| d.size_estimate).sum();
+        eprintln!("COST {} {} {mir} {insts} {} {again} {code}", tcx.crate_name(LOCAL_CRATE), whole.items().len(), unit.nanoseconds);
+    }
+    if let Some(d) = form::switch_os("FILL_KEEP").filter(|_| whole.name().as_str() != "trial") {
+        let form = keep::keep(&unit, 0, 0, optimize)?;
+        std::fs::write(std::path::Path::new(&d).join(format!("{}.form", whole.name())), form).map_err(|e| e.to_string())?;
+    }
+    if lto::part() != lto::Part::None && whole.name().as_str() != "trial" {
+        if let Some(why) = &unit.refused {
+            return Err(why.clone());
+        }
+        return quiet("the form for LTO", || keep::keep(&unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))?.map(Module::Form);
+    }
+    let (functions, insts) = (unit.functions.len(), if cost.is_some() { unit.functions.iter().filter_map(|f| f.body.as_ref().ok()).map(|b| b.insts.len()).sum() } else { 0 });
+    let object = emit::object(unit, tcx.is_compiler_builtins(LOCAL_CRATE), optimize, merge, false, cost.as_mut());
+    if let (Some(c), Ok(_)) = (&mut cost, &object) {
+        c.lap(2);
+        let mir = whole.items().iter().filter(|(i, _)| matches!(i, rustc_middle::mono::MonoItem::Fn(_))).map(|(_, d)| d.size_estimate).sum();
+        c.write(tcx.crate_name(LOCAL_CRATE).as_str(), whole.name().as_str(), [functions, mir, insts]);
+    }
+    object.map(Module::Object)
+}
+
+fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
+    let name = unit.name();
+    let mut cx = Cx::new(tcx, unit);
+    let items = unit.items_in_deterministic_order(tcx);
+    for &(item, data) in &items {
+        item.predefine::<Bx<'_, '_>>(&mut cx, name.as_str(), data.linkage, data.visibility);
+    }
+    for &(item, data) in &items {
+        breaks(true, item.symbol_name(tcx).name);
+        item.define::<Bx<'_, '_>>(&mut cx, name.as_str(), data);
+        cx.finish();
+    }
+    maybe_create_entry_wrapper::<Bx<'_, '_>>(&cx, unit);
+    cx.finish();
+    cx.finish_types();
+    let used = cx.used.take();
+    Unit {
+        refused: cx.llvm.get().map(String::from),
+        functions: cx.done.take(),
+        symbols: cx.symbols.take(),
+        places: cx.places.take(),
+        assembly: cx.assembly.get(),
+        scopes: cx.scopes.take(),
+        variables: cx.variables.take().into_iter().collect(),
+        watched: cx.watched.take(),
+        types: used.types,
+        spaces: used.spaces,
+        raw: cx.raw.take(),
+        globals: cx.globals.take(),
+        scripts: cx.scripts.take(),
+        debug: (tcx.sess.opts.debuginfo != rustc_session::config::DebugInfo::None).then(|| {
+            use rustc_span::RemapPathScopeComponents;
+            let main = tcx.sess.local_crate_source_file().map_or_else(|| tcx.crate_name(LOCAL_CRATE).to_string(), |f| f.path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy().into_owned());
+            let directory = tcx.sess.psess.source_map().working_dir().path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy().into_owned();
+            let version = if tcx.sess.dwarf_version() < 5 { 4 } else { 5 };
+            // Stock's name for the producer: gdb looks at its beginning to decide how it skips prologues.
+            (version, [format!("clang LLVM (rustc version {})", tcx.sess.cfg_version), format!("{main}/@/{name}"), directory])
+        }),
+        nanoseconds: 0,
+    }
+}
+
+static SESSION: AtomicPtr<Session> = AtomicPtr::new(std::ptr::null_mut());
+/// rustc sets them for its own threads only, and names of sections are in them.
+static GLOBALS: AtomicPtr<rustc_span::SessionGlobals> = AtomicPtr::new(std::ptr::null_mut());
+/// The program's step of thin LTO, until a thread takes it.
+pub struct Pending {
+    modules: Mutex<Vec<FatLtoInput<Fill>>>,
+    exported: Vec<String>,
+    rlibs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+pub enum Buffer {
+    Llvm(<L as WriteBackendMethods>::ModuleBuffer),
+    /// A form or an object.
+    Ours(bool, Vec<u8>),
+}
+impl ModuleBufferMethods for Buffer {
+    fn data(&self) -> &[u8] {
+        match self {
+            Buffer::Llvm(b) => b.data(),
+            Buffer::Ours(_, b) => b,
+        }
+    }
+}
+impl WriteBackendMethods for Fill {
+    type Module = Module;
+    type TargetMachine = <L as WriteBackendMethods>::TargetMachine;
+    type ModuleBuffer = Buffer;
+    type ThinData = Pending;
+
+    fn target_machine_factory(&self, sess: &Session, level: OptLevel) -> TargetMachineFactoryFn<Self> {
+        llvm().target_machine_factory(sess, level)
+    }
+    fn optimize_and_codegen_fat_lto(sess: &Session, cgcx: &CodegenContext, emitter: &SharedEmitter, _: TargetMachineFactoryFn<Self>, exported: &[String], rlibs: &[PathBuf], modules: Vec<FatLtoInput<Self>>) -> CompiledModule {
+        let mut own = vec![];
+        let mut llvms: Vec<FatLtoInput<L>> = vec![];
+        let fatal = |e: String| -> ! { sess.dcx().fatal(format!("LTO: {e}")) };
+        for m in modules {
+            let mut m = match m {
+                FatLtoInput::InMemory(m) => m,
+                FatLtoInput::Serialized { name, bitcode_path } => {
+                    llvms.push(FatLtoInput::Serialized { name, bitcode_path });
+                    continue;
+                }
+            };
+            if let Some(m) = as_llvm(&mut m) {
+                llvms.push(FatLtoInput::InMemory(m));
+            } else if let Module::Form(f) = &mut m.module_llvm {
+                own.push(std::mem::take(f));
+            } else if !matches!(m.module_llvm, Module::Gone) {
+                let m = Self::codegen(cgcx, &sess.prof, emitter, m, &cgcx.module_config);
+                lto::BESIDE.lock().unwrap().push(m);
+            }
+        }
+        let read = |m: &CompiledModule| m.object.as_ref().map(std::fs::read).transpose().map(Option::unwrap_or_default).map_err(|e| e.to_string());
+        let beside = lto::BESIDE.lock().unwrap().iter().map(read).collect::<Result<Vec<_>, _>>().unwrap_or_else(|e| fatal(e));
+        let stock = |rlibs: &[PathBuf], kept: &[String]| {
+            if rlibs.is_empty() && llvms.is_empty() {
+                return Ok(None);
+            }
+            let m = lto::fat(cgcx, |cgcx| L::optimize_and_codegen_fat_lto(sess, cgcx, emitter, llvm().target_machine_factory(sess, cgcx.opt_level), kept, rlibs, llvms));
+            let object = read(&m)?;
+            lto::BESIDE.lock().unwrap().push(m);
+            Ok(Some(object))
+        };
+        let (level, name) = (sess.opts.optimize, format!("{}.lto", sess.opts.crate_name.as_deref().unwrap_or("program")));
+        let object = lto::program(lto::stamp(sess.cfg_version), exported, rlibs, &own, &beside, level != OptLevel::No, matches!(level, OptLevel::More | OptLevel::Aggressive), stock).unwrap_or_else(|e| fatal(e));
+        lto::write(cgcx, &name, &object).unwrap_or_else(|e| fatal(e));
+        ModuleCodegen::<Module>::new_regular(name, Module::Gone).into_compiled_module(true, false, false, false, false, &cgcx.output_filenames)
+    }
+    /// The same step as for fat LTO: the whole program at once costs us less than stock's summaries save. `optimize_and_codegen_thin` takes it.
+    fn run_thin_lto(cgcx: &CodegenContext, _: &SelfProfilerRef, dcx: DiagCtxtHandle<'_>, exported: &[String], rlibs: &[PathBuf], modules: Vec<ThinLtoInput<Self>>) -> (Vec<ThinModule<Self>>, Vec<WorkProduct>) {
+        let mut files = vec![];
+        let modules = modules.into_iter().map(|m| {
+            let ThinLtoInput::Red { name, buffer: SerializedModule::Local(b) } = m else { dcx.fatal("LTO: a module of an incremental build") };
+            match b {
+                Buffer::Ours(form, b) => FatLtoInput::InMemory(ModuleCodegen::new_regular(name, if b.is_empty() { Module::Gone } else if form { Module::Form(b) } else { Module::Object(b) })),
+                Buffer::Llvm(b) => {
+                    let bitcode_path = cgcx.output_filenames.temp_path_for_cgu(OutputType::Bitcode, &name);
+                    std::fs::write(&bitcode_path, b.data()).unwrap_or_else(|e| dcx.fatal(format!("LTO: could not write {}: {e}", bitcode_path.display())));
+                    files.push(bitcode_path.clone());
+                    FatLtoInput::Serialized { name, bitcode_path }
+                }
+            }
+        }).collect();
+        let data = Pending { modules: Mutex::new(modules), exported: exported.to_vec(), rlibs: rlibs.to_vec(), files };
+        let shared = ThinShared { data, modules: vec![SerializedModule::FromRlib(vec![])], module_names: vec![c"program".into()] };
+        (vec![ThinModule { shared: shared.into(), idx: 0 }], vec![])
+    }
+    fn optimize(cgcx: &CodegenContext, prof: &SelfProfilerRef, emitter: &SharedEmitter, module: &mut ModuleCodegen<Module>, config: &ModuleConfig) {
+        if let Some(mut m) = as_llvm(module) {
+            match lto::part() {
+                lto::Part::None | lto::Part::Program { llvm: true } => L::optimize(cgcx, prof, emitter, &mut m, config),
+                lto::Part::Library => lto::alone(cgcx, config, |cgcx, config| L::optimize(cgcx, prof, emitter, &mut m, config)),
+                lto::Part::Program { llvm: false } => {
+                    // Finished here: the step of LTO only wants to know what it names. `module` stays empty.
+                    module.name = m.name.clone();
+                    let done = lto::alone(cgcx, config, |cgcx, config| {
+                        L::optimize(cgcx, prof, emitter, &mut m, config);
+                        L::codegen(cgcx, prof, emitter, m, config)
+                    });
+                    return lto::BESIDE.lock().unwrap().push(done);
+                }
+            }
+            *module = as_ours((m, 0)).0;
+        }
+    }
+    fn optimize_and_codegen_thin(cgcx: &CodegenContext, _: &SelfProfilerRef, emitter: &SharedEmitter, tm: TargetMachineFactoryFn<Self>, thin: ThinModule<Self>) -> CompiledModule {
+        // SAFETY: `join_codegen` waits for this and holds the session.
+        let (sess, globals) = unsafe { SESSION.load(Relaxed).as_ref().zip(GLOBALS.load(Relaxed).as_ref()) }.expect("only `join_codegen` gets here");
+        let p = &thin.shared.data;
+        let modules = std::mem::take(&mut *p.modules.lock().unwrap());
+        let m = rustc_span::set_session_globals_then(globals, || Self::optimize_and_codegen_fat_lto(sess, cgcx, emitter, tm, &p.exported, &p.rlibs, modules));
+        p.files.iter().for_each(|f| drop(std::fs::remove_file(f)));
+        m
+    }
+    fn codegen(cgcx: &CodegenContext, prof: &SelfProfilerRef, emitter: &SharedEmitter, mut module: ModuleCodegen<Module>, config: &ModuleConfig) -> CompiledModule {
+        if let Some(m) = as_llvm(&mut module) {
+            return if lto::part() == lto::Part::Library { lto::alone(cgcx, config, |cgcx, config| L::codegen(cgcx, prof, emitter, m, config)) } else { L::codegen(cgcx, prof, emitter, m, config) };
+        }
+        let bytes = match &mut module.module_llvm {
+            Module::Filled(u) => {
+                dump(&PathBuf::from(form::switch_os("FILL_DUMP").unwrap()), &module.name, u);
+                empty_object()
+            }
+            Module::Object(o) => std::mem::take(o),
+            Module::Form(f) => lto::wrap(f),
+            _ => unreachable!(),
+        };
+        let wanted = config.emit_obj != EmitObj::None;
+        if wanted {
+            if let Err(e) = lto::write(cgcx, &module.name, &bytes) {
+                DiagCtxt::new(Box::new(emitter.clone())).handle().err(e);
+            }
+        }
+        module.into_compiled_module(wanted, false, false, false, false, &cgcx.output_filenames)
+    }
+    fn serialize_module(module: Module, thin: bool) -> Buffer {
+        match module {
+            Module::Llvm(m) => Buffer::Llvm(L::serialize_module(m, thin)),
+            Module::Form(f) => Buffer::Ours(true, f),
+            Module::Object(o) => Buffer::Ours(false, o),
+            _ => Buffer::Ours(false, vec![]),
+        }
+    }
+}
+
+/// An ELF file for x86-64 without sections, until machine code exists.
+fn empty_object() -> Vec<u8> {
+    let mut o = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x01\0\x3e\0\x01\0\0\0".to_vec();
+    o.resize(52, 0);
+    o.extend([64, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0]);
+    o
+}
+
+/// `<unit>.form`: what `form::world::Program::read` reads. `<unit>.txt`: a line for each function that was refused or is wrong, then the sums.
+fn dump(to: &std::path::Path, name: &str, u: &Unit) {
+    let (mut all, mut lines) = (String::new(), String::new());
+    for s in &u.symbols {
+        let kind = match s.kind {
+            _ if s.weak => "weak",
+            Kind::Function => "function",
+            _ => "data",
+        };
+        writeln!(all, "symbol {kind} {}", s.name).unwrap();
+    }
+    for (k, s) in u.symbols.iter().enumerate() {
+        if let Some(d) = &s.data {
+            write!(all, "data {k} -").unwrap();
+            d.bytes.iter().for_each(|b| write!(all, "{b:02x}").unwrap());
+            all.push(' ');
+            d.places.iter().for_each(|(at, to, add)| write!(all, "{at}:{to}:{add},").unwrap());
+            all.push('\n');
+        }
+    }
+    let (mut good, mut refused, mut wrong, mut insts, mut blocks) = (0, 0, 0, 0, 0);
+    for f in &u.functions {
+        let n = &u.symbols[f.sym as usize].name;
+        match &f.body {
+            Err(why) => {
+                refused += 1;
+                writeln!(lines, "refused\t{n}\t{why}").unwrap();
+                writeln!(all, "refused {} {why}", f.sym).unwrap();
+            }
+            Ok(b) => {
+                good += 1;
+                insts += b.insts.len();
+                blocks += b.blocks.len();
+                if let Err(why) = form::verify::verify_final(b) {
+                    wrong += 1;
+                    writeln!(lines, "wrong\t{n}\t{why}").unwrap();
+                }
+                writeln!(all, "function {}\n{}end", f.sym, form::text::write(b)).unwrap();
+            }
+        }
+    }
+    writeln!(lines, "sum\tfunctions {good} refused {refused} wrong {wrong} instructions {insts} blocks {blocks} assembly {} microseconds {}", u.assembly, u.nanoseconds / 1000).unwrap();
+    std::fs::create_dir_all(to).unwrap();
+    std::fs::write(to.join(format!("{name}.form")), all).unwrap();
+    std::fs::write(to.join(format!("{name}.txt")), lines).unwrap();
+}
+
+#[unsafe(no_mangle)]
+pub fn __rustc_codegen_backend() -> Box<dyn CodegenBackend> {
+    Box::new(Fill)
+}

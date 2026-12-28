@@ -1,0 +1,20 @@
+[package]
+name = "machine"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[features]
+# Keeps marks beside the code, so that `follow` can check it.
+check = []
+
+[dependencies]
+form = { path = "../form" }

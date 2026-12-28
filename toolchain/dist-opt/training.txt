@@ -1,0 +1,19 @@
+# Profile training set: name, GitHub repository, commit, file that gets the edit, extra cargo arguments.
+# Never a benchmark project (just, ripgrep, xh, miniserve, hyperfine), a benchmark extra (typos, ruff, uv,
+# codex, zola) or holdout numbers 1 to 10: nothing learned from a measured project goes into the product.
+# small command line tool
+fd        sharkdp/fd              b2a287b3993768e0ec52f0852916917f23fb2a38  src/main.rs
+# async server
+mini-redis tokio-rs/mini-redis    3d93b42bc363220f85af4fc9e1bebd35b588a4a3  src/lib.rs
+# parser
+pest      pest-parser/pest        81eeedbae691ad1bc026e76012f5ce79c56c2385  pest/src/lib.rs
+# procedural macros
+serde     serde-rs/serde          0233d417233589e5429d6235cacdb93d738d543a  serde_core/src/lib.rs
+# numeric code, heavy generics
+nalgebra  dimforge/nalgebra       5f927f6c821d0ced07a0e086e5f37251cab2a8c3  src/lib.rs
+# no_std
+heapless  rust-embedded/heapless  ca95c4beaf7340d678acefe44817e87547a9b8b4  src/lib.rs
+# async library, generic futures
+hyper     hyperium/hyper          16ac4b5f42b0933d95ae9782c635d5d4c7173afc  src/lib.rs  --features full
+# large workspace, C dependencies
+cargo     rust-lang/cargo         5f94df4789f005f9a352888e8355ffc645b7ed0e  src/lib.rs

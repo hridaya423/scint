@@ -1,0 +1,6 @@
+[workspace]
+members = ["app", "near"]
+exclude = ["vendor"]
+resolver = "3"
+[profile.release]
+lto = "fat"

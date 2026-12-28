@@ -1,0 +1,17 @@
+[package]
+name = "plain"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[dependencies]
+form = { path = "../form" }
+machine = { path = "../machine" }

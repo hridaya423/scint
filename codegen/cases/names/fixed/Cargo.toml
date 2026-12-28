@@ -1,0 +1,8 @@
+[package]
+name = "fixed"
+version = "0.0.0"
+edition = "2024"
+[lib]
+crate-type = ["staticlib"]
+[dependencies]
+plug = { path = "../plug" }

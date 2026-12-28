@@ -1,0 +1,11 @@
+[package]
+name = "prog"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.release]
+debug = false

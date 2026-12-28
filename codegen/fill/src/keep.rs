@@ -1,0 +1,130 @@
+//! A filled unit as the form that LTO reads, and the unit made of all of them, see `form/LTO.md`. `FILL_KEEP=DIR` writes one file per unit.
+use std::fmt::Write as _;
+
+use form::store::{self, Data, Home, Program, What, Writer};
+use form::{Body, Sym};
+use opt::inline::Wish;
+use rustc_hir::attrs::Linkage;
+use rustc_middle::mono::Visibility;
+use rustc_span::Symbol;
+
+use crate::Unit;
+use crate::cx::{self, Function, Kind, Named, Raw};
+
+/// The functions of `unit`, with `optimize` each after the passes that look at one function alone, its data, and what a debugger wants to know.
+pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec<u8>, String> {
+    let mut w = Writer::new(stamp, options);
+    let mut of = vec![None; unit.symbols.len()];
+    unit.functions.iter().for_each(|f| of[f.sym as usize] = Some(f));
+    if unit.assembly > 0 {
+        return Err("assembly in a form for LTO".into());
+    }
+    let debug = crate::inform::write(unit)?;
+    for (n, f) in unit.symbols.iter().zip(&of) {
+        let mut flags = match n.linkage.map(|l| l.0) {
+            None | Some(Linkage::External) => store::GLOBAL,
+            Some(Linkage::Internal) => 0,
+            Some(_) => store::GLOBAL | store::WEAK,
+        };
+        let on = |b: bool, flag: u16| if b { flag } else { 0 };
+        flags |= on(n.weak, store::WEAK);
+        flags |= n.data.as_ref().map_or(0, |d| on(d.mutable, store::MUTABLE) | on(d.kept, store::USED));
+        flags |= f.map_or(0, |f| match f.wish {
+            Wish::None => 0,
+            Wish::Hint => store::INLINE,
+            Wish::Always => store::ALWAYS,
+            Wish::Never => store::NEVER,
+        });
+        flags |= on(unit.raw.iter().any(|r| of[r.sym as usize].is_none() && std::ptr::eq(n, &unit.symbols[r.sym as usize])), store::RAW);
+        let home = match n.linkage {
+            None => Home::Elsewhere,
+            Some(_) => Home::Form,
+        };
+        let what = match n.kind {
+            Kind::Function => What::Function,
+            Kind::Data => What::Data,
+            Kind::Thread => What::Thread,
+        };
+        let align = f.map_or(n.data.as_ref().map_or(0, |d| d.align as u32), |f| f.align);
+        w.symbol(&store::Symbol { name: n.name.strip_prefix('\u{1}').unwrap_or(&n.name), what, home, flags, align, summary: [0; 4] });
+    }
+    let mut opt = opt::Opt::default();
+    let (broken, checked) = (crate::wrecks("store", unit), std::env::var("FILL_CHECK").as_deref() != Ok("0"));
+    for (k, (n, f)) in unit.symbols.iter().zip(&of).enumerate() {
+        if let Some(f) = f {
+            let mut b = f.body.as_ref().map_err(|e| e.clone())?.clone();
+            if optimize {
+                opt::WRECK.set(if broken.0 == k as u32 { broken.1 } else { "" });
+                opt::LOST.set(false);
+                opt.run(&mut b);
+                opt::WRECK.set("");
+                // Here LLVM can still take over. Whoever reads the form can not.
+                if checked {
+                    opt::verify(&b).map_err(|e| format!("a wrong form for LTO, {}: {e}", n.name))?;
+                }
+            }
+            w.body(k as u32, &b);
+        } else if let Some(d) = &n.data {
+            w.data(k as u32, &Data { bytes: d.bytes.clone(), places: d.places.clone(), section: d.section.map_or(String::new(), |s| s.to_string()) });
+        }
+    }
+    // Such a function is only bytes. The sizes of its frame stand where data has its section.
+    for r in &unit.raw {
+        let mut frame = String::new();
+        r.frame.iter().for_each(|(at, size)| write!(frame, "{at}:{size},").unwrap());
+        w.data(r.sym, &Data { bytes: r.code.clone(), places: vec![], section: frame });
+    }
+    Ok(w.finish(&debug))
+}
+
+/// What `roots` need of the program, as one unit. Nothing else keeps a name that others can see.
+pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
+    let ids = p.reached(roots.iter().copied())?;
+    let mut new = vec![u32::MAX; p.len()];
+    ids.iter().enumerate().for_each(|(k, id)| new[*id as usize] = k as u32);
+    let mut open = vec![false; p.len()];
+    roots.iter().for_each(|r| open[*r as usize] = true);
+    let mut u = Unit { functions: vec![], raw: vec![], symbols: Vec::with_capacity(ids.len()), places: vec![], assembly: 0, scopes: vec![], variables: vec![], watched: vec![], types: vec![], spaces: vec![], globals: vec![], scripts: vec![], debug: None, refused: None, nanoseconds: 0 };
+    let told = crate::inform::read(&p.units.iter().map(|r| r.debug).collect::<Vec<_>>(), &mut u)?;
+    for (k, &id) in ids.iter().enumerate() {
+        let s = p.symbol(id)?;
+        let has = |flag: u16| s.flags & flag != 0;
+        let mut n = Named {
+            name: s.name.into(),
+            kind: match s.what { What::Function => Kind::Function, What::Data => Kind::Data, What::Thread => Kind::Thread },
+            linkage: (s.home == Home::Form).then_some((if open[id as usize] { Linkage::External } else { Linkage::Internal }, Visibility::Default)),
+            weak: s.home != Home::Form && has(store::WEAK),
+            data: None,
+        };
+        if s.home == Home::Form && s.what == What::Function && p.is_data(id)? {
+            let d = p.data(id)?;
+            let frame = d.section.split_terminator(',').map(|x| x.split_once(':').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).collect::<Option<_>>().ok_or("a damaged frame")?;
+            u.raw.push(Raw { sym: k as u32, code: d.bytes, frame });
+        } else if s.home == Home::Form && s.what == What::Function {
+            let mut body = Body::default();
+            p.body(id, &mut body)?;
+            for g in &mut body.syms {
+                if let Sym::Global(g) = g {
+                    *g = new[*g as usize] as u64;
+                }
+            }
+            let scope = told[p.unit(id) as usize].place(p.number_in_unit(id), &mut body)?;
+            let wish = if has(store::ALWAYS) { Wish::Always } else if has(store::NEVER) { Wish::Never } else if has(store::INLINE) { Wish::Hint } else { Wish::None };
+            u.functions.push(Function { sym: k as u32, align: s.align, scope, body: Ok(body), wish });
+        } else if s.home == Home::Form {
+            let mut d = p.data(id)?;
+            d.places.iter_mut().for_each(|x| x.1 = new[x.1 as usize]);
+            n.data = Some(cx::Data { bytes: d.bytes, places: d.places, align: s.align as u64, mutable: has(store::MUTABLE), section: (!d.section.is_empty()).then(|| Symbol::intern(&d.section)), kept: has(store::USED) });
+        }
+        u.symbols.push(n);
+    }
+    for (unit, t) in told.into_iter().enumerate() {
+        for (sym, g) in t.globals {
+            let id = p.number(unit as u32, sym)?;
+            if new[id as usize] != u32::MAX && (p.unit(id), p.number_in_unit(id)) == (unit as u32, sym) {
+                u.globals.push((new[id as usize], g));
+            }
+        }
+    }
+    Ok(u)
+}

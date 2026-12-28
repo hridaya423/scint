@@ -1,0 +1,4205 @@
+diff --git a/libwild/src/args.rs b/libwild/src/args.rs
+index a4a5d85ca14d66162499acb204cf7e06d847f0c3..b1c2c8ea0f6bf8f67671182485071947d481a220 100644
+--- a/libwild/src/args.rs
++++ b/libwild/src/args.rs
+@@ -24,8 +24,6 @@ use crate::save_dir::SaveDir;
+ use hashbrown::HashMap;
+ use hashbrown::HashSet;
+ use itertools::Itertools;
+-use jobserver::Acquired;
+-use jobserver::Client;
+ use rayon::ThreadPoolBuilder;
+ use std::borrow::Cow;
+ use std::fmt::Display;
+@@ -67,6 +65,12 @@ pub(crate) const WRITE_VERIFY_ALLOCATIONS_ENV: &str = "WILD_VERIFY_ALLOCATIONS";
+ /// spinlock. By the time we reach 128 threads, we're spending about 56% of time in that spinlock.
+ const DEFAULT_THREAD_CAP: NonZeroUsize = NonZeroUsize::new(32).unwrap();
+ 
++/// Input bytes that justify another thread. The graph traversal starts many very small tasks, and each one wakes
++/// an idle worker. With more workers than work, waking them and their search for tasks takes most of the link.
++const INPUT_BYTES_PER_THREAD: u64 = 16 << 20;
++const MIN_DEFAULT_THREADS: usize = 4;
++const MAX_DEFAULT_THREADS: usize = 8;
++
+ #[derive(derive_more::Debug)]
+ pub struct CommonArgs {
+     pub(crate) unrecognized_options: Vec<String>,
+@@ -74,12 +78,11 @@ pub struct CommonArgs {
+     pub(crate) output: Arc<Path>,
+     pub(crate) relocation_model: RelocationModel,
+ 
+-    /// The number of actually available threads (considering jobserver)
++    /// The number of actually available threads (considering CPU affinity and quota)
+     pub(crate) available_threads: NonZeroUsize,
+     pub num_threads: Option<NonZeroUsize>,
+     pub(crate) files_per_group: Option<u32>,
+ 
+-    jobserver_client: Option<Client>,
+     pub(crate) inputs: Vec<Input>,
+     pub(crate) file_replacement_mode: Option<FileReplacementMode>,
+     pub(crate) file_write_mode: Option<FileWriteMode>,
+@@ -332,7 +335,6 @@ impl Default for CommonArgs {
+             relocation_model: RelocationModel::Fixed,
+             available_threads: NonZeroUsize::new(1).unwrap(),
+             num_threads: None,
+-            jobserver_client: None,
+             files_per_group: None,
+             inputs: Vec::new(),
+             file_replacement_mode: None,
+@@ -392,38 +394,39 @@ impl CommonArgs {
+         should_trace.then(|| tracing::trace_span!(crate::debug_trace::TRACE_SPAN_NAME).entered())
+     }
+ 
+-    /// Builds up the thread pool, using the explicit number of threads if specified,
+-    /// or falling back to the jobserver protocol if available.
+-    ///
+-    /// <https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html>
++    /// The number of threads that the size of the input files justifies.
++    fn default_thread_cap(&self) -> NonZeroUsize {
++        let bytes: u64 = self
++            .inputs
++            .iter()
++            .filter_map(|input| match &input.spec {
++                InputSpec::File(path) => std::fs::metadata(path).ok(),
++                _ => None,
++            })
++            .map(|metadata| metadata.len())
++            .sum();
++        let threads = usize::try_from(bytes / INPUT_BYTES_PER_THREAD).unwrap_or(usize::MAX);
++        NonZeroUsize::new(threads.clamp(MIN_DEFAULT_THREADS, MAX_DEFAULT_THREADS))
++            .map_or(DEFAULT_THREAD_CAP, |threads| threads.min(DEFAULT_THREAD_CAP))
++    }
++
++    /// Builds up the thread pool, using the explicit number of threads if specified. Job tokens are ignored, as
++    /// LLD does: a link that starts when no token is free would run on one thread until its end.
+     pub(crate) fn build_thread_pool(&mut self) -> Result<ThreadPool> {
+         timing_phase!("Build thread pool");
+ 
+-        let mut tokens = Vec::new();
++        let cap = self.default_thread_cap();
+         self.available_threads = self.num_threads.unwrap_or_else(|| {
+-            if let Some(client) = &self.jobserver_client {
+-                while let Ok(Some(acquired)) = client.try_acquire()
+-                    && tokens.len() < DEFAULT_THREAD_CAP.get()
+-                {
+-                    tokens.push(acquired);
++            let available =
++                std::thread::available_parallelism().unwrap_or(NonZeroUsize::new(1).unwrap());
++
++            if available > cap {
++                if self.verbose {
++                    println!("wild: Capping threads at {cap}. Use --threads=N to override.");
+                 }
+-                tracing::trace!(count = tokens.len(), "Acquired jobserver tokens");
+-                // Our parent "holds" one jobserver token, add it.
+-                NonZeroUsize::new(tokens.len() + 1).unwrap()
++                cap
+             } else {
+-                let available =
+-                    std::thread::available_parallelism().unwrap_or(NonZeroUsize::new(1).unwrap());
+-
+-                if available > DEFAULT_THREAD_CAP {
+-                    if self.verbose {
+-                        println!(
+-                            "wild: Capping threads at {DEFAULT_THREAD_CAP}. Use --threads=N to override."
+-                        );
+-                    }
+-                    DEFAULT_THREAD_CAP
+-                } else {
+-                    available
+-                }
++                available
+             }
+         });
+ 
+@@ -434,10 +437,7 @@ impl CommonArgs {
+             .num_threads(self.available_threads.get())
+             .build()?;
+ 
+-        Ok(ThreadPool {
+-            pool,
+-            _jobserver_tokens: tokens,
+-        })
++        Ok(ThreadPool { pool })
+     }
+ 
+     /// Returns a string that identifies this linker. This is written into the .comment
+@@ -496,10 +496,6 @@ impl CommonArgs {
+     fn from_env() -> Result<Self> {
+         use crate::input_data::MAX_FILES_PER_GROUP;
+ 
+-        // SAFETY: Should be called early before other descriptors are opened and
+-        // so we open it before the arguments are parsed (can open a file).
+-        let jobserver_client = unsafe { Client::from_env() };
+-
+         let files_per_group = env::var(FILES_PER_GROUP_ENV)
+             .ok()
+             .map(|s| s.parse())
+@@ -514,7 +510,6 @@ impl CommonArgs {
+ 
+         let mut common = Self {
+             files_per_group,
+-            jobserver_client,
+             ..Default::default()
+         };
+ 
+@@ -540,11 +535,9 @@ pub(crate) enum Experiment {
+     MinGroups = 3,
+ }
+ 
+-/// The thread pool used by the linker. If a jobserver is being used, dropping this instance will
+-/// release jobserver tokens.
++/// The thread pool used by the linker.
+ pub struct ThreadPool {
+     pub(crate) pool: rayon::ThreadPool,
+-    _jobserver_tokens: Vec<Acquired>,
+ }
+ 
+ // TODO: remove
+diff --git a/libwild/src/elf.rs b/libwild/src/elf.rs
+index 434d3af87178ecc59c41eccf95e12edc76b49aea..66168ff9fa02b6a952e195bea0636ddf6706eb5b 100644
+--- a/libwild/src/elf.rs
++++ b/libwild/src/elf.rs
+@@ -785,7 +785,13 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
+         output: &crate::file_writer::Output<F>,
+         layout: &layout::Layout<'data, Self>,
+     ) -> Result {
+-        output.write(layout, elf_writer::write::<C, A>)
++        output.write(layout, elf_writer::write::<C, A>)?;
++        crate::inc::collect::<C>(layout);
++        Ok(())
++    }
++
++    fn link_finished(args: &Self::Args, loaded: &[std::path::PathBuf]) {
++        crate::inc::finish(loaded, args);
+     }
+ 
+     fn maybe_compress_debug_sections<'data, A: Arch<Platform = Self>>(
+diff --git a/libwild/src/file_writer.rs b/libwild/src/file_writer.rs
+index aea6b6a8597d953be59ae0c6934819fdfa9928cd..bcb4f0a377bfbaf7478e90691f818fe089f274a7 100644
+--- a/libwild/src/file_writer.rs
++++ b/libwild/src/file_writer.rs
+@@ -201,7 +201,9 @@ impl<F: FileSystem> Output<F> {
+                 wait_for_sized_output(sized_output_recv)?
+             }
+             FileCreator::Regular { file_size } => {
+-                delete_old_output(self.file_system.as_ref(), &self.path);
++                if self.config.file_replacement_mode == FileReplacementMode::UnlinkAndReplace {
++                    delete_old_output(self.file_system.as_ref(), &self.path);
++                }
+                 let file_size = file_size.context("set_size was never called")?;
+                 self.create_file_non_lazily(file_size)?
+             }
+@@ -231,11 +233,15 @@ fn default_file_replacement_mode<P: Platform>(
+     output_kind: OutputKind,
+     file_system: &impl FileSystem,
+ ) -> FileReplacementMode {
+-    if output_kind.is_shared_object() {
++    // Some hosts never write to an existing file, see `OsFileSystem::create_output`.
++    if output_kind.is_shared_object() && !crate::host::fs::REPLACES_OUTPUT {
+         return FileReplacementMode::UnlinkAndReplace;
+     }
+ 
+     let Ok(file_type) = file_system.file_type(args.output()) else {
++        if crate::host::fs::REPLACES_OUTPUT {
++            return P::DEFAULT_FILE_REPLACEMENT_MODE;
++        }
+         return FileReplacementMode::UnlinkAndReplace;
+     };
+ 
+diff --git a/libwild/src/fs.rs b/libwild/src/fs.rs
+index 96f13522884e20e16d6ec12324e98b5c1d33f355..168997f4b0f84251f1efd62de5ec0d1bfcc52f00 100644
+--- a/libwild/src/fs.rs
++++ b/libwild/src/fs.rs
+@@ -359,6 +359,8 @@ pub struct OsOutputFile {
+     file: File,
+     buffer: OsOutputBuffer,
+     path: Arc<Path>,
++    /// The output to replace with this file once it is complete.
++    replaces: Option<Arc<Path>>,
+ }
+ 
+ impl OutputFileData for OsOutputFile {
+@@ -387,6 +389,11 @@ impl OutputFileData for OsOutputFile {
+         // something, it isn't going to work and that's OK.
+         let _ = make_executable(&self.file);
+ 
++        if let Some(output) = &self.replaces {
++            crate::host::fs::replace_output(&self.path, output)
++                .with_context(|| format!("Failed to write to {}", output.display()))?;
++        }
++
+         Ok(())
+     }
+ 
+@@ -467,6 +474,14 @@ impl FileSystem for OsFileSystem {
+             }
+         }
+ 
++        let output = path.clone();
++        let replacement = (crate::host::fs::REPLACES_OUTPUT
++            && options.file_replacement_mode == FileReplacementMode::UpdateInPlaceWithFallback
++            && (path.is_file() || path.is_symlink() && !path.exists()))
++        .then(|| crate::output_guard::replacement_path(&path));
++        let replaces = replacement.is_some().then_some(output);
++        let path = replacement.map_or(path, Arc::from);
++
+         let file = match open_options.read(true).write(true).create(true).open(&path) {
+             Ok(file) => file,
+             Err(error) => {
+@@ -520,7 +535,7 @@ impl FileSystem for OsFileSystem {
+ 
+         if fallocate
+             && let Err(error) = crate::host::fs::preallocate(&file, options.size)
+-            && options.fallocate.is_some()
++            && (options.fallocate.is_some() || is_out_of_space(&error))
+         {
+             return Err(error).with_context(|| format!("Failed to fallocate `{}`", path.display()));
+         }
+@@ -570,7 +585,12 @@ impl FileSystem for OsFileSystem {
+             }
+         };
+ 
+-        Ok(OsOutputFile { file, buffer, path })
++        Ok(OsOutputFile {
++            file,
++            buffer,
++            path,
++            replaces,
++        })
+     }
+ 
+     fn write_auxiliary(&self, path: &Path, bytes: &[u8]) -> Result {
+@@ -580,6 +600,15 @@ impl FileSystem for OsFileSystem {
+     }
+ }
+ 
++/// Preallocation is optional, but without space the writes that follow would fail too, and a mapped
++/// write that fails kills the process.
++fn is_out_of_space(error: &std::io::Error) -> bool {
++    matches!(
++        error.kind(),
++        ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::FileTooLarge
++    )
++}
++
+ fn unlink_and_recreate(path: &Path) -> Result<File> {
+     std::fs::remove_file(path)
+         .with_context(|| format!("Failed to unlink output `{}`", path.display()))?;
+@@ -614,7 +643,10 @@ impl OutputFileDefaults {
+                 FileWriteMode::Mmap
+             },
+             fallocate: false,
+-            madvise_huge_pages: true,
++            // On overlayfs, which containers write through, threads that write to a mapping with
++            // huge page advice block each other. That took 40% of a debug link on Linux 6.18. FUSE
++            // loses 5% and tmpfs gains nothing, so only ask on filesystems where it can help.
++            madvise_huge_pages: false,
+         };
+ 
+         match crate::host::fs::filesystem_kind(file) {
+@@ -625,8 +657,8 @@ impl OutputFileDefaults {
+                 if crate::host::os::kernel_version().is_none_or(|version| version < (7, 2)) =>
+             {
+                 defaults.write_mode = FileWriteMode::BufferThenWrite;
+-                defaults.madvise_huge_pages = false;
+             }
++            Some(FilesystemKind::Btrfs) => defaults.madvise_huge_pages = true,
+             // vfat isn't quite as bad as BTRFS in this regard, but it's still at least 4-10% faster
+             // if we avoid mmap.
+             Some(FilesystemKind::Vfat) => {
+@@ -634,8 +666,9 @@ impl OutputFileDefaults {
+             }
+             Some(FilesystemKind::Ext4 | FilesystemKind::Xfs) => {
+                 defaults.fallocate = true;
++                defaults.madvise_huge_pages = true;
+             }
+-            Some(FilesystemKind::Btrfs | FilesystemKind::Other) | None => {}
++            Some(FilesystemKind::Other) | None => {}
+         }
+ 
+         defaults
+diff --git a/libwild/src/host/common.rs b/libwild/src/host/common.rs
+index 6851d30e4542974a3c66e6b364db28e81a029a57..b6556af4f47cc06cfbeff53a6977df7d45c11d10 100644
+--- a/libwild/src/host/common.rs
++++ b/libwild/src/host/common.rs
+@@ -38,9 +38,29 @@ pub(crate) fn map_input(file: &File, path: &Path, prepopulate: bool) -> Result<m
+         .with_context(|| format!("Failed to mmap input file `{}`", path.display()))
+ }
+ 
++/// Whether an existing output stays until the new one is complete.
++#[allow(dead_code)]
++pub(crate) const REPLACES_OUTPUT: bool = false;
++
++#[allow(dead_code)]
++pub(crate) fn replace_output(
++    new: &std::path::Path,
++    output: &std::path::Path,
++) -> std::io::Result<()> {
++    std::fs::rename(new, output)
++}
++
++/// Whether a file is still the one that was seen before, for hosts without file identities.
++#[allow(dead_code)]
++pub(crate) fn is_unchanged(before: &std::fs::Metadata, now: &std::fs::Metadata) -> bool {
++    before.len() == now.len() && before.modified().ok() == now.modified().ok()
++}
++
+ /// `preallocate` for hosts without `fallocate`.
+-pub(crate) fn preallocate_unsupported(_file: &File, _size: u64) -> Result {
+-    bail!("fallocate is only supported on Linux")
++pub(crate) fn preallocate_unsupported(_file: &File, _size: u64) -> std::io::Result<()> {
++    Err(std::io::Error::other(
++        "fallocate is only supported on Linux",
++    ))
+ }
+ 
+ /// `advise_huge_pages` for hosts without `MADV_HUGEPAGE`.
+@@ -112,4 +132,8 @@ pub(crate) mod no_fork {
+     pub(crate) unsafe fn fork_linker() -> Result<LinkerFork> {
+         Ok(LinkerFork::Failed)
+     }
++
++    pub(crate) fn end_with_signal(signal: i32) -> ! {
++        std::process::exit(128 + signal)
++    }
+ }
+diff --git a/libwild/src/host/fs.rs b/libwild/src/host/fs.rs
+index 1ce51506b25ae9731d3fa2a1f12f7eb7c4da5700..fff5bf72545978dbb8a21359b0a11fb200de2049 100644
+--- a/libwild/src/host/fs.rs
++++ b/libwild/src/host/fs.rs
+@@ -2,16 +2,19 @@
+ //! permissions, symlinks and path conversion.
+ 
+ pub(crate) use super::imp::fs::InputBytes;
++pub(crate) use super::imp::fs::REPLACES_OUTPUT;
+ pub(crate) use super::imp::fs::advise_huge_pages;
+ pub(crate) use super::imp::fs::create_symlink;
+ pub(crate) use super::imp::fs::filesystem_kind;
+ pub(crate) use super::imp::fs::invalidate_mapped_output;
++pub(crate) use super::imp::fs::is_unchanged;
+ pub(crate) use super::imp::fs::make_executable;
+ pub(crate) use super::imp::fs::may_have_multiple_links;
+ pub(crate) use super::imp::fs::path_from_bytes;
+ pub(crate) use super::imp::fs::preallocate;
+ pub(crate) use super::imp::fs::read_input;
+ pub(crate) use super::imp::fs::release_input_memory;
++pub(crate) use super::imp::fs::replace_output;
+ 
+ /// The kinds of filesystem that change wild's default output strategy.
+ // Only constructed on hosts whose tree detects filesystems.
+diff --git a/libwild/src/host/illumos.rs b/libwild/src/host/illumos.rs
+index a0113d6fee35c5b030188fc1b6317a374c048bbb..0db6f3e40876639cf6cd9a12227731f6cc48c7a2 100644
+--- a/libwild/src/host/illumos.rs
++++ b/libwild/src/host/illumos.rs
+@@ -1,12 +1,15 @@
+ //! illumos host tree.
+ 
+ pub(crate) mod fs {
++    pub(crate) use crate::host::common::REPLACES_OUTPUT;
+     pub(crate) use crate::host::common::advise_huge_pages_unsupported as advise_huge_pages;
+     pub(crate) use crate::host::common::filesystem_kind_unknown as filesystem_kind;
+     pub(crate) use crate::host::common::invalidate_mapped_output_noop as invalidate_mapped_output;
+     pub(crate) use crate::host::common::preallocate_unsupported as preallocate;
++    pub(crate) use crate::host::common::replace_output;
+     pub(crate) use crate::host::unix::fs::InputBytes;
+     pub(crate) use crate::host::unix::fs::create_symlink;
++    pub(crate) use crate::host::unix::fs::is_unchanged;
+     pub(crate) use crate::host::unix::fs::make_executable;
+     pub(crate) use crate::host::unix::fs::may_have_multiple_links;
+     pub(crate) use crate::host::unix::fs::path_from_bytes;
+@@ -42,5 +45,6 @@ pub(crate) mod perf {
+ pub(crate) mod process {
+     pub(crate) use crate::host::unix::process::CAN_FORK;
+     pub(crate) use crate::host::unix::process::ParentNotifier;
++    pub(crate) use crate::host::unix::process::end_with_signal;
+     pub(crate) use crate::host::unix::process::fork_linker;
+ }
+diff --git a/libwild/src/host/linux.rs b/libwild/src/host/linux.rs
+index 4a084813a8a5cefe467b569c3d1a1a97a6502e46..25c9fc0c2e32074982d2517b3c6ea17ee536647a 100644
+--- a/libwild/src/host/linux.rs
++++ b/libwild/src/host/linux.rs
+@@ -5,6 +5,7 @@ pub(crate) mod fs {
+     use crate::host::fs::FilesystemKind;
+     pub(crate) use crate::host::unix::fs::InputBytes;
+     pub(crate) use crate::host::unix::fs::create_symlink;
++    pub(crate) use crate::host::unix::fs::is_unchanged;
+     pub(crate) use crate::host::unix::fs::make_executable;
+     pub(crate) use crate::host::unix::fs::may_have_multiple_links;
+     pub(crate) use crate::host::unix::fs::path_from_bytes;
+@@ -14,15 +15,47 @@ pub(crate) mod fs {
+ 
+     cfg_select! {
+         target_os = "linux" => {
+-            pub(crate) fn preallocate(file: &File, size: u64) -> crate::error::Result {
+-                use crate::error::Context as _;
++            pub(crate) const REPLACES_OUTPUT: bool = true;
++
++            /// Swapping the names is as atomic as replacing one, but does not make ext4 write the new
++            /// file to disk first.
++            pub(crate) fn replace_output(
++                new: &std::path::Path,
++                output: &std::path::Path,
++            ) -> std::io::Result<()> {
++                use std::os::unix::ffi::OsStrExt as _;
++                let name =
++                    |path: &std::path::Path| std::ffi::CString::new(path.as_os_str().as_bytes());
++                let (from, to) = (name(new)?, name(output)?);
++                // Safety: both strings live until the call returns.
++                let swapped = unsafe {
++                    libc::syscall(libc::SYS_renameat2, 
++                        libc::AT_FDCWD,
++                        from.as_ptr(),
++                        libc::AT_FDCWD,
++                        to.as_ptr(),
++                        libc::RENAME_EXCHANGE,
++                    )
++                } == 0;
++                if swapped {
++                    // Freeing a large file takes a while. An open descriptor delays that until this
++                    // process ends, after the caller has been told that the link is done.
++                    if let Ok(old) = std::fs::File::open(new) {
++                        std::mem::forget(old);
++                    }
++                    std::fs::remove_file(new)
++                } else {
++                    std::fs::rename(new, output)
++                }
++            }
+ 
++            pub(crate) fn preallocate(file: &File, size: u64) -> std::io::Result<()> {
+                 if size > 0 {
+                     nix::fcntl::fallocate(
+                         file,
+                         nix::fcntl::FallocateFlags::empty(),
+                         0,
+-                        i64::try_from(size).context("Output file is too large for fallocate")?,
++                        i64::try_from(size).map_err(|_| std::io::ErrorKind::FileTooLarge)?,
+                     )?;
+                 }
+ 
+@@ -36,6 +69,8 @@ pub(crate) mod fs {
+         }
+         _ => {
+             // Android: nix and memmap2 don't expose fallocate or MADV_HUGEPAGE there.
++            pub(crate) use crate::host::common::REPLACES_OUTPUT;
++            pub(crate) use crate::host::common::replace_output;
+             pub(crate) use crate::host::common::advise_huge_pages_unsupported as advise_huge_pages;
+             pub(crate) use crate::host::common::preallocate_unsupported as preallocate;
+         }
+@@ -106,5 +141,7 @@ cfg_select! {
+ pub(crate) mod process {
+     pub(crate) use crate::host::unix::process::CAN_FORK;
+     pub(crate) use crate::host::unix::process::ParentNotifier;
++    pub(crate) use crate::host::unix::process::close_inherited_files;
++    pub(crate) use crate::host::unix::process::end_with_signal;
+     pub(crate) use crate::host::unix::process::fork_linker;
+ }
+diff --git a/libwild/src/host/macos.rs b/libwild/src/host/macos.rs
+index bae99bd8d811b8a0f89cb26bad6a4a93db7a4461..652ca3af9b06a834f13d076efc598933bb8c41f3 100644
+--- a/libwild/src/host/macos.rs
++++ b/libwild/src/host/macos.rs
+@@ -1,11 +1,14 @@
+ //! macOS host tree.
+ 
+ pub(crate) mod fs {
++    pub(crate) use crate::host::common::REPLACES_OUTPUT;
+     pub(crate) use crate::host::common::advise_huge_pages_unsupported as advise_huge_pages;
+     pub(crate) use crate::host::common::filesystem_kind_unknown as filesystem_kind;
+     pub(crate) use crate::host::common::preallocate_unsupported as preallocate;
++    pub(crate) use crate::host::common::replace_output;
+     pub(crate) use crate::host::unix::fs::InputBytes;
+     pub(crate) use crate::host::unix::fs::create_symlink;
++    pub(crate) use crate::host::unix::fs::is_unchanged;
+     pub(crate) use crate::host::unix::fs::make_executable;
+     pub(crate) use crate::host::unix::fs::may_have_multiple_links;
+     pub(crate) use crate::host::unix::fs::path_from_bytes;
+@@ -51,5 +54,6 @@ pub(crate) mod perf {
+ pub(crate) mod process {
+     pub(crate) use crate::host::unix::process::CAN_FORK;
+     pub(crate) use crate::host::unix::process::ParentNotifier;
++    pub(crate) use crate::host::unix::process::end_with_signal;
+     pub(crate) use crate::host::unix::process::fork_linker;
+ }
+diff --git a/libwild/src/host/other_unix.rs b/libwild/src/host/other_unix.rs
+index 16eb964fd9791bfd9dc5defd561d800af363dfed..064de74afef92e14cf404b6542bc89ea769d15d3 100644
+--- a/libwild/src/host/other_unix.rs
++++ b/libwild/src/host/other_unix.rs
+@@ -1,12 +1,15 @@
+ //! Host tree for unix systems without a dedicated tree (e.g. the BSDs).
+ 
+ pub(crate) mod fs {
++    pub(crate) use crate::host::common::REPLACES_OUTPUT;
+     pub(crate) use crate::host::common::advise_huge_pages_unsupported as advise_huge_pages;
+     pub(crate) use crate::host::common::filesystem_kind_unknown as filesystem_kind;
+     pub(crate) use crate::host::common::invalidate_mapped_output_noop as invalidate_mapped_output;
+     pub(crate) use crate::host::common::preallocate_unsupported as preallocate;
++    pub(crate) use crate::host::common::replace_output;
+     pub(crate) use crate::host::unix::fs::InputBytes;
+     pub(crate) use crate::host::unix::fs::create_symlink;
++    pub(crate) use crate::host::unix::fs::is_unchanged;
+     pub(crate) use crate::host::unix::fs::make_executable;
+     pub(crate) use crate::host::unix::fs::may_have_multiple_links;
+     pub(crate) use crate::host::unix::fs::path_from_bytes;
+@@ -40,5 +43,6 @@ pub(crate) mod perf {
+ pub(crate) mod process {
+     pub(crate) use crate::host::unix::process::CAN_FORK;
+     pub(crate) use crate::host::unix::process::ParentNotifier;
++    pub(crate) use crate::host::unix::process::end_with_signal;
+     pub(crate) use crate::host::unix::process::fork_linker;
+ }
+diff --git a/libwild/src/host/process.rs b/libwild/src/host/process.rs
+index df1a828f73fd840e73f673959ea67c6595d35469..b9054424afe1e1ecb4025a836b17de895995f71d 100644
+--- a/libwild/src/host/process.rs
++++ b/libwild/src/host/process.rs
+@@ -3,6 +3,8 @@
+ 
+ pub(crate) use super::imp::process::CAN_FORK;
+ pub(crate) use super::imp::process::ParentNotifier;
++pub(crate) use super::imp::process::close_inherited_files;
++pub(crate) use super::imp::process::end_with_signal;
+ pub(crate) use super::imp::process::fork_linker;
+ 
+ /// The outcome of [`fork_linker`].
+@@ -11,8 +13,19 @@ pub(crate) use super::imp::process::fork_linker;
+ pub(crate) enum LinkerFork {
+     /// Running in the forked child. Call `ParentNotifier::notify_done` once outputs are written.
+     Child(ParentNotifier),
+-    /// Running in the parent after the child reported back. The value is the exit code to use.
+-    Parent(i32),
++    /// Running in the parent after the child reported back or ended.
++    Parent(ChildEnd),
+     /// `fork` failed. We're still the only process, so link in this one.
+     Failed,
+ }
++
++/// How the forked linker ended.
++#[allow(dead_code)]
++pub(crate) enum ChildEnd {
++    /// It reported that the output is complete.
++    Done,
++    /// It exited without that report. `None` if the exit code is unknown.
++    Exited(Option<i32>),
++    /// A signal ended it before that report.
++    Killed(i32),
++}
+diff --git a/libwild/src/host/unix.rs b/libwild/src/host/unix.rs
+index 07b567a66bc2a55b315b314c73116290f3bc45e4..7d663226979c1e9a38ae26bde4da6c916e325a88 100644
+--- a/libwild/src/host/unix.rs
++++ b/libwild/src/host/unix.rs
+@@ -9,6 +9,19 @@ pub(crate) mod fs {
+ 
+     pub(crate) type InputBytes = memmap2::Mmap;
+ 
++    /// Whether a file is still the one that was seen before.
++    pub(crate) fn is_unchanged(before: &std::fs::Metadata, now: &std::fs::Metadata) -> bool {
++        use std::os::unix::fs::MetadataExt as _;
++        let id = |m: &std::fs::Metadata| {
++            (
++                (m.dev(), m.ino(), m.size()),
++                (m.mtime(), m.mtime_nsec()),
++                (m.ctime(), m.ctime_nsec()),
++            )
++        };
++        id(before) == id(now)
++    }
++
+     pub(crate) fn may_have_multiple_links(metadata: &std::fs::Metadata) -> bool {
+         use std::os::unix::fs::MetadataExt as _;
+         metadata.nlink() > 1
+@@ -114,6 +127,7 @@ pub(crate) mod process {
+     use crate::bail;
+     use crate::error::Context as _;
+     use crate::error::Result;
++    use crate::host::process::ChildEnd;
+     use crate::host::process::LinkerFork;
+     use libc::c_char;
+     use libc::pid_t;
+@@ -130,6 +144,7 @@ pub(crate) mod process {
+     impl ParentNotifier {
+         /// Inform the parent process that work of linker is done and that it succeeded.
+         pub(crate) fn notify_done(&self) {
++            close_inherited_files();
+             let fds = &self.fds;
+             unsafe {
+                 libc::close(fds[0]);
+@@ -143,6 +158,27 @@ pub(crate) mod process {
+         }
+     }
+ 
++    /// Closes files that were already open when this process started, such as the build locks that Cargo
++    /// passes on. This process may outlive the link and would hold those locks for longer than it needs.
++    /// Files that the linker opened itself are close-on-exec, and the jobserver uses pipes.
++    pub(crate) fn close_inherited_files() {
++        for fd in 3..1024 {
++            // Safety: only inspects the descriptor, and closes it if nothing in this process owns it.
++            unsafe {
++                let flags = libc::fcntl(fd, libc::F_GETFD);
++                if flags == -1 || flags & libc::FD_CLOEXEC != 0 {
++                    continue;
++                }
++                let mut stat = std::mem::zeroed::<libc::stat>();
++                if libc::fstat(fd, &raw mut stat) == 0
++                    && stat.st_mode & libc::S_IFMT == libc::S_IFREG
++                {
++                    libc::close(fd);
++                }
++            }
++        }
++    }
++
+     /// Forks. The child links; the parent waits until the child reports that the output has been
+     /// written, or exits.
+     ///
+@@ -164,29 +200,57 @@ pub(crate) mod process {
+ 
+     /// Wait for the child process to signal it is done, by sending a byte on the pipe. In the case
+     /// the child crashes, or exits via some path that doesn't send a byte, then the pipe will be
+-    /// closed and we'll then wait for the subprocess to exit, returning its exit code.
+-    fn wait_for_child_done(fds: &[c_int], child_pid: pid_t) -> i32 {
++    /// closed and we'll then wait for the subprocess to exit, returning how it ended.
++    fn wait_for_child_done(fds: &[c_int], child_pid: pid_t) -> ChildEnd {
+         unsafe {
+             // close our sending end of the pipe
+             libc::close(fds[1]);
+-            // open the other end of the pipe for reading
+-            let stream = libc::fdopen(fds[0], "r".as_ptr().cast::<c_char>());
+ 
+             // Wait for child to send a byte via the pipe or for the pipe to be closed.
+             let mut response: [u8; 1] = [0u8; 1];
+-            if libc::fread(response.as_mut_ptr().cast::<c_void>(), 1, 1, stream) == 1 {
++            let received = retry(|| {
++                libc::read(fds[0], response.as_mut_ptr().cast::<c_void>(), 1) as libc::c_long
++            });
++            if received == 1 {
+                 // Child sent a byte, which indicates that it succeeded and is now shutting down in
+                 // the background.
+-                0
++                return ChildEnd::Done;
++            }
++            // Child closed pipe without sending a byte - get the process exit_status
++            let mut status: libc::c_int = 0;
++            let waited = retry(|| libc::waitpid(child_pid, &raw mut status, 0).into());
++            if waited != libc::c_long::from(child_pid) {
++                ChildEnd::Exited(None)
++            } else if libc::WIFSIGNALED(status) {
++                ChildEnd::Killed(libc::WTERMSIG(status))
+             } else {
+-                // Child closed pipe without sending a byte - get the process exit_status
+-                let mut status: libc::c_int = -1i32;
+-                libc::waitpid(child_pid, &raw mut status, 0);
+-                libc::WEXITSTATUS(status)
++                ChildEnd::Exited(Some(libc::WEXITSTATUS(status)))
+             }
+         }
+     }
+ 
++    fn retry(mut call: impl FnMut() -> libc::c_long) -> libc::c_long {
++        loop {
++            let result = call();
++            if result != -1
++                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
++            {
++                return result;
++            }
++        }
++    }
++
++    /// Ends this process with the signal that ended the child, so that the caller sees what it would
++    /// have seen without the fork.
++    pub(crate) fn end_with_signal(signal: i32) -> ! {
++        // Safety: restores the default action and sends the signal to this thread.
++        unsafe {
++            libc::signal(signal, libc::SIG_DFL);
++            libc::raise(signal);
++        }
++        std::process::exit(128 + signal)
++    }
++
+     /// Create a pipe for communication between parent and child processes.
+     /// If successful it will return Ok and `fds` will have file descriptors for reading and writing
+     /// If errors it will return an error message with the errno set, if it can be read or -1 if not
+diff --git a/libwild/src/host/wasi.rs b/libwild/src/host/wasi.rs
+index 94dbdef67c1d3b7f97f3fa2f8a0c0bf9b1d4863a..84bcd45a8227faba4c7be36d3bc33fae5dece774 100644
+--- a/libwild/src/host/wasi.rs
++++ b/libwild/src/host/wasi.rs
+@@ -3,10 +3,13 @@
+ pub(crate) mod fs {
+     use crate::error::Context as _;
+     use crate::error::Result;
++    pub(crate) use crate::host::common::REPLACES_OUTPUT;
+     pub(crate) use crate::host::common::advise_huge_pages_unsupported as advise_huge_pages;
+     pub(crate) use crate::host::common::filesystem_kind_unknown as filesystem_kind;
+     pub(crate) use crate::host::common::invalidate_mapped_output_noop as invalidate_mapped_output;
++    pub(crate) use crate::host::common::is_unchanged;
+     pub(crate) use crate::host::common::preallocate_unsupported as preallocate;
++    pub(crate) use crate::host::common::replace_output;
+     use std::fs::File;
+     use std::path::Path;
+     use std::path::PathBuf;
+@@ -105,5 +108,6 @@ pub(crate) mod perf {
+ pub(crate) mod process {
+     pub(crate) use crate::host::common::no_fork::CAN_FORK;
+     pub(crate) use crate::host::common::no_fork::ParentNotifier;
++    pub(crate) use crate::host::common::no_fork::end_with_signal;
+     pub(crate) use crate::host::common::no_fork::fork_linker;
+ }
+diff --git a/libwild/src/host/windows.rs b/libwild/src/host/windows.rs
+index 013718a8a2083fc0b9759db08fcaf5a77cdf9fdc..6d80ef9bf43c6a45eb1c6aa33c66296f8673637e 100644
+--- a/libwild/src/host/windows.rs
++++ b/libwild/src/host/windows.rs
+@@ -2,10 +2,13 @@
+ 
+ pub(crate) mod fs {
+     use crate::error::Result;
++    pub(crate) use crate::host::common::REPLACES_OUTPUT;
+     pub(crate) use crate::host::common::advise_huge_pages_unsupported as advise_huge_pages;
+     pub(crate) use crate::host::common::filesystem_kind_unknown as filesystem_kind;
+     pub(crate) use crate::host::common::invalidate_mapped_output_noop as invalidate_mapped_output;
++    pub(crate) use crate::host::common::is_unchanged;
+     pub(crate) use crate::host::common::preallocate_unsupported as preallocate;
++    pub(crate) use crate::host::common::replace_output;
+     use std::fs::File;
+     use std::path::Path;
+     use std::path::PathBuf;
+@@ -87,5 +90,6 @@ pub(crate) mod perf {
+ pub(crate) mod process {
+     pub(crate) use crate::host::common::no_fork::CAN_FORK;
+     pub(crate) use crate::host::common::no_fork::ParentNotifier;
++    pub(crate) use crate::host::common::no_fork::end_with_signal;
+     pub(crate) use crate::host::common::no_fork::fork_linker;
+ }
+diff --git a/libwild/src/inc.rs b/libwild/src/inc.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..42e575b7855caeffd603e7791e6aeff151aa09f6
+--- /dev/null
++++ b/libwild/src/inc.rs
+@@ -0,0 +1,860 @@
++//! Persistent incremental linking for x86-64 ELF executables made of rustc codegen units.
++//!
++//! A full link records where every input went. The next link replaces only the codegen units
++//! that changed, in a private copy of the previous output, and renames that copy into place.
++//! Anything this file does not fully understand is an error, and an error means a full link.
++
++use crate::bail;
++use crate::elf::ElfClass;
++use crate::error::Context as _;
++use crate::error::Result;
++use crate::layout::FileLayout;
++use crate::layout::Layout;
++use crate::platform::ObjectFile as _;
++use crate::resolution::SectionSlot;
++use hashbrown::HashMap;
++use hashbrown::HashSet;
++use memmap2::Mmap;
++use memmap2::MmapMut;
++use std::fs::File;
++use std::io::Write as _;
++use std::os::unix::fs::MetadataExt as _;
++use std::path::Path;
++use std::path::PathBuf;
++use std::sync::Mutex;
++use std::time::Instant;
++
++const MAGIC: u64 = 0x0003_3630_3243_4e49;
++const CHUNK: usize = 64 << 10;
++const STRTAB_SLACK: usize = 1 << 20;
++const NONE: u64 = u64::MAX;
++/// About as long as a full link takes. Waiting longer for a record cannot pay off.
++const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
++/// The kernel ends a background process that takes longer, for example on a disk that does not answer.
++const BACKGROUND_SECONDS: u32 = 10;
++
++const R_64: u32 = 1;
++const R_PC32: u32 = 2;
++const R_PLT32: u32 = 4;
++const R_RELATIVE: u32 = 8;
++const R_GOTPCREL: u32 = 9;
++const R_32: u32 = 10;
++const R_TLSGD: u32 = 19;
++const R_TLSLD: u32 = 20;
++const R_DTPOFF32: u32 = 21;
++const R_GOTTPOFF: u32 = 22;
++const R_GOTPCRELX: u32 = 41;
++const R_REX_GOTPCRELX: u32 = 42;
++
++const SHF_WRITE: u64 = 1;
++const SHF_ALLOC: u64 = 2;
++const SHF_EXEC: u64 = 4;
++const SHF_MERGE: u64 = 0x10;
++const SHF_STRINGS: u64 = 0x20;
++const SHF_TLS: u64 = 0x400;
++const SHF_COMPRESSED: u64 = 0x800;
++const SHF_RETAIN: u64 = 0x20_0000;
++
++const TEXT: usize = 0;
++const RELRO: usize = 3;
++const DATA: usize = 4;
++const BSS: usize = 5;
++const EH: usize = 6;
++const DINFO: usize = 7;
++const DABBREV: usize = 8;
++const DLINE: usize = 9;
++const DSTR: usize = 11;
++const DARANGES: usize = 13;
++const NSEC: usize = 14;
++const OUT: [&str; NSEC] = [
++    ".text",
++    ".rodata",
++    ".gcc_except_table",
++    ".data.rel.ro",
++    ".data",
++    ".bss",
++    ".eh_frame",
++    ".debug_info",
++    ".debug_abbrev",
++    ".debug_line",
++    ".debug_ranges",
++    ".debug_str",
++    ".debug_loc",
++    ".debug_aranges",
++];
++const SLACK: [usize; NSEC] = [
++    512 << 10,
++    64 << 10,
++    64 << 10,
++    64 << 10,
++    8 << 10,
++    8 << 10,
++    128 << 10,
++    2 << 20,
++    128 << 10,
++    512 << 10,
++    512 << 10,
++    512 << 10,
++    256 << 10,
++    128 << 10,
++];
++/// Empty units that padding in the address index can name, since each entry needs its own unit.
++const DUMMIES: usize = 64;
++const SLACK_FDES: usize = 1024;
++const SLACK_RELATIVE: usize = 2048;
++
++/// Smallest gap that can be described as padding in sections that readers walk from the start.
++fn min_gap(sec: usize) -> u64 {
++    match sec {
++        EH | DINFO => 16,
++        DLINE => 18,
++        DARANGES => 32,
++        _ => 0,
++    }
++}
++
++const LIVE: u32 = 1;
++const DYNAMIC: u32 = 2;
++const TLS: u32 = 3;
++const ABS: u32 = 4;
++const OTHER: u32 = 5;
++const DEAD: u32 = 6;
++/// Defined by a codegen unit or library, but left out because nothing used it.
++const UNUSED: u32 = 7;
++
++const PINNED: u32 = 1;
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Sym {
++    h: [u64; 2],
++    value: u64,
++    got: u64,
++    plt: u64,
++    name: u32,
++    obj: u32,
++    head: u32,
++    kind: u32,
++    flags: u32,
++    /// Object and symbol index of the definition.
++    def: u32,
++    index: u32,
++    pad: u32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Ref {
++    place: u64,
++    off: u64,
++    addend: i64,
++    next: u32,
++    src: u32,
++    ty: u32,
++    pad: u32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Slot {
++    name: u64,
++    addr: u64,
++    size: u64,
++    obj: u32,
++    sec: u32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct ObjRow {
++    name: u64,
++    hash: [u8; 32],
++    /// Position in the archive, for library members.
++    start: u64,
++    end: u64,
++    /// Where this object's section addresses begin, and how many there are.
++    secs: u64,
++    nsec: u32,
++    file: u32,
++    alive: u32,
++    pad: u32,
++}
++
++const GONE: u32 = 0;
++const UNIT: u32 = 1;
++const LIBRARY: u32 = 2;
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Free {
++    addr: u64,
++    size: u64,
++    sec: u64,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Str {
++    hash: u32,
++    off: u32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Head {
++    magic: u64,
++    dirty: u64,
++    tables: [[u64; 3]; NTAB],
++    base: [u64; 6],
++    cell: u64,
++    filler_abbrev: u64,
++    dummies: u64,
++    tls_end: u64,
++    strtab_cap: u64,
++}
++
++const T_SYM: usize = 0;
++const T_REF: usize = 1;
++const T_SLOT: usize = 2;
++const T_OBJ: usize = 3;
++const T_FREE: usize = 4;
++const T_STR: usize = 5;
++const T_OWN: usize = 6;
++const T_CHUNK: usize = 7;
++const T_IDENT: usize = 8;
++const T_KNOWN: usize = 9;
++const T_ADDR: usize = 10;
++const T_PATHS: usize = 11;
++const NTAB: usize = 12;
++
++/// Plain fixed-layout records that are valid for any bit pattern.
++unsafe trait Pod: Copy + Default {}
++unsafe impl Pod for Sym {}
++unsafe impl Pod for Ref {}
++unsafe impl Pod for Slot {}
++unsafe impl Pod for ObjRow {}
++unsafe impl Pod for Free {}
++unsafe impl Pod for Str {}
++unsafe impl Pod for u32 {}
++unsafe impl Pod for u64 {}
++unsafe impl Pod for u8 {}
++unsafe impl Pod for [u8; 32] {}
++unsafe impl Pod for Head {}
++
++fn bytes_of<T: Pod>(v: &[T]) -> &[u8] {
++    // Safety: `Pod` types are plain data without padding that matters.
++    unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), size_of_val(v)) }
++}
++
++struct State {
++    map: MmapMut,
++}
++
++impl State {
++    fn head(&mut self) -> &mut Head {
++        // Safety: the file is at least a page long and page aligned.
++        unsafe { &mut *self.map.as_mut_ptr().cast() }
++    }
++    fn table<T: Pod>(&mut self, t: usize) -> &'static mut [T] {
++        let [off, _, cap] = self.head().tables[t];
++        assert!(off as usize + cap as usize * size_of::<T>() <= self.map.len());
++        // Safety: bounds checked above, tables are 64-byte aligned, distinct, and the mapping
++        // outlives every use because the state is dropped last.
++        unsafe {
++            std::slice::from_raw_parts_mut(
++                self.map.as_mut_ptr().add(off as usize).cast(),
++                cap as usize,
++            )
++        }
++    }
++    fn len(&mut self, t: usize) -> usize {
++        self.head().tables[t][1] as usize
++    }
++    fn set_len(&mut self, t: usize, len: usize) -> Result {
++        if len as u64 > self.head().tables[t][2] {
++            bail!("state table {t} is full");
++        }
++        self.head().tables[t][1] = len as u64;
++        Ok(())
++    }
++}
++
++fn h64(b: &[u8]) -> u64 {
++    let mut h = 0x9e37_79b9_7f4a_7c15u64 ^ b.len() as u64;
++    let mut mix = |v: u64| {
++        let m = u128::from(h ^ v) * 0xa076_1d64_78bd_642f_e703_7ed1_a0b4_28dbu128;
++        h = (m as u64) ^ ((m >> 64) as u64);
++    };
++    let mut c = b.chunks_exact(8);
++    for x in &mut c {
++        mix(u64::from_le_bytes(x.try_into().unwrap()));
++    }
++    let mut last = [0; 8];
++    last[..c.remainder().len()].copy_from_slice(c.remainder());
++    mix(u64::from_le_bytes(last));
++    h
++}
++
++fn h128(b: &[u8]) -> [u64; 2] {
++    let h = blake3::hash(b);
++    let h = h.as_bytes();
++    [r64(h, 0) | 1, r64(h, 8)]
++}
++
++fn r16(d: &[u8], o: usize) -> u16 {
++    u16::from_le_bytes(d[o..o + 2].try_into().unwrap())
++}
++fn r32(d: &[u8], o: usize) -> u32 {
++    u32::from_le_bytes(d[o..o + 4].try_into().unwrap())
++}
++fn r64(d: &[u8], o: usize) -> u64 {
++    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
++}
++fn cstr(d: &[u8], o: usize) -> &[u8] {
++    let d = &d[o..];
++    &d[..memchr::memchr(0, d).unwrap_or(d.len())]
++}
++
++#[derive(Clone, Copy)]
++struct Sh<'a> {
++    name: &'a [u8],
++    ty: u32,
++    flags: u64,
++    addr: u64,
++    off: usize,
++    size: usize,
++    link: u32,
++    info: u32,
++    align: u64,
++}
++
++struct Elf<'a> {
++    d: &'a [u8],
++    sh: Vec<Sh<'a>>,
++    symtab: Option<Sh<'a>>,
++    strs: &'a [u8],
++}
++
++#[derive(Clone, Copy)]
++struct ESym {
++    name: u32,
++    info: u8,
++    other: u8,
++    shndx: u16,
++    value: u64,
++    size: u64,
++}
++
++#[derive(Clone, Copy)]
++struct Rela {
++    off: u64,
++    ty: u32,
++    sym: usize,
++    add: i64,
++}
++
++impl<'a> Elf<'a> {
++    fn parse(d: &'a [u8]) -> Result<Self> {
++        if d.len() < 64 || !d.starts_with(b"\x7fELF\x02\x01") || r16(d, 18) != 62 {
++            bail!("not an x86-64 ELF file");
++        }
++        let (shoff, n, sx) = (r64(d, 40) as usize, r16(d, 60) as usize, r16(d, 62) as usize);
++        if n == 0 || shoff + n * 64 > d.len() || sx >= n {
++            bail!("unusual section table");
++        }
++        let raw = |i: usize| &d[shoff + i * 64..shoff + i * 64 + 64];
++        let names = &d[r64(raw(sx), 24) as usize..];
++        let mut sh = Vec::with_capacity(n);
++        for i in 0..n {
++            let r = raw(i);
++            let s = Sh {
++                name: cstr(names, r32(r, 0) as usize),
++                ty: r32(r, 4),
++                flags: r64(r, 8),
++                addr: r64(r, 16),
++                off: r64(r, 24) as usize,
++                size: r64(r, 32) as usize,
++                link: r32(r, 40),
++                info: r32(r, 44),
++                align: r64(r, 48).max(1),
++            };
++            if s.ty != 8 && s.ty != 0 && s.off + s.size > d.len() {
++                bail!("section outside the file");
++            }
++            sh.push(s);
++        }
++        let symtab = sh.iter().find(|s| s.ty == 2).copied();
++        let strs = symtab.map_or(&d[..0], |s| {
++            let t = sh[s.link as usize];
++            &d[t.off..t.off + t.size]
++        });
++        Ok(Elf { d, sh, symtab, strs })
++    }
++    fn data(&self, i: usize) -> &'a [u8] {
++        let s = &self.sh[i];
++        if s.ty == 8 { &[] } else { &self.d[s.off..s.off + s.size] }
++    }
++    fn nsyms(&self) -> usize {
++        self.symtab.map_or(0, |s| s.size / 24)
++    }
++    fn sym(&self, i: usize) -> ESym {
++        let o = self.symtab.unwrap().off + i * 24;
++        let d = &self.d[o..o + 24];
++        ESym {
++            name: r32(d, 0),
++            info: d[4],
++            other: d[5],
++            shndx: r16(d, 6),
++            value: r64(d, 8),
++            size: r64(d, 16),
++        }
++    }
++    fn name(&self, s: &ESym) -> &'a [u8] {
++        cstr(self.strs, s.name as usize)
++    }
++    fn relas(&self, i: usize) -> impl Iterator<Item = Rela> + use<'a> {
++        self.data(i).chunks_exact(24).map(|r| Rela {
++            off: r64(r, 0),
++            ty: r32(r, 8),
++            sym: r32(r, 12) as usize,
++            add: r64(r, 16) as i64,
++        })
++    }
++    /// For each section, the relocation section that applies to it.
++    fn rela_index(&self) -> Result<Vec<usize>> {
++        let mut v = vec![0; self.sh.len()];
++        for (i, s) in self.sh.iter().enumerate() {
++            match s.ty {
++                4 => v[s.info as usize] = i,
++                9 | 0x4000_0014 => bail!("unsupported relocation format"),
++                _ => {}
++            }
++        }
++        Ok(v)
++    }
++}
++
++enum Class {
++    Skip,
++    Out(usize),
++}
++
++fn classify(s: &Sh) -> Result<Class> {
++    if s.flags & SHF_COMPRESSED != 0 {
++        bail!("compressed section");
++    }
++    let n = s.name;
++    let is = |p: &str| {
++        n.strip_prefix(p.as_bytes())
++            .is_some_and(|r| r.is_empty() || r[0] == b'.')
++    };
++    if matches!(s.ty, 0 | 2 | 3 | 4 | 17 | 18)
++        || is(".note")
++        || is(".comment")
++        || is(".debug_gdb_scripts")
++        || n == b".llvm_addrsig"
++    {
++        return Ok(Class::Skip);
++    }
++    if s.flags & SHF_TLS != 0 {
++        bail!("thread-local section {}", String::from_utf8_lossy(n));
++    }
++    let o = if s.flags & SHF_ALLOC == 0 {
++        (DINFO..NSEC).find(|&i| n == OUT[i].as_bytes())
++    } else if n == b".eh_frame" {
++        Some(EH)
++    } else if is(".text") && s.flags & SHF_EXEC != 0 {
++        Some(TEXT)
++    } else if is(".rodata") && s.flags & (SHF_WRITE | SHF_EXEC) == 0 {
++        Some(1)
++    } else if is(".gcc_except_table") {
++        Some(2)
++    } else if is(".data.rel.ro") {
++        Some(RELRO)
++    } else if is(".data") {
++        Some(DATA)
++    } else if is(".bss") && s.ty == 8 {
++        Some(BSS)
++    } else {
++        None
++    };
++    match o {
++        Some(o) => Ok(Class::Out(o)),
++        None => bail!("unsupported section {}", String::from_utf8_lossy(n)),
++    }
++}
++
++fn slot_name(cgu: u64, sec: usize, s: &Sh, ordinal: u64) -> u64 {
++    // A codegen unit has one of each debug section. Functions can move between units.
++    if sec >= EH { cgu ^ h64(s.name) } else { h64(s.name).wrapping_add(ordinal) }
++}
++
++fn local_name(p: &str) -> Option<String> {
++    let f = Path::new(p).file_name()?.to_str()?.strip_suffix(".rcgu.o")?;
++    let mut it = f.split('.');
++    let (a, b, _, None) = (it.next()?, it.next()?, it.next()?, it.next()) else {
++        return None;
++    };
++    // Units of builds without incremental compilation are called "<hash>-cgu.<number>".
++    (b.len() > 20 && b.bytes().all(|c| c.is_ascii_alphanumeric())).then(|| format!("{a}.{b}"))
++}
++
++fn is_temp_component(c: &str) -> bool {
++    c.len() == 11 && c.starts_with("rustc") && c.bytes().all(|b| b.is_ascii_alphanumeric())
++}
++
++struct Cmd {
++    locals: Vec<(String, PathBuf)>,
++    temps: Vec<PathBuf>,
++    key: String,
++    output: PathBuf,
++}
++
++const TAKES_VALUE: [&str; 7] =
++    ["-plugin", "-m", "-dynamic-linker", "-o", "-z", "-rpath", "-rpath-link"];
++
++/// Only what compilers and drivers pass for ordinary executables. Anything else gets a full link.
++fn understood(a: &str) -> bool {
++    if !a.starts_with('-') {
++        return [".o", ".rlib", ".a", ".so"].iter().any(|e| a.ends_with(e));
++    }
++    TAKES_VALUE.contains(&a)
++        || ["-L", "-l", "-plugin-opt=", "--hash-style=", "-O"].iter().any(|p| a.starts_with(p))
++        || matches!(
++            a,
++            "--build-id" | "--eh-frame-hdr" | "--as-needed" | "--no-as-needed" | "-pie" | "-Bstatic"
++                | "-Bdynamic" | "--gc-sections" | "--start-group" | "--end-group" | "--push-state"
++                | "--pop-state" | "--whole-archive" | "--no-whole-archive"
++        )
++}
++
++fn parse_cmd() -> Result<Cmd> {
++    let argv: Vec<String> = std::env::args().skip(1).collect();
++    let mut c = Cmd {
++        locals: Vec::new(),
++        temps: Vec::new(),
++        // Nothing is synced to disk, so a record does not outlive a restart, which may have been a crash.
++        key: format!(
++            "{}\n{}",
++            std::env::current_dir()?.display(),
++            std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
++        ),
++        output: PathBuf::new(),
++    };
++    for (i, a) in argv.iter().enumerate() {
++        if a.starts_with('@') {
++            bail!("response file");
++        }
++        let value = i > 0 && TAKES_VALUE.contains(&argv[i - 1].as_str());
++        if !value && !understood(a) {
++            bail!("option {a}");
++        }
++        if let Some(n) = local_name(a) {
++            if c.locals.is_empty() {
++                c.key.push_str("<units>\n");
++            }
++            c.locals.push((n, a.into()));
++            continue;
++        }
++        if i > 0 && argv[i - 1] == "-o" {
++            c.output = a.into();
++        }
++        if a.starts_with("-plugin-opt=-fresolution=") {
++            c.key.push_str("-fresolution\n");
++        } else if a.split('/').any(is_temp_component) {
++            let n: Vec<&str> =
++                a.split('/').map(|x| if is_temp_component(x) { "<tmp>" } else { x }).collect();
++            c.key.push_str(&n.join("/"));
++            c.key.push('\n');
++            if a.ends_with(".o") {
++                c.temps.push(a.into());
++            }
++        } else {
++            c.key.push_str(a);
++            c.key.push('\n');
++        }
++    }
++    if c.locals.is_empty() || c.output.as_os_str().is_empty() {
++        bail!("no codegen units");
++    }
++    let n = c.locals.iter().map(|l| &l.0).collect::<HashSet<_>>().len();
++    if n != c.locals.len() {
++        bail!("duplicate codegen unit names");
++    }
++    let mut vars: Vec<_> = std::env::vars_os()
++        .filter(|(k, _)| {
++            let k = k.to_string_lossy();
++            k.starts_with("LD_") || k.starts_with("WILD_") && !k.starts_with("WILD_INCREMENTAL")
++        })
++        .collect();
++    vars.sort_unstable();
++    c.key.push_str(&format!("{vars:?}\n"));
++    c.key.push_str(&format!("wild {}\n", file_id(&std::env::current_exe()?)));
++    Ok(c)
++}
++
++fn file_id(p: &Path) -> String {
++    match std::fs::metadata(p) {
++        Err(_) => "absent".into(),
++        Ok(m) => format!(
++            "{} {} {} {}.{} {}.{}",
++            m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()
++        ),
++    }
++}
++
++fn dir(cmd: &Cmd) -> PathBuf {
++    let mut p = cmd.output.clone().into_os_string();
++    p.push(".link-state");
++    p.into()
++}
++
++fn log(msg: &str) {
++    if let Some(p) = std::env::var_os("WILD_INCREMENTAL_LOG")
++        && let Ok(mut f) = File::options().append(true).create(true).open(p)
++    {
++        let _ = writeln!(f, "{msg}");
++    }
++}
++
++/// Patched links are not in this version: every link is a full one, whatever the environment
++/// says, and state left by an earlier build is neither read nor written.
++const fn enabled() -> bool {
++    false
++}
++
++static PLAN: Mutex<Option<(Cmd, Collected)>> = Mutex::new(None);
++/// A patched link would not repeat a warning, so such a link leaves no record.
++pub(crate) static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// Tries to produce the output from the previous link. Returns true when the output is in place.
++/// Otherwise prepares `args` so that the full link leaves room for later changes.
++pub fn try_link(args: &mut crate::Args) -> bool {
++    if !enabled() || !matches!(args, crate::Args::Elf(_)) {
++        return false;
++    }
++    let cmd = match parse_cmd() {
++        Ok(c) => c,
++        Err(e) => {
++            log(&format!("off: {}", e.to_string()));
++            return false;
++        }
++    };
++    let d = dir(&cmd);
++    // The first link only leaves an empty directory. An output that is linked again is worth a record.
++    if std::fs::create_dir(&d).is_ok() {
++        log("first link");
++        return false;
++    }
++    let lock = File::options().write(true).create(true).truncate(false).open(d.join("lock"));
++    // An earlier link may still be writing its record. The descriptor, and so the lock, stays with
++    // this process and its children until the last one ends.
++    let Ok(lock) = lock.map(std::os::fd::IntoRawFd::into_raw_fd) else {
++        return false;
++    };
++    let start = Instant::now();
++    // Safety: plain flock on an open descriptor.
++    while unsafe { libc::flock(lock, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
++        if start.elapsed() > LOCK_WAIT {
++            log("off: an earlier link is still being recorded");
++            return false;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(1));
++    }
++    let start = Instant::now();
++    // A damaged record must end in a full link, whatever it makes the code below do.
++    let hook = std::panic::take_hook();
++    std::panic::set_hook(Box::new(|_| {}));
++    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| patch(&cmd)))
++        .unwrap_or_else(|_| Err(crate::error!("the record is damaged")));
++    std::panic::set_hook(hook);
++    match result {
++        Ok(msg) => {
++            log(&format!("patched in {:.2} ms: {msg}", start.elapsed().as_secs_f64() * 1e3));
++            return true;
++        }
++        Err(e) => log(&format!("full link: {}", e.to_string())),
++    }
++    let slack = d.join("slack.o");
++    let _ = std::fs::remove_file(d.join("state"));
++    if std::fs::write(&slack, slack_object()).is_err() {
++        return false;
++    }
++    // The C runtime's last object ends the unwind table, so stay in front of it.
++    let first = args.common().inputs.iter().position(
++        |i| matches!(&i.spec, crate::args::InputSpec::File(p) if **p == *cmd.locals[0].1),
++    );
++    args.common_mut().inputs.insert(first.unwrap_or(0), crate::args::Input {
++        spec: crate::args::InputSpec::File(slack.into_boxed_path()),
++        search_first: None,
++        modifiers: Default::default(),
++    });
++    ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
++    true_or_log(PLAN.lock().map(|mut p| *p = Some((cmd, Collected::default()))).is_ok());
++    false
++}
++
++fn true_or_log(ok: bool) {
++    if !ok {
++        log("internal lock failure");
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Slack
++
++fn slack_object() -> Vec<u8> {
++    let mut data: Vec<Vec<u8>> = SLACK.iter().map(|&n| vec![0; n]).collect();
++    data[TEXT].fill(0xcc);
++    let last = SLACK[DSTR] - 1;
++    data[DSTR][..last].fill(b'-');
++    // Unit header plus one entry whose only attribute is a block that spans the gap.
++    let ab = [1, 0x11, 0, 0xff, 0x7f, 0x04, 0, 0, 0];
++    data[DABBREV][..ab.len()].copy_from_slice(&ab);
++    let mut info_rel = Vec::new();
++    for sec in [DLINE, DARANGES] {
++        let n = data[sec].len();
++        filler(sec, &mut data[sec], n, 0);
++    }
++    for i in 0..=DUMMIES {
++        let n = if i < DUMMIES { 16 } else { SLACK[DINFO] - i * 16 };
++        filler(DINFO, &mut data[DINFO][i * 16..], n, 0);
++        info_rel.push((i as u64 * 16 + 6, R_32, 1 + DABBREV, 0i64));
++    }
++    let ranges_rel = vec![(6u64, R_32, 1 + DINFO, 0i64)];
++    let mut eh = Vec::new();
++    let mut eh_rel = Vec::new();
++    eh.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 1, b'z', b'R', 0, 1, 0x78, 16, 1, 0x1b, 12, 7, 8, 0x90, 1, 0, 0]);
++    for i in 0..SLACK_FDES {
++        let at = eh.len();
++        eh.extend_from_slice(&20u32.to_le_bytes());
++        eh.extend_from_slice(&(at as u32 + 4).to_le_bytes());
++        eh.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
++        eh_rel.push((at as u64 + 8, R_PC32, 1 + TEXT, i as i64));
++    }
++    let at = eh.len();
++    let n = SLACK[EH];
++    eh.resize(at + n, 0);
++    filler(EH, &mut eh[at..], n, 0);
++    data[EH] = eh;
++    let ro_rel = vec![(0u64, R_64, 1 + TEXT, 0i64); SLACK_RELATIVE];
++
++    let rel = [(DINFO, info_rel), (DARANGES, ranges_rel), (EH, eh_rel), (RELRO, ro_rel)];
++    let mut names = vec![0u8];
++    let mut file = vec![0u8; 64];
++    let mut sh: Vec<[u64; 10]> = vec![[0; 10]];
++    let add_name = |names: &mut Vec<u8>, n: &str| {
++        let at = names.len() as u64;
++        names.extend_from_slice(n.as_bytes());
++        names.push(0);
++        at
++    };
++    let put = |file: &mut Vec<u8>, d: &[u8]| {
++        file.resize(file.len().next_multiple_of(16), 0);
++        let at = file.len() as u64;
++        file.extend_from_slice(d);
++        at
++    };
++    for (i, d) in data.iter().enumerate() {
++        let (ty, flags, align, suffix) = match i {
++            TEXT => (1, SHF_ALLOC | SHF_EXEC | SHF_RETAIN, 16, ".slack"),
++            1 => (1, SHF_ALLOC | SHF_RETAIN, 16, ".slack"),
++            2 => (1, SHF_ALLOC | SHF_RETAIN, 4, ".slack"),
++            RELRO | DATA => (1, SHF_ALLOC | SHF_WRITE | SHF_RETAIN, 16, ".slack"),
++            BSS => (8, SHF_ALLOC | SHF_WRITE | SHF_RETAIN, 16, ".slack"),
++            EH => (1, SHF_ALLOC, 8, ""),
++            DSTR => (1, SHF_MERGE | SHF_STRINGS, 1, ""),
++            _ => (1, 0, 1, ""),
++        };
++        let n = add_name(&mut names, &format!("{}{suffix}", OUT[i]));
++        let at = if i == BSS { file.len() as u64 } else { put(&mut file, d) };
++        let ent = u64::from(i == DSTR);
++        sh.push([n, ty, flags, 0, at, d.len() as u64, 0, 0, align, ent]);
++    }
++    let symtab_index = 1 + NSEC + rel.len();
++    for (sec, rs) in &rel {
++        let mut b = Vec::new();
++        for (off, ty, sym, add) in rs {
++            b.extend_from_slice(&off.to_le_bytes());
++            b.extend_from_slice(&ty.to_le_bytes());
++            b.extend_from_slice(&(*sym as u32).to_le_bytes());
++            b.extend_from_slice(&add.to_le_bytes());
++        }
++        let n = add_name(&mut names, &format!(".rela{}", OUT[*sec]));
++        let at = put(&mut file, &b);
++        sh.push([n, 4, 0x40, 0, at, b.len() as u64, symtab_index as u64, 1 + *sec as u64, 8, 24]);
++    }
++    let mut syms = vec![0u8; 24];
++    for i in 0..NSEC {
++        let mut s = [0u8; 24];
++        s[4] = 3;
++        s[6..8].copy_from_slice(&(1 + i as u16).to_le_bytes());
++        syms.extend_from_slice(&s);
++    }
++    let n = add_name(&mut names, ".symtab");
++    let at = put(&mut file, &syms);
++    sh.push([n, 2, 0, 0, at, syms.len() as u64, symtab_index as u64 + 1, 1 + NSEC as u64, 8, 24]);
++    let n = add_name(&mut names, ".strtab");
++    let at = put(&mut file, &[0]);
++    sh.push([n, 3, 0, 0, at, 1, 0, 0, 1, 0]);
++    let n = add_name(&mut names, ".shstrtab");
++    let at = put(&mut file, &names);
++    sh.push([n, 3, 0, 0, at, names.len() as u64, 0, 0, 1, 0]);
++    let mut b = Vec::new();
++    for s in &sh {
++        for (i, v) in s.iter().enumerate() {
++            if matches!(i, 0 | 1 | 6 | 7) {
++                b.extend_from_slice(&(*v as u32).to_le_bytes());
++            } else {
++                b.extend_from_slice(&v.to_le_bytes());
++            }
++        }
++    }
++    let shoff = put(&mut file, &b);
++    file[..16].copy_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
++    file[16..18].copy_from_slice(&1u16.to_le_bytes());
++    file[18..20].copy_from_slice(&62u16.to_le_bytes());
++    file[20] = 1;
++    file[40..48].copy_from_slice(&shoff.to_le_bytes());
++    file[52..54].copy_from_slice(&64u16.to_le_bytes());
++    file[58..60].copy_from_slice(&64u16.to_le_bytes());
++    file[60..62].copy_from_slice(&(sh.len() as u16).to_le_bytes());
++    file[62..64].copy_from_slice(&(sh.len() as u16 - 1).to_le_bytes());
++    file
++}
++
++/// Describes `n` unused bytes at the start of `out` so that sequential readers step over them.
++fn filler(sec: usize, out: &mut [u8], n: usize, target: u32) {
++    let mut h = Vec::with_capacity(32);
++    h.extend_from_slice(&(n as u32 - 4).to_le_bytes());
++    match sec {
++        EH => h.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0x78, 16, 0, 0, 0]),
++        DINFO => {
++            h.extend_from_slice(&[4, 0]);
++            h.extend_from_slice(&target.to_le_bytes());
++            h.extend_from_slice(&[8, 1]);
++            h.extend_from_slice(&(n as u32 - 16).to_le_bytes());
++        }
++        DLINE => {
++            h.extend_from_slice(&[4, 0]);
++            h.extend_from_slice(&8u32.to_le_bytes());
++            h.extend_from_slice(&[1, 1, 1, 0, 1, 1, 0, 0]);
++        }
++        DARANGES => {
++            h.extend_from_slice(&[2, 0]);
++            h.extend_from_slice(&target.to_le_bytes());
++            h.extend_from_slice(&[8, 0, 0, 0, 0, 0]);
++            h.resize(32, 0);
++        }
++        _ => return,
++    }
++    if sec == DLINE {
++        // Give the header the whole gap, so there is no line program to misread.
++        h[6..10].copy_from_slice(&(n as u32 - 10).to_le_bytes());
++    }
++    out[..h.len()].copy_from_slice(&h);
++}
++
++include!("inc_save.rs");
++include!("inc_patch.rs");
+diff --git a/libwild/src/inc_patch.rs b/libwild/src/inc_patch.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfefd6c8a51576f0c41a674c59656712f19000c0
+--- /dev/null
++++ b/libwild/src/inc_patch.rs
+@@ -0,0 +1,1540 @@
++// ---------------------------------------------------------------------------------------------
++// Replacing codegen units in the previous output
++
++struct Base {
++    map: MmapMut,
++    dirty: HashSet<usize>,
++}
++
++impl Base {
++    fn write(&mut self, off: u64, b: &[u8]) {
++        let off = off as usize;
++        self.map[off..off + b.len()].copy_from_slice(b);
++        self.touch(off, b.len());
++    }
++    fn touch(&mut self, off: usize, len: usize) {
++        if len > 0 {
++            for c in off / CHUNK..=(off + len - 1) / CHUNK {
++                self.dirty.insert(c);
++            }
++        }
++    }
++}
++
++/// An object that contributes sections to this link: a new codegen unit, or an object whose
++/// unused sections are needed now.
++struct New<'a> {
++    e: Elf<'a>,
++    /// Addresses of sections that are already in the output. Empty for a new unit.
++    prior: Vec<u64>,
++    library: bool,
++    /// Whether debug sections still have to be added.
++    whole: bool,
++    /// Hashes of global names, filled in when needed.
++    hashes: Vec<[u64; 2]>,
++    rel: Vec<usize>,
++    row: u32,
++    cgu: u64,
++    live: Vec<bool>,
++    addr: Vec<u64>,
++    eh: Vec<(usize, usize)>,
++    /// Name lookup result for each symbol, `usize::MAX` for purely local ones.
++    target: Vec<usize>,
++}
++
++impl New<'_> {
++    fn had(&self, i: usize) -> bool {
++        self.prior.get(i).is_some_and(|a| *a != NONE)
++    }
++    /// Address of a section, new or old.
++    fn at(&self, i: usize) -> u64 {
++        if self.had(i) { self.prior[i] } else { self.addr[i] }
++    }
++    fn hash(&mut self, i: usize) -> [u64; 2] {
++        if self.hashes[i][0] == 0 {
++            let s = self.e.sym(i);
++            if s.info >> 4 != 0 {
++                self.hashes[i] = h128(self.e.name(&s));
++            }
++        }
++        self.hashes[i]
++    }
++    /// Which output section a section goes to, if it takes part in this link.
++    fn class(&self, i: usize) -> Result<Option<usize>> {
++        if self.had(i) {
++            return Ok(None);
++        }
++        match classify(&self.e.sh[i]) {
++            Ok(Class::Out(s)) => Ok(Some(s)),
++            Ok(Class::Skip) => Ok(None),
++            Err(_) if !self.whole && !self.live[i] => Ok(None),
++            Err(e) => Err(e),
++        }
++    }
++}
++
++fn unwind_edges(n: &New) -> HashMap<usize, Vec<usize>> {
++    let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
++    for i in 0..n.e.sh.len() {
++        if n.e.sh[i].name != b".eh_frame" || n.rel[i] == 0 {
++            continue;
++        }
++        let d = n.e.data(i);
++        let mut rs = n.e.relas(n.rel[i]).peekable();
++        let mut p = 0;
++        while p + 8 <= d.len() && r32(d, p) != 0 {
++            let end = p + 4 + r32(d, p) as usize;
++            let mut owner = None;
++            while let Some(r) = rs.next_if(|r| (r.off as usize) < end) {
++                let s = n.e.sym(r.sym);
++                if s.shndx == 0 || r32(d, p + 4) == 0 {
++                    continue;
++                }
++                if r.off as usize == p + 8 {
++                    owner = Some(s.shndx as usize);
++                } else if let Some(o) = owner {
++                    m.entry(o).or_default().push(s.shndx as usize);
++                }
++            }
++            p = end;
++        }
++    }
++    m
++}
++
++fn release(free: &mut Vec<Free>, sec: u64, addr: u64, size: u64) {
++    if size == 0 {
++        return;
++    }
++    let mut n = Free { addr, size, sec };
++    free.retain(|f| {
++        if f.sec == sec && f.addr + f.size == n.addr {
++            n = Free { addr: f.addr, size: f.size + n.size, sec };
++            false
++        } else if f.sec == sec && n.addr + n.size == f.addr {
++            n.size += f.size;
++            false
++        } else {
++            true
++        }
++    });
++    free.push(n);
++}
++
++fn take(
++    free: &mut Vec<Free>,
++    sec: u64,
++    size: u64,
++    align: u64,
++    at: Option<u64>,
++) -> Option<u64> {
++    let gap = min_gap(sec as usize);
++    let fits = |f: &Free, a: u64| {
++        let (before, after) =
++            (a.checked_sub(f.addr)?, (f.addr + f.size).checked_sub(a + size)?);
++        ((before == 0 || before >= gap) && (after == 0 || after >= gap)).then_some(())
++    };
++    let mut best: Option<(usize, u64)> = None;
++    for (i, f) in free.iter().enumerate().filter(|(_, f)| f.sec == sec) {
++        let a = at.unwrap_or_else(|| f.addr.next_multiple_of(align));
++        if a % align == 0
++            && fits(f, a).is_some()
++            && best.is_none_or(|(b, _)| f.size < free[b].size)
++        {
++            best = Some((i, a));
++        }
++    }
++    let (i, a) = best?;
++    let f = free.swap_remove(i);
++    if a > f.addr {
++        free.push(Free { addr: f.addr, size: a - f.addr, sec });
++    }
++    if f.addr + f.size > a + size {
++        free.push(Free { addr: a + size, size: f.addr + f.size - a - size, sec });
++    }
++    Some(a)
++}
++
++fn check_identity(cmd: &Cmd, ident: &str) -> Result {
++    let mut it = ident.splitn(3, '\0');
++    if it.next() != Some(&*cmd.key) {
++        bail!("command line, directory or linker changed");
++    }
++    let mut hashes = it.next().context("damaged state")?.lines();
++    for t in &cmd.temps {
++        if hashes.next() != Some(&*blake3::hash(&std::fs::read(t)?).to_hex()) {
++            bail!("{} changed", t.display());
++        }
++    }
++    for l in it.next().context("damaged state")?.lines() {
++        let (p, id) = l.rsplit_once('\t').context("damaged state")?;
++        if file_id(Path::new(p)) != id {
++            bail!("{p} changed");
++        }
++    }
++    Ok(())
++}
++
++fn patch(cmd: &Cmd) -> Result<String> {
++    let t0 = Instant::now();
++    let mut marks: Vec<(&str, f64)> = Vec::new();
++    let mut mark = |n| marks.push((n, t0.elapsed().as_secs_f64() * 1e3));
++    let d = dir(cmd);
++    let Ok(f) = File::options().read(true).write(true).open(d.join("state")) else {
++        bail!("no state");
++    };
++    // Safety: the file is private to the linker and locked.
++    let map = unsafe { MmapMut::map_mut(&f)? };
++    if map.len() < 4096 {
++        bail!("damaged state");
++    }
++    let mut st = State { map };
++    let head = *st.head();
++    if head.magic != MAGIC || head.dirty != 0 {
++        bail!("state is incomplete");
++    }
++    let n = st.len(T_IDENT);
++    let ident = std::str::from_utf8(&st.table::<u8>(T_IDENT)[..n])?;
++    check_identity(cmd, ident)?;
++    let base_path = ["base", "copy"]
++        .map(|n| d.join(n))
++        .into_iter()
++        .find(|p| raw_id(p).is_ok_and(|i| i == head.base && i[5] == 1))
++        .context("private copy changed")?;
++    mark("identity");
++
++    let nobj = st.len(T_OBJ);
++    let objs = st.table::<ObjRow>(T_OBJ);
++    let recorded: HashMap<u64, [u8; 32]> =
++        objs[..nobj].iter().filter(|o| o.alive == UNIT).map(|o| (o.name, o.hash)).collect();
++    // The content of every unit is compared, but only changed ones are kept.
++    let next = std::sync::atomic::AtomicUsize::new(0);
++    let work = || -> Result<Vec<(usize, Vec<u8>, [u8; 32])>> {
++        let (mut r, mut b) = (Vec::new(), Vec::new());
++        while let Some((name, p)) =
++            cmd.locals.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
++        {
++            b.clear();
++            std::io::Read::read_to_end(&mut File::open(p)?, &mut b)?;
++            let h = *blake3::hash(&b).as_bytes();
++            if recorded.get(&h64(name.as_bytes())) != Some(&h) {
++                let i = cmd.locals.iter().position(|l| l.1 == *p).unwrap();
++                r.push((i, std::mem::take(&mut b), h));
++            }
++        }
++        Ok(r)
++    };
++    let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
++    let parts: Vec<Result<Vec<_>>> = std::thread::scope(|s| {
++        let hs: Vec<_> = (1..n).map(|_| s.spawn(work)).collect();
++        let first = work();
++        std::iter::once(first).chain(hs.into_iter().map(|h| h.join().unwrap())).collect()
++    });
++    let mut files = Vec::new();
++    for p in parts {
++        files.extend(p?);
++    }
++    files.sort_unstable_by_key(|f| f.0);
++    mark("read units");
++
++    let mut by_name: HashMap<u64, usize> =
++        (0..nobj).filter(|&i| objs[i].alive == UNIT).map(|i| (objs[i].name, i)).collect();
++    let mut news: Vec<New> = Vec::new();
++    let mut dropped: HashSet<u32> = HashSet::new();
++    let changed: HashSet<usize> = files.iter().map(|f| f.0).collect();
++    for (i, (name, _)) in cmd.locals.iter().enumerate() {
++        if let Some(old) = by_name.remove(&h64(name.as_bytes()))
++            && changed.contains(&i)
++        {
++            dropped.insert(old as u32);
++        }
++    }
++    for (i, b, h) in &files {
++        let cgu = h64(cmd.locals[*i].0.as_bytes());
++        let row = nobj + news.len();
++        st.set_len(T_OBJ, row + 1)?;
++        objs[row] = ObjRow { name: cgu, hash: *h, alive: GONE, ..Default::default() };
++        let e = Elf::parse(b)?;
++        let n = e.sh.len();
++        news.push(New {
++            prior: Vec::new(),
++            library: false,
++            whole: true,
++            hashes: vec![[0; 2]; e.nsyms()],
++            rel: e.rela_index()?,
++            target: vec![usize::MAX; e.nsyms()],
++            e,
++            row: row as u32,
++            cgu,
++            live: vec![false; n],
++            addr: vec![NONE; n],
++            eh: Vec::new(),
++        });
++    }
++    let fresh_units = news.len();
++    dropped.extend(by_name.values().map(|&i| i as u32));
++    st.set_len(T_OBJ, nobj)?;
++
++    let syms = st.table::<Sym>(T_SYM);
++    let refs = st.table::<Ref>(T_REF);
++    let n = st.len(T_KNOWN);
++    let known = &st.table::<u64>(T_KNOWN)[..n];
++    let alive = |src: u32| {
++        src == u32::MAX || (objs[src as usize].alive == UNIT && !dropped.contains(&src))
++    };
++
++    // Names that the dropped units defined.
++    let mut old_defs: HashMap<usize, u64> = HashMap::new();
++    let mut used = 0;
++    for (i, s) in syms.iter().enumerate() {
++        if s.h[0] != 0 {
++            used += 1;
++            if s.obj != u32::MAX && dropped.contains(&s.obj) {
++                old_defs.insert(i, s.value);
++            }
++        }
++    }
++
++    // Names that the new units define or need.
++    let mut fresh: HashMap<[u64; 2], (usize, usize)> = HashMap::new();
++    for (k, n) in news.iter_mut().enumerate() {
++        for i in 1..n.target.len() {
++            let s = n.e.sym(i);
++            if s.shndx == 0xffff || s.shndx == 0xfff2 {
++                bail!("unsupported symbol section");
++            }
++            if s.info & 15 == 6 && s.shndx != 0 || s.info & 15 == 10 {
++                bail!("thread-local or indirect definition");
++            }
++            if s.info >> 4 == 0 {
++                continue;
++            }
++            let name = n.e.name(&s);
++            let h = n.hash(i);
++            if s.shndx == 0 {
++                continue;
++            }
++            let weak = s.info >> 4 == 2;
++            match find_sym(syms, h) {
++                Some(x) if weak && syms[x].kind == LIVE && !old_defs.contains_key(&x) => continue,
++                Some(x) if old_defs.contains_key(&x) || syms[x].kind == DEAD => {}
++                Some(_) => bail!("{} is defined twice", String::from_utf8_lossy(name)),
++                None if known.binary_search(&h64(name)).is_ok() => {
++                    bail!("{} is also known elsewhere", String::from_utf8_lossy(name))
++                }
++                None => {}
++            }
++            if let Some(o) = fresh.insert(h, (k, i)) {
++                if weak {
++                    fresh.insert(h, o);
++                } else {
++                    bail!("{} is defined twice", String::from_utf8_lossy(name));
++                }
++            }
++        }
++    }
++    if used + fresh.len() > syms.len() * 3 / 4 {
++        bail!("name table is full");
++    }
++    mark("names");
++
++    // Merged sections of dropped units stay, so weak names inside them stay valid as well.
++    let merged = |e: &Elf, i: usize| e.sh[i].name.starts_with(b".debug_gdb_scripts");
++
++    // Reachability inside the new units.
++    let mut work: Vec<(usize, usize)> = Vec::new();
++    for (k, n) in news.iter().enumerate() {
++        for i in 0..n.e.sh.len() {
++            if let Some(sec) = n.class(i)?
++                && n.e.sh[i].flags & SHF_RETAIN != 0
++                && sec < EH
++            {
++                work.push((k, i));
++            }
++        }
++    }
++    for (h, &(k, i)) in &fresh {
++        if let Some(x) = find_sym(syms, *h) {
++            let mut r = syms[x].head;
++            while r != u32::MAX {
++                let e = refs[r as usize];
++                if alive(e.src) {
++                    work.push((k, news[k].e.sym(i).shndx as usize));
++                    break;
++                }
++                r = e.next;
++            }
++            if syms[x].flags & PINNED != 0 {
++                work.push((k, news[k].e.sym(i).shndx as usize));
++            }
++        }
++    }
++    // A function keeps its unwind entry, which keeps its exception table.
++    let mut fdes: Vec<_> = news.iter().map(unwind_edges).collect();
++    let mut extended: HashMap<u32, usize> = HashMap::new();
++    let naddr = st.len(T_ADDR);
++    let addrs = st.table::<u64>(T_ADDR);
++    let np = st.len(T_PATHS);
++    let paths: Vec<&str> =
++        std::str::from_utf8(&st.table::<u8>(T_PATHS)[..np])?.lines().collect();
++    while let Some((k, i)) = work.pop() {
++        if i == 0 || i >= 0xff00 || news[k].live[i] || news[k].had(i) {
++            continue;
++        }
++        news[k].live[i] = true;
++        if let Some(v) = fdes[k].get(&i) {
++            work.extend(v.iter().map(|&j| (k, j)));
++        }
++        if news[k].rel[i] == 0 {
++            continue;
++        }
++        for r in news[k].e.relas(news[k].rel[i]) {
++            let s = news[k].e.sym(r.sym);
++            if s.info >> 4 == 0 {
++                work.push((k, s.shndx as usize));
++                continue;
++            }
++            let h = news[k].hash(r.sym);
++            if let Some(&(k2, i2)) = fresh.get(&h) {
++                work.push((k2, news[k2].e.sym(i2).shndx as usize));
++                continue;
++            }
++            let Some(x) = find_sym(syms, h).filter(|&x| syms[x].kind == UNUSED) else {
++                continue;
++            };
++            let d = syms[x].def;
++            if dropped.contains(&d) {
++                continue;
++            }
++            let k2 = match extended.get(&d) {
++                Some(&k2) => k2,
++                None => {
++                    let o = objs[d as usize];
++                    let data: &[u8] = if o.alive == UNIT {
++                        let u = cmd.locals.iter().position(|l| h64(l.0.as_bytes()) == o.name);
++                        let b = std::fs::read(&cmd.locals[u.context("unit is missing")?].1)?;
++                        if *blake3::hash(&b).as_bytes() != o.hash {
++                            bail!("a unit changed while linking");
++                        }
++                        b.leak()
++                    } else {
++                        let p = paths[o.file as usize];
++                        if !p.ends_with(".rlib") {
++                            bail!("{p} is not a Rust library");
++                        }
++                        // Safety: the file's identity was checked. The mapping is leaked, since
++                        // this process ends right after the link.
++                        let m = Box::leak(Box::new(unsafe { Mmap::map(&File::open(p)?)? }));
++                        &m[o.start as usize..o.end as usize]
++                    };
++                    let e = Elf::parse(data)?;
++                    let n = e.sh.len();
++                    let from = o.secs as usize;
++                    let prior = addrs[from..from + o.nsec as usize].to_vec();
++                    news.push(New {
++                        library: o.alive == LIBRARY,
++                        whole: prior.is_empty(),
++                        prior: if prior.is_empty() { vec![NONE; n] } else { prior },
++                        hashes: vec![[0; 2]; e.nsyms()],
++                        rel: e.rela_index()?,
++                        target: vec![usize::MAX; e.nsyms()],
++                        e,
++                        row: d,
++                        cgu: if o.alive == UNIT { o.name } else { u64::from(d) + 1 },
++                        live: vec![false; n],
++                        addr: vec![NONE; n],
++                        eh: Vec::new(),
++                    });
++                    let k2 = news.len() - 1;
++                    fdes.push(unwind_edges(&news[k2]));
++                    extended.insert(d, k2);
++                    if news[k2].whole {
++                        for j in 0..n {
++                            if news[k2].e.sh[j].flags & SHF_RETAIN != 0 && news[k2].class(j)?.is_some() {
++                                work.push((k2, j));
++                            }
++                        }
++                    }
++                    k2
++                }
++            };
++            work.push((k2, news[k2].e.sym(syms[x].index as usize).shndx as usize));
++        }
++    }
++    // Names in library sections that join the output.
++    let mut joined: Vec<(usize, usize, usize)> = Vec::new();
++    for k in fresh_units..news.len() {
++        for i in 1..news[k].e.nsyms() {
++            let s = news[k].e.sym(i);
++            if s.info >> 4 == 0
++                || s.shndx == 0
++                || s.shndx >= 0xff00
++                || !news[k].live[s.shndx as usize]
++            {
++                continue;
++            }
++            let h = news[k].hash(i);
++            match find_sym(syms, h) {
++                Some(x) if syms[x].kind == UNUSED && syms[x].def == news[k].row => {
++                    if fresh.contains_key(&h) {
++                        bail!("a library name is defined twice");
++                    }
++                    joined.push((x, k, i));
++                }
++                Some(x) if s.info >> 4 == 2 && syms[x].kind == LIVE => {}
++                _ => bail!("{} joined unexpectedly", String::from_utf8_lossy(news[k].e.name(&s))),
++            }
++        }
++    }
++    for n in &mut news {
++        for i in 0..n.e.sh.len() {
++            let live = match n.class(i)? {
++                None => false,
++                Some(EH) => false,
++                Some(sec) if sec > EH => n.whole,
++                Some(_) => n.live[i],
++            };
++            n.live[i] = live;
++        }
++    }
++    mark("reach");
++
++    // Placement. Release everything first so that a grown section can absorb its own gap.
++    let nfree = st.len(T_FREE);
++    let mut free = st.table::<Free>(T_FREE)[..nfree].to_vec();
++    let nslot = st.len(T_SLOT);
++    let slots = st.table::<Slot>(T_SLOT);
++    let mut old: HashMap<(u32, u64), Vec<Slot>> = HashMap::new();
++    let mut keep: Vec<Slot> = Vec::with_capacity(nslot + 1024);
++    let mut gone: Vec<Slot> = Vec::new();
++    let mut nspots = naddr;
++    for s in &slots[..nslot] {
++        if dropped.contains(&s.obj) {
++            release(&mut free, u64::from(s.sec), s.addr, s.size);
++            old.entry((s.sec, s.name)).or_default().push(*s);
++            gone.push(*s);
++        } else {
++            keep.push(*s);
++        }
++    }
++    let mut eh_size = vec![0u64; news.len()];
++    let mut todo: Vec<(usize, usize, usize, u64, u64, u64)> = Vec::new();
++    for (k, n) in news.iter_mut().enumerate() {
++        let mut seen: HashMap<&[u8], u64> = HashMap::new();
++        let mut eh_index = None;
++        for i in 0..n.e.sh.len() {
++            let s = n.e.sh[i];
++            let ord = seen.entry(s.name).or_default();
++            let ordinal = *ord;
++            *ord += 1;
++            let Some(sec) = n.class(i)? else { continue };
++            if sec == EH {
++                if eh_index.replace(i).is_some() {
++                    bail!("two unwind sections");
++                }
++                let d = n.e.data(i);
++                let first: HashMap<u64, usize> = if n.rel[i] == 0 {
++                    HashMap::new()
++                } else {
++                    n.e.relas(n.rel[i]).map(|r| (r.off, r.sym)).collect()
++                };
++                let mut p = 0;
++                while p + 8 <= d.len() && r32(d, p) != 0 {
++                    let len = 4 + r32(d, p) as usize;
++                    let want = r32(d, p + 4) == 0
++                        || first
++                            .get(&(p as u64 + 8))
++                            .is_some_and(|&y| n.live[n.e.sym(y).shndx as usize]);
++                    if want {
++                        n.eh.push((p, len));
++                        eh_size[k] += len as u64;
++                    }
++                    p += len;
++                }
++                if n.eh.iter().all(|&(p, _)| r32(d, p + 4) == 0) {
++                    n.eh.clear();
++                    eh_size[k] = 0;
++                }
++                todo.push((k, i, EH, eh_size[k], 4, slot_name(n.cgu, EH, &s, 0)));
++            } else if n.live[i] && sec != DSTR {
++                todo.push((k, i, sec, s.size as u64, s.align, slot_name(n.cgu, sec, &s, ordinal)));
++            }
++        }
++    }
++    let mut kept = 0;
++    let mut placed = vec![false; todo.len()];
++    for pass in 0..2 {
++        for (t, &(k, i, sec, size, align, name)) in todo.iter().enumerate() {
++            if placed[t] {
++                continue;
++            }
++            let a = if size == 0 {
++                Some(head_addr(&free, sec, align))
++            } else if pass == 0 {
++                let c = old.get_mut(&(sec as u32, name));
++                c.and_then(|v| {
++                    let o = v.first().copied()?;
++                    let a = take(&mut free, sec as u64, size, align, Some(o.addr))?;
++                    v.remove(0);
++                    kept += 1;
++                    Some(a)
++                })
++            } else {
++                Some(take(&mut free, sec as u64, size, align, None).with_context(|| {
++                    format!("no room for {size} bytes in {}", OUT[sec])
++                })?)
++            };
++            let Some(a) = a else { continue };
++            placed[t] = true;
++            news[k].addr[i] = a;
++            if size > 0 {
++                keep.push(Slot { name, addr: a, size, obj: news[k].row, sec: sec as u32 });
++            }
++        }
++    }
++    mark("place");
++
++    // Addresses of all names.
++    let value_of = |k: usize, i: usize| -> Result<u64> {
++        let s = news[k].e.sym(i);
++        let a = news[k].addr[s.shndx as usize];
++        Ok(if a == NONE { NONE } else { a + s.value })
++    };
++    let mut moved: Vec<(usize, u64, u64)> = Vec::new();
++    let mut renewed: Vec<(usize, u64, bool)> = Vec::new();
++    let mut added: Vec<Sym> = Vec::new();
++    for (&x, &v) in &old_defs {
++        let s = syms[x];
++        let nv = match fresh.get(&s.h) {
++            Some(&(k, i)) if merged(&news[k].e, news[k].e.sym(i).shndx as usize) => v,
++            Some(&(k, i)) => value_of(k, i)?,
++            None => NONE,
++        };
++        if nv == v && fresh.contains_key(&s.h) {
++            continue;
++        }
++        if v == NONE || nv == NONE {
++            // Only a name that nothing else uses can appear or disappear.
++            let mut r = s.head;
++            while r != u32::MAX {
++                let e = refs[r as usize];
++                if alive(e.src) {
++                    bail!("another unit uses a name that appeared or disappeared");
++                }
++                r = e.next;
++            }
++            if s.flags & PINNED != 0 && v != NONE {
++                bail!("a name with outside uses disappeared");
++            }
++            renewed.push((x, nv, fresh.contains_key(&s.h)));
++            continue;
++        }
++        if s.flags & PINNED != 0 || s.kind != LIVE {
++            bail!("a name with outside uses moved");
++        }
++        moved.push((x, v, nv));
++    }
++    for (h, &(k, i)) in &fresh {
++        let v = value_of(k, i)?;
++        if find_sym(syms, *h).is_none_or(|x| syms[x].kind == DEAD) {
++            added.push(Sym {
++                h: *h,
++                value: v,
++                def: news[k].row,
++                index: i as u32,
++                obj: news[k].row,
++                head: u32::MAX,
++                kind: if v == NONE { UNUSED } else { LIVE },
++                ..Default::default()
++            });
++        }
++    }
++
++    // Writing through a map on a full disk ends the process without a message, a full link explains itself.
++    let mut fs = unsafe { std::mem::zeroed::<libc::statvfs>() };
++    // Safety: the descriptor is open and the structure outlives the call.
++    if unsafe { libc::fstatvfs(std::os::fd::AsRawFd::as_raw_fd(&f), &raw mut fs) } != 0
++        || fs.f_bavail as u64 * fs.f_frsize as u64 <= 8 << 20
++    {
++        bail!("the disk is almost full");
++    }
++
++    // From here on the private copy and the state are being changed.
++    st.head().dirty = 1;
++    let bf = File::options().read(true).write(true).open(&base_path)?;
++    // Safety: the private copy is only used under the state lock.
++    let map = unsafe { MmapMut::map_mut(&bf)? };
++    let copy = {
++        // The section table moves, so keep an unchanging view of the headers.
++        let e = Elf::parse(&map)?;
++        let sh: Vec<(Vec<u8>, Sh<'static>)> =
++            e.sh.iter().map(|s| (s.name.to_vec(), Sh { name: b"", ..*s })).collect();
++        sh
++    };
++    let find = |n: &str| {
++        copy.iter()
++            .position(|s| s.0 == n.as_bytes())
++            .map(|i| (i, copy[i].1))
++            .with_context(|| format!("output has no {n}"))
++    };
++    let out = Out::new(&Elf::parse(&map)?);
++    let mut base = Base { map, dirty: HashSet::new() };
++
++    for (x, _, nv) in &moved {
++        syms[*x].value = *nv;
++    }
++    for &(x, v, defined) in &renewed {
++        syms[x].kind = match (defined, v) {
++            (false, _) => DEAD,
++            (_, NONE) => UNUSED,
++            _ => LIVE,
++        };
++        syms[x].value = v;
++        syms[x].obj = u32::MAX;
++        syms[x].got = 0;
++    }
++    for &(x, k, i) in &joined {
++        syms[x].kind = LIVE;
++        syms[x].value = value_of(k, i)?;
++    }
++    for a in added {
++        match find_sym(syms, a.h) {
++            Some(x) => {
++                let (name, h) = (syms[x].name, syms[x].head);
++                syms[x] = Sym { name, head: h, ..a };
++            }
++            None => {
++                insert_sym(syms, a);
++            }
++        }
++    }
++    for &d in &dropped {
++        objs[d as usize].alive = GONE;
++    }
++    st.set_len(T_OBJ, nobj + fresh_units)?;
++    for (h, &(k, i)) in &fresh {
++        if let Some(x) = find_sym(syms, *h)
++            && matches!(syms[x].kind, LIVE | UNUSED)
++            && (syms[x].obj == u32::MAX || objs[syms[x].obj as usize].alive == GONE)
++        {
++            syms[x].obj = news[k].row;
++            syms[x].def = news[k].row;
++            syms[x].index = i as u32;
++        }
++    }
++    for (k, n) in news.iter().enumerate() {
++        let o = &mut objs[n.row as usize];
++        if k < fresh_units {
++            o.alive = UNIT;
++        }
++        if o.nsec == 0 {
++            (o.secs, o.nsec) = (nspots as u64, n.addr.len() as u32);
++            nspots += n.addr.len();
++            st.set_len(T_ADDR, nspots)?;
++            addrs[nspots - n.addr.len()..nspots].copy_from_slice(&n.addr);
++        } else {
++            for (i, a) in n.addr.iter().enumerate().filter(|(_, a)| **a != NONE) {
++                addrs[o.secs as usize + i] = *a;
++            }
++        }
++    }
++
++    // Other units that refer to names that moved. Each old value is checked before it changes.
++    let mut rela_fix: HashMap<u64, (u64, u64)> = HashMap::new();
++    let mut patched = 0;
++    for &(x, old_v, new_v) in &moved {
++        let s = syms[x];
++        if s.got != 0 {
++            rela_fix.insert(s.got, (old_v, new_v));
++        }
++        let mut r = s.head;
++        while r != u32::MAX {
++            let e = refs[r as usize];
++            r = e.next;
++            if e.src != u32::MAX && objs[e.src as usize].alive == GONE {
++                continue;
++            }
++            patched += 1;
++            let at = e.off as usize;
++            let add = e.addend as u64;
++            match e.ty {
++                R_64 if e.pad == 0 => {
++                    rela_fix.insert(e.place, (old_v.wrapping_add(add), new_v.wrapping_add(add)));
++                }
++                R_64 => {
++                    if r64(&base.map, at) != old_v.wrapping_add(add) {
++                        bail!("unexpected debug address");
++                    }
++                    base.write(e.off, &new_v.wrapping_add(add).to_le_bytes());
++                }
++                R_PC32 | R_PLT32 | R_GOTPCREL | R_GOTPCRELX | R_REX_GOTPCRELX => {
++                    let have = r32(&base.map, at);
++                    let direct = |v: u64| v.wrapping_add(add).wrapping_sub(e.place) as u32;
++                    if have == direct(old_v) {
++                        base.write(e.off, &direct(new_v).to_le_bytes());
++                    } else if s.got == 0 || have != direct(s.got) {
++                        bail!("unexpected code reference");
++                    }
++                }
++                t => bail!("relocation {t} to a name that moved"),
++            }
++        }
++    }
++    mark("other units");
++
++    // Contents of the new units.
++    let mut nref = st.len(T_REF);
++    let strs = st.table::<Str>(T_STR);
++    let mut rel_new: Vec<(u64, u64)> = Vec::new();
++    let mut hdr_new: Vec<(i32, i32)> = Vec::new();
++    let (_, hdr) = find(".eh_frame_hdr")?;
++    let mut n_str = 0;
++    for k in 0..news.len() {
++        for i in 1..news[k].target.len() {
++            let h = news[k].hash(i);
++            if h[0] != 0 {
++                news[k].target[i] = find_sym(syms, h).unwrap_or(usize::MAX);
++            }
++        }
++        let n = &news[k];
++        let mut str_cache: HashMap<i64, u64> = HashMap::new();
++        for i in 0..n.e.sh.len() {
++            let Some(sec) = n.class(i)? else { continue };
++            let addr = n.addr[i];
++            if addr == NONE || sec == BSS || sec == EH && n.eh.is_empty() {
++                continue;
++            }
++            let s = n.e.sh[i];
++            let data = n.e.data(i);
++            // (input offset, output offset, length) of the pieces that are kept.
++            let mut pieces = vec![(0, 0, data.len())];
++            let mut buf;
++            if sec == EH {
++                pieces.clear();
++                buf = Vec::with_capacity(data.len());
++                let mut cies = HashMap::new();
++                for &(p, len) in &n.eh {
++                    let at = buf.len();
++                    pieces.push((p, at, len));
++                    buf.extend_from_slice(&data[p..p + len]);
++                    let id = r32(data, p + 4) as usize;
++                    if id == 0 {
++                        cies.insert(p, at);
++                    } else {
++                        let c = cies.get(&(p + 4 - id)).context("unwind entry without header")?;
++                        buf[at + 4..at + 8].copy_from_slice(&((at + 4 - c) as u32).to_le_bytes());
++                    }
++                }
++            } else {
++                buf = data.to_vec();
++            }
++            let tomb = u64::from(s.name == b".debug_ranges" || s.name == b".debug_loc");
++            let mut piece = 0;
++            let mut skip = false;
++            for r in (n.rel[i] != 0).then(|| n.e.relas(n.rel[i])).into_iter().flatten() {
++                if std::mem::take(&mut skip) {
++                    continue;
++                }
++                let ro = r.off as usize;
++                while piece < pieces.len() && ro >= pieces[piece].0 + pieces[piece].2 {
++                    piece += 1;
++                }
++                let Some(&(from, to, _)) = pieces.get(piece).filter(|p| ro >= p.0) else {
++                    continue;
++                };
++                let at = ro - from + to;
++                let place = addr + at as u64;
++                let y = n.e.sym(r.sym);
++                let x = n.target[r.sym];
++                let defined = y.shndx != 0 && y.shndx < 0xff00;
++                let own = if defined { n.at(y.shndx as usize) } else { NONE };
++                if sec >= DINFO {
++                    let v = if defined && n.e.sh[y.shndx as usize].name == b".debug_str" {
++                        let key = y.value as i64 + r.add;
++                        match str_cache.get(&key) {
++                            Some(v) => *v,
++                            None => {
++                                let t = cstr(n.e.data(y.shndx as usize), key as usize);
++                                let v = string(&mut base, &out, strs, &mut free, t, &mut n_str)?;
++                                str_cache.insert(key, v);
++                                v
++                            }
++                        }
++                    } else if own != NONE {
++                        own.wrapping_add(y.value).wrapping_add(r.add as u64)
++                    } else if x != usize::MAX && syms[x].kind == LIVE {
++                        syms[x].value.wrapping_add(r.add as u64)
++                    } else {
++                        tomb
++                    };
++                    match r.ty {
++                        R_64 => buf[at..at + 8].copy_from_slice(&v.to_le_bytes()),
++                        R_32 => buf[at..at + 4].copy_from_slice(&u32::try_from(v)?.to_le_bytes()),
++                        t => bail!("relocation {t} in {}", OUT[sec]),
++                    }
++                } else {
++                    let g = if x == usize::MAX { Sym::default() } else { syms[x] };
++                    let name = || String::from_utf8_lossy(n.e.name(&y)).into_owned();
++                    let sv = if x != usize::MAX && !matches!(g.kind, UNUSED | DEAD) {
++                        g.value
++                    } else if own != NONE {
++                        own.wrapping_add(y.value)
++                    } else {
++                        bail!("{} was not linked before", name());
++                    };
++                    let local = x == usize::MAX || g.kind == LIVE;
++                    let pc = |v: u64| -> Result<[u8; 4]> {
++                        let v = v.wrapping_add(r.add as u64).wrapping_sub(place) as i64;
++                        Ok(i32::try_from(v)?.to_le_bytes())
++                    };
++                    let b2 = if at >= 2 { [buf[at - 2], buf[at - 1]] } else { [0; 2] };
++                    let v = match r.ty {
++                        R_64 if local && s.flags & SHF_WRITE != 0 => {
++                            rel_new.push((place, sv.wrapping_add(r.add as u64)));
++                            buf[at..at + 8].fill(0);
++                            continue;
++                        }
++                        R_PC32 | R_PLT32 if local => pc(sv)?,
++                        R_PLT32 if g.kind == DYNAMIC && g.plt != 0 => pc(g.plt)?,
++                        R_GOTPCREL | R_GOTPCRELX | R_REX_GOTPCRELX
++                            if r.add == -4 && sec == TEXT && (local || g.kind == DYNAMIC) =>
++                        {
++                            let rex = r.ty != R_GOTPCRELX;
++                            if local
++                                && b2[0] == 0x8b
++                                && b2[1] & 0xc7 == 5
++                                && (!rex || at >= 3 && matches!(buf[at - 3], 0x48 | 0x4c))
++                            {
++                                buf[at - 2] = 0x8d;
++                                pc(sv)?
++                            } else if g.got != 0 {
++                                pc(g.got)?
++                            } else if local && b2 == [0xff, 0x15] {
++                                buf[at - 2..at].copy_from_slice(&[0x67, 0xe8]);
++                                pc(sv)?
++                            } else if local && b2 == [0xff, 0x25] {
++                                let v = pc(sv.wrapping_add(1))?;
++                                buf[at - 2] = 0xe9;
++                                buf[at - 1..at + 3].copy_from_slice(&v);
++                                buf[at + 3] = 0x90;
++                                continue;
++                            } else {
++                                bail!("{} needs a table entry", name());
++                            }
++                        }
++                        // The executable's own thread-local block has a fixed offset.
++                        R_TLSLD if at >= 3 && buf[at - 3..at] == [0x48, 0x8d, 0x3d] => {
++                            let mov = [0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0];
++                            let pad = match buf[at + 4..] {
++                                [0xe8, ..] => 3,
++                                [0xff, 0x15, ..] => 4,
++                                _ => bail!("unusual thread-local access"),
++                            };
++                            buf[at - 3..at - 3 + pad].fill(0x66);
++                            buf[at - 3 + pad..at + 6 + pad].copy_from_slice(&mov);
++                            skip = true;
++                            continue;
++                        }
++                        R_TLSGD
++                            if g.kind == TLS
++                                && at >= 4
++                                && buf[at - 4..at] == [0x66, 0x48, 0x8d, 0x3d]
++                                && (buf[at + 4..].starts_with(&[0x66, 0x66, 0x48, 0xe8])
++                                    || buf[at + 4..].starts_with(&[0x66, 0x48, 0xff, 0x15])) =>
++                        {
++                            buf[at - 4..at + 8].copy_from_slice(&[
++                                0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80,
++                            ]);
++                            let v = g.value.wrapping_sub(head.tls_end) as i32;
++                            buf[at + 8..at + 12].copy_from_slice(&v.to_le_bytes());
++                            skip = true;
++                            continue;
++                        }
++                        R_DTPOFF32 if g.kind == TLS => {
++                            (g.value.wrapping_add(r.add as u64).wrapping_sub(head.tls_end) as i32)
++                                .to_le_bytes()
++                        }
++                        R_GOTTPOFF
++                            if g.kind == TLS
++                                && r.add == -4
++                                && at >= 3
++                                && matches!(buf[at - 3], 0x48 | 0x4c)
++                                && matches!(b2[0], 0x8b | 0x03) =>
++                        {
++                            let reg = (b2[1] >> 3) & 7;
++                            buf[at - 3] = if buf[at - 3] == 0x4c { 0x49 } else { 0x48 };
++                            buf[at - 2] = if b2[0] == 0x8b { 0xc7 } else { 0x81 };
++                            buf[at - 1] = 0xc0 | reg;
++                            (g.value.wrapping_sub(head.tls_end) as i32).to_le_bytes()
++                        }
++                        t => bail!("relocation {t} to {}", name()),
++                    };
++                    buf[at..at + 4].copy_from_slice(&v);
++                }
++                if x != usize::MAX && syms[x].obj != u32::MAX && syms[x].obj != n.row {
++                    if sec == EH {
++                        syms[x].flags |= PINNED;
++                    } else {
++                        if nref == refs.len() {
++                            bail!("reference table is full");
++                        }
++                        refs[nref] = Ref {
++                            place,
++                            off: out.off(sec, place),
++                            addend: r.add,
++                            next: syms[x].head,
++                            src: if n.library { u32::MAX } else { n.row },
++                            ty: r.ty,
++                            pad: u32::from(sec >= DINFO),
++                        };
++                        syms[x].head = nref as u32;
++                        nref += 1;
++                    }
++                }
++            }
++            if sec == EH {
++                for &(p, at, _) in &pieces {
++                    if r32(data, p + 4) == 0 {
++                        continue;
++                    }
++                    let fde = addr + at as u64;
++                    let pc = (fde + 8).wrapping_add(r32(&buf, at + 8) as i32 as u64);
++                    hdr_new.push((
++                        i32::try_from(pc as i64 - hdr.addr as i64)?,
++                        i32::try_from(fde as i64 - hdr.addr as i64)?,
++                    ));
++                }
++            }
++            base.write(out.off(sec, addr), &buf);
++        }
++        // Debug info that is already in the output has placeholders for functions that join now.
++        if !n.prior.is_empty() && !n.whole {
++            for i in 0..n.e.sh.len() {
++                let Ok(Class::Out(sec)) = classify(&n.e.sh[i]) else { continue };
++                if sec < DINFO || !n.had(i) || n.rel[i] == 0 {
++                    continue;
++                }
++                let tomb = u64::from(matches!(n.e.sh[i].name, b".debug_ranges" | b".debug_loc"));
++                for r in n.e.relas(n.rel[i]) {
++                    let y = n.e.sym(r.sym);
++                    if y.shndx == 0 || y.shndx >= 0xff00 || !n.live[y.shndx as usize] {
++                        continue;
++                    }
++                    let at = out.off(sec, n.prior[i] + r.off);
++                    let v = n.addr[y.shndx as usize]
++                        .wrapping_add(y.value)
++                        .wrapping_add(r.add as u64);
++                    if r.ty != R_64 || r64(&base.map, at as usize) != tomb {
++                        bail!("unexpected placeholder in debug info");
++                    }
++                    base.write(at, &v.to_le_bytes());
++                }
++            }
++        }
++    }
++    st.set_len(T_REF, nref)?;
++    mark("contents");
++
++    // Gaps that readers walk over.
++    let mut dummies = 0;
++    for f in &free {
++        let sec = f.sec as usize;
++        if min_gap(sec) == 0 {
++            continue;
++        }
++        let at = out.off(sec, f.addr) as usize;
++        let mut h = [0u8; 40];
++        let n = f.size as usize;
++        let target = if sec == DARANGES {
++            if dummies == DUMMIES {
++                bail!("too many gaps in the address index");
++            }
++            dummies += 1;
++            head.dummies as u32 + (dummies as u32 - 1) * 16
++        } else {
++            head.filler_abbrev as u32
++        };
++        filler(sec, &mut h, n, target);
++        let len = n.min(40);
++        if base.map[at..at + len] != h[..len] {
++            base.write(at as u64, &h[..len]);
++        }
++        // Some readers, like the one behind Rust's backtraces, go on after the end mark and would find old entries.
++        if sec == DARANGES && base.map[at + len..at + n].iter().any(|b| *b != 0) {
++            base.write((at + len) as u64, &vec![0; n - len]);
++        }
++    }
++
++    // Unwind index.
++    let mut dead: Vec<(i64, i64)> = free
++        .iter()
++        .filter(|f| f.sec == EH as u64)
++        .map(|f| (f.addr, f.size))
++        .chain(gone.iter().filter(|s| s.sec == EH as u32).map(|s| (s.addr, s.size)))
++        .map(|(a, n)| (a as i64 - hdr.addr as i64, (a + n) as i64 - hdr.addr as i64))
++        .collect();
++    dead.sort_unstable();
++    let hd = &base.map[hdr.off..hdr.off + hdr.size];
++    if hd[..4] != [1, 0x1b, 3, 0x3b] {
++        bail!("unusual unwind index");
++    }
++    let count = r32(hd, 8) as usize;
++    let mut tab: Vec<(i32, i32)> = hd[12..12 + count * 8]
++        .chunks_exact(8)
++        .map(|c| (r32(c, 0) as i32, r32(c, 4) as i32))
++        .filter(|e| {
++            let k = dead.partition_point(|d| d.0 <= i64::from(e.1));
++            k == 0 || i64::from(e.1) >= dead[k - 1].1
++        })
++        .collect();
++    tab.extend_from_slice(&hdr_new);
++    tab.sort_unstable();
++    if 12 + tab.len() * 8 > hdr.size {
++        bail!("unwind index is full");
++    }
++    let mut b = Vec::with_capacity(4 + tab.len() * 8);
++    b.extend_from_slice(&(tab.len() as u32).to_le_bytes());
++    for (a, c) in &tab {
++        b.extend_from_slice(&a.to_le_bytes());
++        b.extend_from_slice(&c.to_le_bytes());
++    }
++    base.write(hdr.off as u64 + 8, &b);
++    mark("unwind index");
++
++    // Load-time relocations.
++    let (_, rd) = find(".rela.dyn")?;
++    let mut ranges: Vec<(u64, u64)> = gone
++        .iter()
++        .filter(|s| matches!(s.sec as usize, RELRO | DATA))
++        .map(|s| (s.addr, s.addr + s.size))
++        .collect();
++    ranges.sort_unstable();
++    let mut add = rel_new.iter();
++    let mut fixes = rela_fix.len();
++    let rows = rd.size / 24;
++    let mut spare = Vec::new();
++    for i in 0..rows {
++        let o = rd.off + i * 24;
++        if r64(&base.map, o + 8) != u64::from(R_RELATIVE) {
++            break;
++        }
++        let at = r64(&base.map, o);
++        let k = ranges.partition_point(|r| r.0 <= at);
++        if at == head.cell || k > 0 && at < ranges[k - 1].1 {
++            if let Some((p, v)) = add.next() {
++                base.write(o as u64, &p.to_le_bytes());
++                base.write(o as u64 + 16, &v.to_le_bytes());
++            } else if at != head.cell {
++                spare.push(o);
++            }
++        } else if let Some((a, b)) = rela_fix.get(&at) {
++            if r64(&base.map, o + 16) != *a {
++                bail!("unexpected load-time address");
++            }
++            base.write(o as u64 + 16, &b.to_le_bytes());
++            fixes -= 1;
++        }
++    }
++    if add.next().is_some() {
++        bail!("no room for load-time relocations");
++    }
++    if fixes != 0 {
++        bail!("a load-time relocation is missing");
++    }
++    for o in spare {
++        base.write(o as u64, &head.cell.to_le_bytes());
++        base.write(o as u64 + 16, &head.cell.to_le_bytes());
++    }
++    mark("load-time relocations");
++
++    // Symbol table. It ends the file, after room for new names.
++    let (yi, symtab) = find(".symtab")?;
++    let (si, strtab) = find(".strtab")?;
++    let mut strtab_size = strtab.size;
++    let first = head.strtab_cap == 0;
++    let cap = if first { strtab.size + STRTAB_SLACK } else { head.strtab_cap as usize };
++    let nown = st.len(T_OWN);
++    let own = st.table::<u32>(T_OWN);
++    if nown != symtab.size / 24 {
++        bail!("symbol table changed");
++    }
++    let mut locals: Vec<([u8; 24], u32)> = Vec::with_capacity(nown + 1024);
++    let mut globals: Vec<([u8; 24], u32)> = Vec::with_capacity(nown + 1024);
++    let mut old_names: HashMap<Vec<u8>, u32> = HashMap::new();
++    for i in 0..nown {
++        let o = symtab.off + i * 24;
++        let row: [u8; 24] = base.map[o..o + 24].try_into().unwrap();
++        if own[i] != 0 && dropped.contains(&(own[i] - 1)) {
++            let n = r32(&row, 0);
++            old_names.insert(cstr(&base.map[strtab.off..], n as usize).to_vec(), n);
++        } else if i < symtab.info as usize {
++            locals.push((row, own[i]));
++        } else {
++            globals.push((row, own[i]));
++        }
++    }
++    let mut new_names: Vec<u8> = Vec::new();
++    for n in &news {
++        for i in 1..n.target.len() {
++            let s = n.e.sym(i);
++            let name = n.e.name(&s);
++            // Wild turns names that cannot leave the executable into local ones.
++            let hidden = s.info >> 4 != 0 && matches!(s.other & 3, 1 | 2);
++            let local = s.info >> 4 == 0;
++            if s.shndx == 0
++                || s.info & 15 == 3
++                || name.is_empty()
++                || local && name.starts_with(b".L")
++            {
++                continue;
++            }
++            let x = n.target[i];
++            let (value, shndx, sec_own) = if s.shndx == 0xfff1 {
++                let file = s.info & 15 == 4;
++                if !n.whole || old_names.contains_key(name) && !file {
++                    continue;
++                }
++                (s.value, s.shndx, if file { n.row + 1 } else { 0 })
++            } else {
++                let a = n.addr[s.shndx as usize];
++                let Some(sec) = n.class(s.shndx as usize)? else { continue };
++                if a == NONE || x != usize::MAX && syms[x].def != n.row {
++                    continue;
++                }
++                (a + s.value, out.secs[sec].index, if n.library { 0 } else { n.row + 1 })
++            };
++            let known = if x != usize::MAX && syms[x].name != 0 {
++                Some(syms[x].name)
++            } else {
++                old_names.get(name).copied()
++            };
++            let st_name = known.unwrap_or_else(|| {
++                let at = (strtab_size + new_names.len()) as u32;
++                new_names.extend_from_slice(name);
++                new_names.push(0);
++                old_names.insert(name.to_vec(), at);
++                at
++            });
++            if x != usize::MAX {
++                syms[x].name = st_name;
++            }
++            let mut row = [0; 24];
++            row[..4].copy_from_slice(&st_name.to_le_bytes());
++            row[4] = if hidden { s.info & 15 } else { s.info };
++            row[5] = s.other;
++            row[6..8].copy_from_slice(&shndx.to_le_bytes());
++            row[8..16].copy_from_slice(&value.to_le_bytes());
++            row[16..].copy_from_slice(&s.size.to_le_bytes());
++            if local || hidden { &mut locals } else { &mut globals }.push((row, sec_own));
++        }
++    }
++    let total = locals.len() + globals.len();
++    let y_off = (strtab.off + cap).next_multiple_of(4096);
++    strtab_size += new_names.len();
++    if strtab_size > cap || total > own.len() {
++        bail!("symbol table is full");
++    }
++    let shoff = r64(&base.map, 40) as usize;
++    let mut shdrs = base.map[shoff..shoff + copy.len() * 64].to_vec();
++    let mut set = |i: usize, at: usize, v: u64, n: usize| {
++        shdrs[i * 64 + at..i * 64 + at + n].copy_from_slice(&v.to_le_bytes()[..n]);
++    };
++    set(yi, 24, y_off as u64, 8);
++    set(yi, 32, total as u64 * 24, 8);
++    set(yi, 44, locals.len() as u64, 4);
++    set(si, 32, strtab_size as u64, 8);
++    let new_shoff = y_off + total * 24;
++    let len = new_shoff + shdrs.len();
++    if len.div_ceil(CHUNK) > st.head().tables[T_CHUNK][2] as usize {
++        bail!("output grew too much");
++    }
++    if strtab.off < symtab.off && !first && y_off != symtab.off {
++        bail!("symbol table moved");
++    }
++    let old_len = base.map.len();
++    let mut dirty = std::mem::take(&mut base.dirty);
++    drop(base);
++    bf.set_len(len as u64)?;
++    // Safety: as above.
++    let map = unsafe { MmapMut::map_mut(&bf)? };
++    let mut base = Base { map, dirty: HashSet::new() };
++    if first {
++        // The old section table sits where new names go.
++        let end = strtab.off + strtab.size;
++        let stop = old_len.min(y_off);
++        base.map[end..stop].fill(0);
++        base.touch(end, y_off - end);
++    }
++    base.write((strtab.off + strtab.size) as u64, &new_names);
++    let mut rows = Vec::with_capacity(total * 24);
++    for (i, (r, o)) in locals.iter().chain(&globals).enumerate() {
++        rows.extend_from_slice(r);
++        own[i] = *o;
++    }
++    base.write(y_off as u64, &rows);
++    base.write(new_shoff as u64, &shdrs);
++    base.write(40, &(new_shoff as u64).to_le_bytes());
++    st.set_len(T_OWN, total)?;
++    st.head().strtab_cap = cap as u64;
++    mark("symbol table");
++
++    // Build ID: a hash of the hashes of fixed-size pieces, so it depends on content alone.
++    dirty.extend(base.dirty.iter());
++    let nc = len.div_ceil(CHUNK);
++    if old_len != len {
++        dirty.insert(nc - 1);
++        dirty.insert((old_len.div_ceil(CHUNK) - 1).min(nc - 1));
++    }
++    let (_, note) = find(".note.gnu.build-id")?;
++    let range = note.off + 16..note.off + note.size;
++    let chunks = st.table::<[u8; 32]>(T_CHUNK);
++    for &c in dirty.iter().filter(|c| **c < nc) {
++        chunks[c] = hash_chunk(&base.map, c, range.clone());
++    }
++    st.set_len(T_CHUNK, nc)?;
++    let id = blake3::hash(bytes_of(&chunks[..nc]));
++    base.map[range.clone()].copy_from_slice(&id.as_bytes()[..range.len()]);
++    drop(base);
++    drop(bf);
++    mark("build id");
++
++    if keep.len() > slots.len() || free.len() > st.head().tables[T_FREE][2] as usize {
++        bail!("placement table is full");
++    }
++    slots[..keep.len()].copy_from_slice(&keep);
++    st.set_len(T_SLOT, keep.len())?;
++    st.table::<Free>(T_FREE)[..free.len()].copy_from_slice(&free);
++    st.set_len(T_FREE, free.len())?;
++
++    keep_last(&d, &base_path);
++    publish(&base_path, &cmd.output)?;
++    mark("publish");
++    let msg = format!(
++        "units {} replaced {} added, {} objects extended with {} names, sections kept {kept} moved {}, references patched {patched}, \
++         strings added {n_str}, chunks hashed {}; {}",
++        dropped.len(),
++        fresh_units,
++        news.len() - fresh_units,
++        joined.len(),
++        todo.len() - kept,
++        dirty.len(),
++        marks.iter().map(|(n, t)| format!("{n} {t:.2}")).collect::<Vec<_>>().join(", ")
++    );
++    refresh(&mut st, &cmd.output, &d, &dirty, range)?;
++    Ok(msg)
++}
++
++fn head_addr(free: &[Free], sec: usize, align: u64) -> u64 {
++    // An empty section only needs a valid address.
++    free.iter().find(|f| f.sec == sec as u64).map_or(0, |f| f.addr.next_multiple_of(align))
++}
++
++fn string(
++    base: &mut Base,
++    out: &Out,
++    strs: &mut [Str],
++    free: &mut Vec<Free>,
++    s: &[u8],
++    added: &mut usize,
++) -> Result<u64> {
++    let h = str_hash(s);
++    let o = out.secs[DSTR].off as usize;
++    let m = strs.len() - 1;
++    let mut i = h as usize & m;
++    let mut steps = 0;
++    while strs[i].hash != 0 {
++        if strs[i].hash == h {
++            let at = o + strs[i].off as usize;
++            if base.map[at..].starts_with(s) && base.map[at + s.len()] == 0 {
++                return Ok(u64::from(strs[i].off));
++            }
++        }
++        i = (i + 1) & m;
++        steps += 1;
++        if steps > m / 4 {
++            bail!("string table is full");
++        }
++    }
++    let n = s.len() as u64 + 1;
++    // The slack is one long string, so its last byte must stay the terminator.
++    let f = free
++        .iter_mut()
++        .find(|f| f.sec == DSTR as u64 && f.size > n + 1)
++        .context("no room for debug strings")?;
++    let at = f.addr;
++    f.addr += n;
++    f.size -= n;
++    let mut b = s.to_vec();
++    b.push(0);
++    base.write((o as u64) + at, &b);
++    strs[i] = Str { hash: h, off: at as u32 };
++    *added += 1;
++    Ok(at)
++}
++
++/// Puts the new file in place. Swapping the two names is as atomic as replacing one, but does not make
++/// ext4 write the new file out first, and it leaves the old file to be freed after the link.
++fn publish(new: &Path, output: &Path) -> Result {
++    use std::os::unix::ffi::OsStrExt as _;
++    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
++    let (a, b) = (c(new)?, c(output)?);
++    // Safety: both strings live until the call returns.
++    let swapped = unsafe {
++        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_EXCHANGE)
++    } == 0;
++    if swapped {
++        let _ = std::fs::remove_file(new);
++    } else {
++        std::fs::rename(new, output)?;
++    }
++    Ok(())
++}
++
++/// Keeps a second name for the file about to be published. The file it replaces becomes the next private copy.
++fn keep_last(d: &Path, new: &Path) {
++    let last = d.join("last");
++    let prev = d.join("prev");
++    let _ = std::fs::remove_file(&prev);
++    let _ = std::fs::rename(&last, &prev);
++    let _ = std::fs::hard_link(new, &last);
++}
++
++/// Makes the next private copy after the output is in place, without holding up the build.
++fn refresh(
++    st: &mut State,
++    output: &Path,
++    d: &Path,
++    dirty: &HashSet<usize>,
++    note: std::ops::Range<usize>,
++) -> Result {
++    let src = File::open(output)?;
++    // The build may remove the directory as soon as this link returns, which fails if a new name appears in
++    // it. So both possible copies get their names now.
++    let _ = std::fs::rename(d.join("prev"), d.join("base"));
++    let _ = std::fs::remove_file(d.join("copy"));
++    File::create(d.join("copy"))?;
++    let before = src.metadata()?;
++    // Safety: this process has no other threads at this point.
++    if std::env::var_os("WILD_INCREMENTAL_WAIT").is_none() {
++        match unsafe { libc::fork() } {
++            0 => {
++                // Whoever waits for this link must not wait for the copy.
++                crate::host::process::close_inherited_files();
++                // Safety: the default action ends this process, and the record stays marked as incomplete.
++                unsafe { libc::alarm(BACKGROUND_SECONDS) };
++                for fd in 0..3 {
++                    // Safety: closing standard streams in the child.
++                    unsafe { libc::close(fd) };
++                }
++            }
++            // The child still holds the lock.
++            pid => {
++                // Safety: only moves the child just created. A build tool that ends its own process group
++                // on exit must not end the copy with it.
++                unsafe { libc::setpgid(pid, 0) };
++                return Ok(());
++            }
++        }
++        let ok = next_base(st, &src, &before, d, dirty, note).is_ok();
++        if !ok {
++            discard(d);
++        }
++        // Safety: skips destructors that belong to the parent.
++        unsafe { libc::_exit(i32::from(!ok)) };
++    }
++    next_base(st, &src, &before, d, dirty, note)
++}
++
++fn next_base(
++    st: &mut State,
++    src: &File,
++    before: &std::fs::Metadata,
++    d: &Path,
++    dirty: &HashSet<usize>,
++    note: std::ops::Range<usize>,
++) -> Result {
++    let (prev, copy) = (d.join("base"), d.join("copy"));
++    let new = match recycle(st, src, before, &prev, dirty, note) {
++        Ok(()) => {
++            log("next copy: previous program reused");
++            let _ = std::fs::remove_file(&copy);
++            prev
++        }
++        Err(e) => {
++            log(&format!("next copy: whole file, {}", e.to_string()));
++            let _ = std::fs::remove_file(&prev);
++            let mut to = File::options().write(true).open(&copy)?;
++            let mut from = src;
++            std::io::copy(&mut from, &mut to)?;
++            to.set_permissions(before.permissions())?;
++            copy
++        }
++    };
++    let after = src.metadata()?;
++    if (after.mtime(), after.mtime_nsec(), after.size())
++        != (before.mtime(), before.mtime_nsec(), before.size())
++    {
++        bail!("output changed while it was copied");
++    }
++    st.head().base = raw_id(&new)?;
++    st.head().dirty = 0;
++    Ok(())
++}
++
++/// Turns the program published before this one into a copy of the current one by writing only the pieces
++/// that differ. Only for a file that nobody else can see: no other name, not open and not running.
++fn recycle(
++    st: &mut State,
++    src: &File,
++    before: &std::fs::Metadata,
++    prev: &Path,
++    dirty: &HashSet<usize>,
++    note: std::ops::Range<usize>,
++) -> Result {
++    use std::os::fd::AsRawFd as _;
++    use std::os::unix::fs::FileExt as _;
++    // Cargo's own link to the old program goes away right after the link returns.
++    let start = Instant::now();
++    loop {
++        let m = std::fs::symlink_metadata(prev)?;
++        if !m.is_file() {
++            bail!("not a file");
++        }
++        if m.nlink() == 1 {
++            break;
++        }
++        if start.elapsed().as_millis() > 400 {
++            bail!("it has another name");
++        }
++        std::thread::sleep(std::time::Duration::from_millis(4));
++    }
++    let f = File::options().read(true).write(true).open(prev)?;
++    // Safety: a write lease is granted only while no other descriptor or mapping of the file exists.
++    unsafe {
++        if libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) != 0 {
++            bail!("it is in use");
++        }
++        libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK);
++    }
++    let len = before.size() as usize;
++    f.set_len(len as u64)?;
++    let mut buf = vec![0; CHUNK];
++    let note_chunks = [note.start / CHUNK, (note.end - 1) / CHUNK];
++    for c in dirty.iter().copied().chain(note_chunks).filter(|c| c * CHUNK < len) {
++        let n = CHUNK.min(len - c * CHUNK);
++        src.read_exact_at(&mut buf[..n], (c * CHUNK) as u64)?;
++        f.write_all_at(&buf[..n], (c * CHUNK) as u64)?;
++    }
++    f.set_permissions(before.permissions())?;
++    // Safety: nobody else writes to this file.
++    let map = unsafe { memmap2::Mmap::map(&f)? };
++    let count = st.head().tables[T_CHUNK][1] as usize;
++    let chunks = &st.table::<[u8; 32]>(T_CHUNK)[..count];
++    if count != len.div_ceil(CHUNK)
++        || (0..chunks.len()).any(|i| hash_chunk(&map, i, note.clone()) != chunks[i])
++        || map[note.clone()] != blake3::hash(bytes_of(chunks)).as_bytes()[..note.len()]
++    {
++        bail!("it differs from the record");
++    }
++    Ok(())
++}
+diff --git a/libwild/src/inc_save.rs b/libwild/src/inc_save.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ea8c9af79b60dabdde77c30a371c56469f7a4fc
+--- /dev/null
++++ b/libwild/src/inc_save.rs
+@@ -0,0 +1,763 @@
++// ---------------------------------------------------------------------------------------------
++// Recording a full link
++
++struct CObj {
++    path: PathBuf,
++    range: Option<std::ops::Range<usize>>,
++    local: Option<String>,
++    slack: bool,
++    /// Output address of each input section that was kept.
++    secs: Vec<u64>,
++}
++
++#[derive(Default)]
++struct Collected {
++    objs: Vec<CObj>,
++    names: Vec<Sym>,
++    known: Vec<u64>,
++    tls_end: u64,
++}
++
++/// Called after the output has been written.
++pub(crate) fn collect<C: ElfClass>(layout: &Layout<'_, crate::elf::Elf<C>>) {
++    if !ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
++        return;
++    }
++    let mut c = Collected {
++        tls_end: layout.tls_end_address(),
++        ..Default::default()
++    };
++    let mut by_file = HashMap::new();
++    let mut index = HashMap::new();
++    for g in &layout.group_layouts {
++        for f in &g.files {
++            let FileLayout::Object(o) = f else { continue };
++            let path = o.input.file.filename.to_path_buf();
++            let secs = o
++                .sections
++                .iter()
++                .zip(&o.section_resolutions)
++                .map(|(s, r)| match s {
++                    SectionSlot::Loaded(_) | SectionSlot::LoadedDebugInfo(_) => {
++                        r.address().unwrap_or(NONE)
++                    }
++                    _ => NONE,
++                })
++                .collect();
++            by_file.insert(o.file_id, o);
++            index.insert(o.file_id, c.objs.len() as u32);
++            c.objs.push(CObj {
++                local: path.to_str().and_then(local_name).filter(|_| o.input.entry.is_none()),
++                slack: path.ends_with("slack.o"),
++                range: o.input.entry.as_ref().map(|e| e.byte_range()),
++                path,
++                secs,
++            });
++        }
++    }
++    use rayon::iter::IntoParallelIterator as _;
++    use rayon::iter::ParallelIterator as _;
++    let all: Vec<_> = layout
++        .symbol_db
++        .all_unversioned_symbols()
++        .map(|(n, id)| (n.bytes(), *id))
++        .collect();
++    // Library members that were not needed, in case a later edit needs them.
++    for (_, id) in &all {
++        let file = layout.symbol_db.file_id_for_symbol(layout.symbol_db.definition(*id));
++        if !index.contains_key(&file)
++            && let crate::grouping::SequencedInput::Object(o) = layout.symbol_db.file(file)
++            && let Some(e) = &o.parsed.input.entry
++        {
++            index.insert(file, c.objs.len() as u32);
++            c.objs.push(CObj {
++                local: None,
++                slack: false,
++                range: Some(e.byte_range()),
++                path: o.parsed.input.file.filename.to_path_buf(),
++                secs: Vec::new(),
++            });
++        }
++    }
++    let rows: Vec<_> = all
++        .into_par_iter()
++        .map(|(name, id)| {
++            let def = layout.symbol_db.definition(id);
++            let file = layout.symbol_db.file_id_for_symbol(def);
++            let Some(res) = layout.merged_symbol_resolution(id) else {
++                let sym = match layout.symbol_db.file(file) {
++                    crate::grouping::SequencedInput::Object(o) => o.symbol_id_range.id_to_input(def),
++                    _ => return Err(h64(name)),
++                };
++                return match index.get(&file) {
++                    Some(i) => Ok(Sym {
++                        h: h128(name),
++                        value: NONE,
++                        head: u32::MAX,
++                        kind: UNUSED,
++                        def: *i,
++                        index: sym.0 as u32,
++                        ..Default::default()
++                    }),
++                    None => Err(h64(name)),
++                };
++            };
++            let fl = res.flags;
++            let mut s = Sym {
++                h: h128(name),
++                value: res.raw_value,
++                got: res.format_specific.got_address.map_or(0, |a| a.get()),
++                plt: res.format_specific.plt_address.map_or(0, |a| a.get()),
++                obj: u32::MAX,
++                head: u32::MAX,
++                kind: OTHER,
++                def: u32::MAX,
++                ..Default::default()
++            };
++            if fl.is_ifunc() {
++            } else if fl.is_dynamic() {
++                s.kind = DYNAMIC;
++            } else if fl.is_absolute() {
++                s.kind = ABS;
++            } else if let Some(o) = by_file.get(&file) {
++                use object::read::elf::Sym as _;
++                let sym = o.object.symbol(o.symbol_id_range.id_to_input(def));
++                if let Ok(sym) = sym {
++                    s.kind = if sym.st_type() == object::elf::STT_TLS { TLS } else { LIVE };
++                    if crate::platform::Symbol::is_weak(sym) || res.dynamic_symbol_index.is_some() {
++                        s.flags |= PINNED;
++                    }
++                    s.def = index[&file];
++                    s.index = o.symbol_id_range.id_to_input(def).0 as u32;
++                }
++            }
++            Ok(s)
++        })
++        .collect();
++    for r in rows {
++        match r {
++            Ok(r) => c.names.push(r),
++            Err(h) => c.known.push(h),
++        }
++    }
++    if let Ok(mut p) = PLAN.lock()
++        && let Some(p) = p.as_mut()
++    {
++        p.1 = c;
++    }
++}
++
++/// Called once the link has succeeded and its inputs have been checked for changes.
++/// What the record needs from files that the compiler removes once this link has returned.
++struct Ready {
++    cmd: Cmd,
++    c: Collected,
++    maps: HashMap<PathBuf, Mmap>,
++    ident: String,
++    out_file: File,
++    map: Mmap,
++    stamp: Stamp,
++    /// The private copy and the record, still empty.
++    files: Option<(File, File)>,
++}
++
++type Stamp = (u64, u64, i64, i64);
++
++fn stamp(f: &File) -> Result<Stamp> {
++    let m = f.metadata()?;
++    Ok((m.ino(), m.size(), m.mtime(), m.mtime_nsec()))
++}
++
++static READY: Mutex<Option<Ready>> = Mutex::new(None);
++
++pub(crate) fn finish(loaded: &[PathBuf], args: &crate::args::elf::ElfArgs) {
++    let Some((cmd, c)) = PLAN.lock().ok().and_then(|mut p| p.take()) else {
++        return;
++    };
++    if c.objs.is_empty() {
++        return;
++    }
++    match prepare(cmd, c, loaded, args) {
++        Ok(r) => true_or_log(READY.lock().map(|mut p| *p = Some(r)).is_ok()),
++        Err(e) => log(&format!("not saved: {}", e.to_string())),
++    }
++}
++
++/// The output is complete and only the record is missing. Called before the build is told. From then on the
++/// build may end this process group, or remove the directory, which fails if a new name appears in it.
++pub(crate) fn prepare_detached() {
++    let Ok(mut p) = READY.lock() else {
++        return;
++    };
++    let Some(r) = &mut *p else {
++        return;
++    };
++    // Safety: only affects this process, which was forked for the link.
++    unsafe {
++        libc::setpgid(0, 0);
++        libc::alarm(BACKGROUND_SECONDS);
++    }
++    if let Err(e) = create_files(r) {
++        log(&format!("not saved: {}", e.to_string()));
++        discard(&dir(&r.cmd));
++        *p = None;
++    }
++}
++
++fn create_files(r: &mut Ready) -> Result {
++    let d = dir(&r.cmd);
++    // Freeing large files takes time, so only move them away here.
++    let _ = std::fs::rename(d.join("base"), d.join("copy"));
++    let _ = std::fs::rename(d.join("last"), d.join("prev"));
++    let _ = std::fs::remove_file(d.join("state"));
++    let create = |n: &str| File::options().read(true).write(true).create_new(true).open(d.join(n));
++    r.files = Some((create("base")?, create("state")?));
++    std::fs::hard_link(&r.cmd.output, d.join("last"))?;
++    Ok(())
++}
++
++/// Gives back the space of a record that could not be completed. The next link starts a new one.
++fn discard(d: &Path) {
++    for name in ["state", "base", "copy", "last", "prev", "slack.o"] {
++        let _ = std::fs::remove_file(d.join(name));
++    }
++}
++
++/// Writes the record. Whoever waits for this link has been told that it is done.
++pub(crate) fn finish_detached() {
++    let Some(mut r) = READY.lock().ok().and_then(|mut p| p.take()) else {
++        return;
++    };
++    let start = Instant::now();
++    let d = dir(&r.cmd);
++    let saved = if r.files.is_none() { create_files(&mut r) } else { Ok(()) }.and_then(|()| save(r));
++    if saved.is_err() {
++        discard(&d);
++    }
++    match saved {
++        Ok(n) => log(&format!("saved in {:.2} ms: {n} bytes", start.elapsed().as_secs_f64() * 1e3)),
++        Err(e) => log(&format!("not saved: {}", e.to_string())),
++    }
++}
++
++fn prepare(
++    cmd: Cmd,
++    c: Collected,
++    loaded: &[PathBuf],
++    args: &crate::args::elf::ElfArgs,
++) -> Result<Ready> {
++    if WARNED.load(std::sync::atomic::Ordering::Relaxed) {
++        bail!("the link had warnings");
++    }
++    let out_file = File::open(&cmd.output)?;
++    // Safety: the linker just created this file, and its stamp is checked again after use.
++    let map = unsafe { Mmap::map(&out_file)? };
++    let mut maps: HashMap<PathBuf, Mmap> = HashMap::new();
++    for o in &c.objs {
++        if !maps.contains_key(&o.path) {
++            // Safety: inputs were checked for changes after they were read.
++            maps.insert(o.path.clone(), unsafe { Mmap::map(&File::open(&o.path)?)? });
++        }
++    }
++    // Files that decided the result, including places a library could have been found first.
++    let slack = dir(&cmd).join("slack.o");
++    let skip: HashSet<&Path> =
++        cmd.locals.iter().map(|l| &*l.1).chain(cmd.temps.iter().map(|t| &**t)).chain([&*slack]).collect();
++    let mut files: Vec<PathBuf> =
++        loaded.iter().filter(|p| !skip.contains(&***p)).cloned().collect();
++    for i in &args.common.inputs {
++        if let crate::args::InputSpec::Lib(l) = &i.spec {
++            for p in &args.lib_search_path {
++                for x in ["so", "a"] {
++                    files.push(p.join(format!("lib{l}.{x}")));
++                }
++            }
++        }
++    }
++    files.sort_unstable();
++    files.dedup();
++    drop(skip);
++    let ident = identities(&cmd, files.into_iter())?;
++    Ok(Ready { stamp: stamp(&out_file)?, cmd, c, maps, ident, out_file, map, files: None })
++}
++
++fn identities(cmd: &Cmd, files: impl Iterator<Item = PathBuf>) -> Result<String> {
++    let mut s = cmd.key.clone();
++    s.push('\0');
++    for t in &cmd.temps {
++        s.push_str(&blake3::hash(&std::fs::read(t)?).to_hex());
++        s.push('\n');
++    }
++    s.push('\0');
++    for f in files {
++        s.push_str(&format!("{}\t{}\n", f.display(), file_id(&f)));
++    }
++    Ok(s)
++}
++
++fn insert_sym(t: &mut [Sym], s: Sym) -> usize {
++    let m = t.len() - 1;
++    let mut i = s.h[1] as usize & m;
++    while t[i].h[0] != 0 {
++        i = (i + 1) & m;
++    }
++    t[i] = s;
++    i
++}
++
++fn find_sym(t: &[Sym], h: [u64; 2]) -> Option<usize> {
++    let m = t.len() - 1;
++    let mut i = h[1] as usize & m;
++    while t[i].h[0] != 0 {
++        if t[i].h == h {
++            return Some(i);
++        }
++        i = (i + 1) & m;
++    }
++    None
++}
++
++#[derive(Clone, Copy, Default)]
++struct OutSec {
++    index: u16,
++    addr: u64,
++    off: u64,
++    size: u64,
++}
++
++struct Out {
++    secs: [OutSec; NSEC],
++}
++
++impl Out {
++    fn new(e: &Elf) -> Out {
++        let mut secs = [OutSec::default(); NSEC];
++        for (i, s) in e.sh.iter().enumerate() {
++            if let Some(o) = OUT.iter().position(|n| n.as_bytes() == s.name) {
++                secs[o] =
++                    OutSec { index: i as u16, addr: s.addr, off: s.off as u64, size: s.size as u64 };
++            }
++        }
++        Out { secs }
++    }
++    fn off(&self, sec: usize, addr: u64) -> u64 {
++        self.secs[sec].off + (addr - self.secs[sec].addr)
++    }
++}
++
++fn section<'a>(e: &Elf<'a>, name: &str) -> Result<Sh<'a>> {
++    e.sh.iter()
++        .find(|s| s.name == name.as_bytes())
++        .copied()
++        .with_context(|| format!("output has no {name}"))
++}
++
++fn hash_chunk(d: &[u8], i: usize, note: std::ops::Range<usize>) -> [u8; 32] {
++    let (a, b) = (i * CHUNK, ((i + 1) * CHUNK).min(d.len()));
++    if note.start < b && note.end > a {
++        let mut t = d[a..b].to_vec();
++        t[note.start.max(a) - a..note.end.min(b) - a].fill(0);
++        return *blake3::hash(&t).as_bytes();
++    }
++    *blake3::hash(&d[a..b]).as_bytes()
++}
++
++fn save(r: Ready) -> Result<usize> {
++    let Ready { cmd, c, maps, ident, out_file, map, stamp: before, files } = r;
++    let (mut base_file, f) = files.context("no files for the record")?;
++    let d = dir(&cmd);
++    for old in ["copy", "prev"] {
++        let _ = std::fs::remove_file(d.join(old));
++    }
++    let e = Elf::parse(&map)?;
++    let out = Out::new(&e);
++    if e.sh.iter().any(|s| s.name == b".relr.dyn") {
++        bail!("packed relocations");
++    }
++
++    let bytes = |o: &CObj| match &o.range {
++        Some(r) => &maps[&o.path][r.clone()],
++        None => &maps[&o.path][..],
++    };
++
++    let mut local = vec![u32::MAX; c.objs.len()];
++    let mut objs = Vec::new();
++    let mut units = 0;
++    let mut addrs: Vec<u64> = Vec::new();
++    let mut paths = String::new();
++    let mut path_index: HashMap<&Path, u32> = HashMap::new();
++    for (i, o) in c.objs.iter().enumerate() {
++        let file = *path_index.entry(&*o.path).or_insert_with(|| {
++            paths.push_str(&format!("{}\n", o.path.display()));
++            paths.lines().count() as u32 - 1
++        });
++        let mut row = ObjRow {
++            file,
++            secs: addrs.len() as u64,
++            nsec: o.secs.len() as u32,
++            alive: LIBRARY,
++            ..Default::default()
++        };
++        addrs.extend_from_slice(&o.secs);
++        if let Some(r) = &o.range {
++            (row.start, row.end) = (r.start as u64, r.end as u64);
++        }
++        if let Some(n) = &o.local {
++            local[i] = i as u32;
++            row.name = h64(n.as_bytes());
++            row.hash = *blake3::hash(bytes(o)).as_bytes();
++            row.alive = UNIT;
++            units += 1;
++        }
++        objs.push(row);
++    }
++    if units != cmd.locals.len() {
++        bail!("{units} of {} codegen units were linked", cmd.locals.len());
++    }
++
++    // Names, with the string table position of each.
++    let symtab = e.symtab.context("no symbol table")?;
++    let mut syms = vec![Sym::default(); ((c.names.len() + 16384) * 2).next_power_of_two()];
++    for s in &c.names {
++        let mut s = *s;
++        s.obj = local.get(s.def as usize).copied().unwrap_or(u32::MAX);
++        insert_sym(&mut syms, s);
++    }
++    let mut spans: Vec<(u64, u64, u32)> = Vec::new();
++    let mut slots = Vec::new();
++    let mut free = Vec::new();
++    let mut head = Head { magic: MAGIC, tls_end: c.tls_end, ..Default::default() };
++    let mut refs: Vec<Ref> = Vec::new();
++    let mut text_owner: Vec<(u64, u64, u32)> = Vec::new();
++    let mut undefined: Vec<u64> = Vec::new();
++    for (i, o) in c.objs.iter().enumerate() {
++        if o.secs.is_empty() {
++            continue;
++        }
++        let ob = Elf::parse(bytes(o))?;
++        let rel = ob.rela_index()?;
++        let me = local[i];
++        let cgu = o.local.as_ref().map_or(0, |n| h64(n.as_bytes()));
++        let mut seen: HashMap<&[u8], u64> = HashMap::new();
++        for (j, s) in ob.sh.iter().enumerate() {
++            let addr = o.secs.get(j).copied().unwrap_or(NONE);
++            let class = classify(s);
++            let ord = seen.entry(s.name).or_default();
++            let ordinal = *ord;
++            *ord += 1;
++            if addr == NONE {
++                continue;
++            }
++            if s.flags & SHF_ALLOC != 0 && s.size > 0 {
++                text_owner.push((addr, addr + s.size as u64, if o.slack { u32::MAX - 1 } else { me }));
++            }
++            let Ok(Class::Out(sec)) = class else { continue };
++            if o.slack {
++                let skip = match sec {
++                    RELRO => {
++                        head.cell = addr;
++                        16
++                    }
++                    DINFO => {
++                        head.dummies = addr;
++                        16 * DUMMIES as u64
++                    }
++                    DABBREV => {
++                        head.filler_abbrev = addr;
++                        16
++                    }
++                    _ => 0,
++                };
++                free.push(Free { addr: addr + skip, size: s.size as u64 - skip, sec: sec as u64 });
++            } else if me != u32::MAX && s.size > 0 {
++                if s.flags & SHF_ALLOC != 0 {
++                    spans.push((addr, addr + s.size as u64, me));
++                }
++                slots.push(Slot {
++                    name: slot_name(cgu, sec, s, ordinal),
++                    addr,
++                    size: s.size as u64,
++                    obj: me,
++                    sec: sec as u32,
++                });
++            }
++        }
++        if o.slack {
++            continue;
++        }
++        // Who refers to names that codegen units define?
++        let mut target = vec![usize::MAX; ob.nsyms()];
++        let mut any = false;
++        for (k, t) in target.iter_mut().enumerate().skip(1) {
++            let s = ob.sym(k);
++            if s.info >> 4 == 0 {
++                continue;
++            }
++            let h = h128(ob.name(&s));
++            match find_sym(&syms, h) {
++                Some(x) if syms[x].obj != u32::MAX && syms[x].obj != me => {
++                    if s.shndx != 0 {
++                        syms[x].flags |= PINNED;
++                    }
++                    *t = x;
++                    any = true;
++                }
++                Some(_) => {}
++                None if s.shndx == 0 => undefined.push(h64(ob.name(&s))),
++                None => {}
++            }
++        }
++        if !any {
++            continue;
++        }
++        for (j, s) in ob.sh.iter().enumerate() {
++            if rel[j] == 0 {
++                continue;
++            }
++            let addr = o.secs.get(j).copied().unwrap_or(NONE);
++            let class = match classify(s) {
++                Ok(Class::Out(sec)) if sec != EH && addr != NONE => Some(sec),
++                _ if addr == NONE && s.name != b".eh_frame" => continue,
++                _ => None,
++            };
++            for r in ob.relas(rel[j]) {
++                let x = target[r.sym];
++                if x == usize::MAX {
++                    continue;
++                }
++                let Some(sec) = class else {
++                    syms[x].flags |= PINNED;
++                    continue;
++                };
++                refs.push(Ref {
++                    place: addr + r.off,
++                    off: out.off(sec, addr + r.off),
++                    addend: r.add,
++                    next: syms[x].head,
++                    src: me,
++                    ty: r.ty,
++                    pad: u32::from(sec >= DINFO),
++                });
++                syms[x].head = refs.len() as u32 - 1;
++            }
++        }
++    }
++    if head.cell == 0 || free.len() < NSEC - 2 {
++        bail!("slack was not placed");
++    }
++
++    // Unwind entries are contiguous for each object, so the output tells us where each begins.
++    text_owner.sort_unstable();
++    let owner = |a: u64| {
++        let k = text_owner.partition_point(|t| t.0 <= a);
++        text_owner[..k].last().filter(|t| a < t.1).map(|t| t.2)
++    };
++    let eh = out.secs[EH];
++    let ed = &map[eh.off as usize..(eh.off + eh.size) as usize];
++    let (mut p, mut begin, mut cur) = (0usize, 0usize, None);
++    let mut close = |from: usize, to: usize, o: Option<u32>| {
++        let (addr, size) = (eh.addr + from as u64, (to - from) as u64);
++        match o {
++            Some(o) if o == u32::MAX - 1 => free.push(Free { addr, size, sec: EH as u64 }),
++            Some(o) if o != u32::MAX => slots.push(Slot {
++                name: objs[o as usize].name ^ h64(b".eh_frame"),
++                addr,
++                size,
++                obj: o,
++                sec: EH as u32,
++            }),
++            _ => {}
++        }
++    };
++    let mut pending = None;
++    while p + 4 <= ed.len() {
++        let n = r32(ed, p) as usize;
++        if n == 0 {
++            break;
++        }
++        if r32(ed, p + 4) == 0 {
++            // The slack object ends with one large header that has no entries.
++            if !(cur == Some(u32::MAX - 1) && n + 4 == SLACK[EH]) {
++                pending.get_or_insert(p);
++            }
++        } else {
++            let at = eh.addr + p as u64 + 8;
++            let pc = at.wrapping_add(r32(ed, p + 8) as i32 as u64);
++            let o = owner(pc);
++            if o != cur {
++                let b = pending.unwrap_or(p);
++                close(begin, b, cur);
++                begin = b;
++                cur = o;
++            }
++            pending = None;
++        }
++        p += 4 + n;
++    }
++    close(begin, p, cur);
++    {
++        let mut n = HashSet::new();
++        if slots.iter().any(|s| s.sec == EH as u32 && !n.insert(s.obj)) {
++            bail!("unwind entries of one unit are not contiguous");
++        }
++    }
++    drop(maps);
++
++    // Symbol table owners and names.
++    spans.sort_unstable();
++    if let Some(w) = spans.windows(2).find(|w| w[0].1 > w[1].0) {
++        bail!("overlapping sections {w:x?}");
++    }
++    let n = symtab.size / 24;
++    let mut own = vec![0u32; n];
++    let mut names: Vec<(usize, ESym)> = Vec::new();
++    for (i, o) in own.iter_mut().enumerate().skip(1) {
++        let s = e.sym(i);
++        if s.shndx == 0 || s.shndx >= 0xff00 || s.info & 15 == 6 {
++            continue;
++        }
++        let sh = e.sh[s.shndx as usize];
++        if sh.flags & SHF_ALLOC == 0 {
++            continue;
++        }
++        let k = spans.partition_point(|t| t.0 <= s.value);
++        if let Some(t) = spans[..k].last()
++            && s.value < t.1
++        {
++            *o = t.2 + 1;
++        }
++        if s.info >> 4 != 0 || s.other & 3 != 0 {
++            names.push((i, s));
++        }
++    }
++    // The name of a unit goes with the local names that follow it.
++    for i in (1..n.saturating_sub(1)).rev() {
++        if e.sym(i).info == 4 && e.sym(i + 1).info >> 4 == 0 && e.sym(i + 1).info != 4 {
++            own[i] = own[i + 1];
++        }
++    }
++    use rayon::iter::IntoParallelRefIterator as _;
++    use rayon::iter::IndexedParallelIterator as _;
++    use rayon::iter::IntoParallelIterator as _;
++    use rayon::iter::ParallelIterator as _;
++    let hashed: Vec<_> = names.par_iter().map(|(_, s)| h128(e.name(s))).collect();
++    for ((_, s), h) in names.iter().zip(hashed) {
++        if let Some(x) = find_sym(&syms, h) {
++            syms[x].name = s.name;
++            if syms[x].kind == LIVE {
++                // Merged strings only get their address here.
++                syms[x].value = s.value;
++            }
++        }
++    }
++
++    let ds = out.secs[DSTR];
++    let sd = &map[ds.off as usize..(ds.off + ds.size) as usize];
++    let mut ends: Vec<(u32, u32)> = Vec::new();
++    let mut at = 0;
++    for z in memchr::memchr_iter(0, sd) {
++        ends.push((at as u32, z as u32));
++        if z - at == SLACK[DSTR] - 1 && sd[at..z].iter().all(|c| *c == b'-') {
++            free.push(Free { addr: at as u64, size: (z + 1 - at) as u64, sec: DSTR as u64 });
++        }
++        at = z + 1;
++    }
++    let hs: Vec<u32> =
++        ends.par_iter().with_min_len(4096).map(|&(a, b)| str_hash(&sd[a as usize..b as usize])).collect();
++    let mut strs = vec![Str::default(); ((ends.len() + 32768) * 2).next_power_of_two()];
++    for (&(a, _), h) in ends.iter().zip(hs) {
++        insert_str(&mut strs, h, a);
++    }
++
++    let mut known = c.known.clone();
++    known.extend(undefined);
++    known.sort_unstable();
++    known.dedup();
++
++    let note = section(&e, ".note.gnu.build-id")?;
++    let note = note.off + 16..note.off + note.size;
++    let chunks: Vec<[u8; 32]> =
++        (0..map.len().div_ceil(CHUNK)).into_par_iter().map(|i| hash_chunk(&map, i, note.clone())).collect();
++
++    let mut from = &out_file;
++    std::io::copy(&mut from, &mut base_file)?;
++    base_file.set_permissions(out_file.metadata()?.permissions())?;
++    drop(base_file);
++    if stamp(&out_file)? != before {
++        bail!("output changed while it was recorded");
++    }
++    head.base = raw_id(&d.join("base"))?;
++
++    let (nrefs, nslots, nobjs, nfree, nown, nchunks) =
++        (refs.len(), slots.len(), objs.len(), free.len(), own.len(), chunks.len());
++    refs.resize(nrefs + nrefs / 2 + 65536, Ref::default());
++    slots.resize(nslots * 2 + 4096, Slot::default());
++    objs.resize(nobjs * 2 + 1024, ObjRow::default());
++    free.resize(4096, Free::default());
++    own.resize(nown + 16384, 0);
++    let mut chunks = chunks;
++    chunks.resize(nchunks + 1024, [0; 32]);
++    let naddr = addrs.len();
++    addrs.resize(naddr + 65536, NONE);
++    let parts: [(&[u8], usize, usize); NTAB] = [
++        (bytes_of(&syms), syms.len(), syms.len()),
++        (bytes_of(&refs), nrefs, refs.len()),
++        (bytes_of(&slots), nslots, slots.len()),
++        (bytes_of(&objs), nobjs, objs.len()),
++        (bytes_of(&free), nfree, free.len()),
++        (bytes_of(&strs), strs.len(), strs.len()),
++        (bytes_of(&own), nown, own.len()),
++        (bytes_of(&chunks), nchunks, chunks.len()),
++        (ident.as_bytes(), ident.len(), ident.len()),
++        (bytes_of(&known), known.len(), known.len()),
++        (bytes_of(&addrs), naddr, addrs.len()),
++        (paths.as_bytes(), paths.len(), paths.len()),
++    ];
++    let mut at = size_of::<Head>().next_multiple_of(4096);
++    for (i, (b, len, cap)) in parts.iter().enumerate() {
++        head.tables[i] = [at as u64, *len as u64, *cap as u64];
++        at = (at + b.len()).next_multiple_of(64);
++    }
++    f.set_len(at as u64)?;
++    use std::os::unix::fs::FileExt as _;
++    for (i, (b, _, _)) in parts.iter().enumerate() {
++        f.write_all_at(b, head.tables[i][0])?;
++    }
++    // Without its header the record counts as incomplete, so this comes last.
++    f.write_all_at(bytes_of(&[head]), 0)?;
++    drop(f);
++    let _ = std::fs::remove_file(d.join("slack.o"));
++    log(&format!(
++        "state: names {} refs {nrefs} slots {nslots} units {nobjs} strings {} known {} symtab {nown}",
++        c.names.len(),
++        ends.len(),
++        known.len()
++    ));
++    Ok(at)
++}
++
++
++fn str_hash(s: &[u8]) -> u32 {
++    h64(s) as u32 | 1
++}
++
++fn insert_str(t: &mut [Str], hash: u32, off: u32) {
++    let m = t.len() - 1;
++    let mut i = hash as usize & m;
++    while t[i].hash != 0 {
++        i = (i + 1) & m;
++    }
++    t[i] = Str { hash, off };
++}
++
++fn raw_id(p: &Path) -> Result<[u64; 6]> {
++    let m = std::fs::metadata(p)?;
++    Ok([
++        m.dev(),
++        m.ino(),
++        m.size(),
++        m.mtime() as u64 ^ (m.mtime_nsec() as u64) << 34,
++        m.ctime() as u64 ^ (m.ctime_nsec() as u64) << 34,
++        u64::from(m.nlink() == 1),
++    ])
++}
+diff --git a/libwild/src/layout.rs b/libwild/src/layout.rs
+index 4e82f32bed1bb9ea7a18987d2dd2e8cf05d75389..92d5ec4d1a3d502ad98b2ba115066f26a906f1f5 100644
+--- a/libwild/src/layout.rs
++++ b/libwild/src/layout.rs
+@@ -2557,14 +2557,20 @@ fn propagate_section_attributes<'data, P: Platform>(
+ ) {
+     timing_phase!("Propagate section attributes");
+ 
++    // How files are grouped depends on the number of threads, so the output must not depend on the groups.
++    let mut merged: HashMap<OutputSectionId, P::SectionAttributes> = HashMap::default();
+     for group_state in group_states {
+-        group_state
+-            .common
+-            .section_attributes
+-            .iter()
+-            .for_each(|(&section_id, attributes)| {
+-                attributes.apply(output_sections, section_id);
+-            });
++        for (&section_id, &attributes) in &group_state.common.section_attributes {
++            merged
++                .entry(section_id)
++                .and_modify(|existing| existing.merge(attributes))
++                .or_insert(attributes);
++        }
++    }
++    let mut merged: Vec<_> = merged.into_iter().collect();
++    merged.sort_unstable_by_key(|(section_id, _)| section_id.as_usize());
++    for (section_id, attributes) in merged {
++        attributes.apply(output_sections, section_id);
+     }
+ }
+ 
+diff --git a/libwild/src/lib.rs b/libwild/src/lib.rs
+index 28486b7278bcee6466186ae8fa0868cefca5ad70..90cc301d04a91c9f5cf565849ca5f70029b94c5b 100644
+--- a/libwild/src/lib.rs
++++ b/libwild/src/lib.rs
+@@ -114,6 +114,9 @@ use std::io::BufWriter;
+ use std::io::IsTerminal;
+ use std::io::Write;
+ use std::path::Path;
++mod output_guard;
++mod inc;
++pub use inc::try_link;
+ pub use subprocess::run_in_subprocess;
+ use tracing_subscriber::EnvFilter;
+ use tracing_subscriber::fmt;
+@@ -126,15 +129,19 @@ use tracing_subscriber::util::SubscriberInitExt;
+ pub fn run(mut args: Args) -> error::Result {
+     let _thread_guard = timing::enter_linker_thread();
+     let thread_pool = args.common_mut().build_thread_pool()?;
+-    thread_pool.pool.install(move || -> error::Result {
++    let guard = output_guard::OutputGuard::new(&args.common().output);
++    let result = thread_pool.pool.install(move || -> error::Result {
+         let linker = Linker::new();
+         linker.run(&args)?;
++        inc::finish_detached();
+         drop(linker);
+         timing::finalise_perfetto_trace()?;
+         Ok(())
+-    })?;
+-
+-    Ok(())
++    });
++    if result.is_err() {
++        guard.discard_partial_output();
++    }
++    result
+ }
+ 
+ /// Sets up whatever tracing, if any, is indicated by the supplied arguments. This can only be
+@@ -313,6 +320,10 @@ impl<F: FileSystem> Linker<F> {
+             }
+         }
+ 
++        if result.is_ok() {
++            P::link_finished(args, &file_loader.loaded_files.iter().map(|f| f.filename.clone()).collect::<Vec<_>>());
++        }
++
+         result
+     }
+ 
+diff --git a/libwild/src/output_guard.rs b/libwild/src/output_guard.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6c96299b4685db11ae191c125cec2dafcfaba96
+--- /dev/null
++++ b/libwild/src/output_guard.rs
+@@ -0,0 +1,49 @@
++//! Removes what a failed link has written, so that nobody mistakes it for a finished output.
++
++use std::fs::Metadata;
++use std::path::Path;
++use std::sync::Arc;
++
++pub(crate) struct OutputGuard {
++    path: Arc<Path>,
++    before: Option<Metadata>,
++}
++
++impl OutputGuard {
++    pub(crate) fn new(path: &Arc<Path>) -> Self {
++        let _ = REPLACEMENT_ID.set(std::process::id());
++        Self {
++            path: path.clone(),
++            before: std::fs::metadata(path).ok(),
++        }
++    }
++
++    /// An output that the failed link did not touch stays.
++    pub(crate) fn discard_partial_output(&self) {
++        let _ = std::fs::remove_file(replacement_path(&self.path));
++        let Ok(now) = std::fs::metadata(&self.path) else {
++            return;
++        };
++        if now.is_file()
++            && !self
++                .before
++                .as_ref()
++                .is_some_and(|before| crate::host::fs::is_unchanged(before, &now))
++        {
++            let _ = std::fs::remove_file(&self.path);
++        }
++    }
++}
++
++/// Chosen before the linker forks, so that the parent knows the name too.
++static REPLACEMENT_ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++
++/// Where the new file is written while the old output is still there.
++pub(crate) fn replacement_path(output: &Path) -> std::path::PathBuf {
++    let mut name = output.as_os_str().to_owned();
++    name.push(format!(
++        ".tmp{:x}",
++        REPLACEMENT_ID.get_or_init(std::process::id)
++    ));
++    name.into()
++}
+diff --git a/libwild/src/platform.rs b/libwild/src/platform.rs
+index fbc38d0018389c9b1bbf57a6a66333225a9c1231..c425ca0b186df79274e5dbd8aa3860d7988c4855 100644
+--- a/libwild/src/platform.rs
++++ b/libwild/src/platform.rs
+@@ -500,6 +500,8 @@ pub(crate) trait Platform:
+         Ok(())
+     }
+ 
++    fn link_finished(_args: &Self::Args, _loaded: &[std::path::PathBuf]) {}
++
+     fn write_output_file<'data, A: Arch<Platform = Self>, F: FileSystem>(
+         output: &crate::file_writer::Output<F>,
+         layout: &Layout<'data, Self>,
+@@ -1828,6 +1830,7 @@ pub(crate) trait Args: std::fmt::Debug + Send + Sync + 'static {
+     fn is_ignored_flag(&self, _flag: &str) -> bool;
+ 
+     fn warning(&self, message: impl Into<String>) {
++        crate::inc::WARNED.store(true, std::sync::atomic::Ordering::Relaxed);
+         (self.common().warning_callback)(Warning::new(message.into()));
+     }
+ 
+diff --git a/libwild/src/save_dir.rs b/libwild/src/save_dir.rs
+index 06e9197768d39c2325b6b62df3c4c47ebffbca78..c3bbc6d819b03467b2c244b67a2e6cac8bae66fd 100644
+--- a/libwild/src/save_dir.rs
++++ b/libwild/src/save_dir.rs
+@@ -123,6 +123,11 @@ fn save_dir_from_env() -> Result<Option<PathBuf>> {
+     }
+ }
+ 
++/// Whether the linker is asked to stop after it has filled the save directory.
++pub(crate) fn skips_linking() -> bool {
++    env::var(SKIP_LINKING_ENV).is_ok()
++}
++
+ impl SaveDirState {
+     fn new(dir: PathBuf, args: Vec<String>) -> Self {
+         SaveDirState {
+@@ -152,7 +157,7 @@ impl SaveDirState {
+         self.write_args_file(&run_with_file, parsed_args)
+             .with_context(|| format!("Failed to write `{}`", run_with_file.display()))?;
+ 
+-        if env::var(SKIP_LINKING_ENV).is_ok() {
++        if skips_linking() {
+             std::process::exit(0);
+         }
+         Ok(())
+diff --git a/libwild/src/subprocess.rs b/libwild/src/subprocess.rs
+index f684550473bba90347324bfca93f2cd7f09f3e25..eca45968de69e0198b090911ccea4b49f0e68a56 100644
+--- a/libwild/src/subprocess.rs
++++ b/libwild/src/subprocess.rs
+@@ -1,6 +1,8 @@
+ use crate::Args;
+ use crate::error::Result;
++use crate::host::process::ChildEnd;
+ use crate::host::process::LinkerFork;
++use crate::output_guard::OutputGuard;
+ 
+ /// Runs the linker, in a subprocess if possible, prints any errors, then exits.
+ ///
+@@ -37,6 +39,7 @@ fn subprocess_result(mut args: Args) -> Result<i32> {
+     // Safety: The function we're in is private to this module and is only called from
+     // run_in_subprocess, which imposed the requirement that threads have not yet been started on
+     // its caller.
++    let guard = OutputGuard::new(&args.common().output);
+     match unsafe { crate::host::process::fork_linker() }? {
+         LinkerFork::Child(parent) => {
+             // Fork success in child - Run linker in this process.
+@@ -47,7 +50,9 @@ fn subprocess_result(mut args: Args) -> Result<i32> {
+                 let linker = crate::Linker::new();
+                 let _outputs = linker.run(&args)?;
+                 crate::timing::finalise_perfetto_trace()?;
++                crate::inc::prepare_detached();
+                 parent.notify_done();
++                crate::inc::finish_detached();
+                 Ok(())
+             })?;
+             Ok(0)
+@@ -58,9 +63,21 @@ fn subprocess_result(mut args: Args) -> Result<i32> {
+             crate::run(args)?;
+             Ok(0)
+         }
+-        LinkerFork::Parent(exit_status) => {
+-            // Fork success in the parent - the child has signalled us that it's done
+-            Ok(exit_status)
++        // Fork success in the parent - the child has signalled us that it's done
++        LinkerFork::Parent(ChildEnd::Done) => Ok(0),
++        LinkerFork::Parent(ChildEnd::Exited(Some(0))) if crate::save_dir::skips_linking() => Ok(0),
++        LinkerFork::Parent(ChildEnd::Exited(code)) => {
++            guard.discard_partial_output();
++            match code {
++                Some(0) | None => {
++                    crate::bail!("The linker process ended without completing the output")
++                }
++                Some(code) => Ok(code),
++            }
++        }
++        LinkerFork::Parent(ChildEnd::Killed(signal)) => {
++            guard.discard_partial_output();
++            crate::host::process::end_with_signal(signal)
+         }
+     }
+ }
+diff --git a/wild/src/main.rs b/wild/src/main.rs
+index 3534d7aa8018ac2fca5391f48b1d745f7fcd9afa..cb2bb8f4aa77ad6e5e1d878e40fc30671d26ffb8 100644
+--- a/wild/src/main.rs
++++ b/wild/src/main.rs
+@@ -25,6 +25,10 @@ fn run() -> libwild::error::Result {
+     args.set_version_info(VERSION);
+     args.parse(std::env::args)?;
+ 
++    if libwild::try_link(&mut args) {
++        return Ok(());
++    }
++
+     if libwild::should_fork(&args) {
+         // Safety: We haven't spawned any threads yet.
+         unsafe { libwild::run_in_subprocess(args) };

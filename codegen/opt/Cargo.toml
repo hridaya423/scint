@@ -1,0 +1,23 @@
+[package]
+name = "opt"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+form = { path = "../form" }
+
+[features]
+# Mistakes that tests/flow.rs switches on, one at a time, to see that it finds them.
+plant = []
+
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+debug = "line-tables-only"

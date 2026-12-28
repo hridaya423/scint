@@ -1,0 +1,35 @@
+[package]
+name = "fill"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+opt = { path = "../opt" }
+form = { path = "../form" }
+machine = { path = "../machine" }
+object = { path = "../object" }
+plain = { path = "../plain" }
+
+[features]
+default = ["check"]
+# Optimized code is compared with itself before equal tails were merged, and with FILL_CHECK=1 every value is also followed through the
+# finished machine code. FILL_CHECK=0 leaves both out. The code is the same with and without.
+check = ["machine/check"]
+plant = ["opt/plant"]
+shipped = ["form/shipped"]
+
+[package.metadata.rust-analyzer]
+rustc_private = true
+
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+debug = "line-tables-only"
+panic = "unwind"

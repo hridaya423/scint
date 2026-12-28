@@ -1,0 +1,9 @@
+[package]
+name = "app"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+plug = { path = "../plug" }
+mac = { path = "../mac" }
+linkme = "=0.3.33"
+inventory = "=0.3.20"

@@ -1,0 +1,13 @@
+[package]
+name = "linkers"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+a = { path = "a" }
+m = { path = "m" }
+d = { path = "d", optional = true }
+[features]
+d = ["dep:d"]
+[workspace]
+members = ["c"]
+exclude = ["d"]

@@ -1,0 +1,35 @@
+change-id = 162423
+
+[llvm]
+download-ci-llvm = true
+# As in Rust's own Linux builds: the packages must not need the build system's libraries.
+static-libstdcpp = true
+
+[build]
+cargo-native-static = true
+allocator = "jemalloc"
+build-stage = 2
+submodules = false
+profiler = true
+extended = true
+tools = ["cargo", "rustdoc"]
+
+[build.tool.cargo]
+features = ["ohm-defaults"]
+
+[rust]
+channel = "stable"
+download-rustc = false
+incremental = false
+optimize = true
+codegen-units = 1
+codegen-units-std = 1
+lto = "thin"
+lld = true
+# Use host LLD for protected visibility. The distribution includes Rust's pinned LLD.
+bootstrap-override-lld = "external"
+debuginfo-level = 0
+debuginfo-level-std = 1
+compress-debuginfo = "zlib"
+remap-debuginfo = true
+strip = false

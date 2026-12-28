@@ -1,0 +1,131 @@
+--- a/src/bin/cargo/main.rs
++++ b/src/bin/cargo/main.rs
+@@ -27,10 +27,9 @@
+ fn main() {
+     #[cfg(all(
+         feature = "ohm-defaults",
+-        any(
+-            all(target_os = "macos", target_arch = "aarch64"),
+-            all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-        )
++        target_os = "linux",
++        target_env = "gnu",
++        target_arch = "x86_64"
+     ))]
+     if let Some(code) = cargo::compiler::native_link_driver::enter_cli() {
+         std::process::exit(code);
+--- a/src/compiler/mod.rs
++++ b/src/compiler/mod.rs
+@@ -54,18 +54,16 @@
+ mod lto;
+ #[cfg(all(
+     feature = "ohm-defaults",
+-    any(
+-        all(target_os = "macos", target_arch = "aarch64"),
+-        all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-    )
++    target_os = "linux",
++    target_env = "gnu",
++    target_arch = "x86_64"
+ ))]
+ mod native_link;
+ #[cfg(all(
+     feature = "ohm-defaults",
+-    any(
+-        all(target_os = "macos", target_arch = "aarch64"),
+-        all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-    )
++    target_os = "linux",
++    target_env = "gnu",
++    target_arch = "x86_64"
+ ))]
+ pub mod native_link_driver;
+ mod unused_library;
+@@ -2251,10 +2249,9 @@
+     let build_scripts = build_runner.build_scripts.get(unit).cloned();
+     #[cfg(all(
+         feature = "ohm-defaults",
+-        any(
+-            all(target_os = "macos", target_arch = "aarch64"),
+-            all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-        )
++        target_os = "linux",
++        target_env = "gnu",
++        target_arch = "x86_64"
+     ))]
+     let declared_link = relink_cache.as_ref().and_then(|_| {
+         let scripts = build_scripts.as_ref()?;
+@@ -2718,8 +2715,6 @@
+         // located somewhere in there.
+         // Finally, if custom environment variables have been produced by
+         // previous build scripts, we include them in the rustc invocation.
+-        #[cfg(all(feature = "ohm-defaults", target_os = "macos", target_arch = "aarch64"))]
+-        let before_script_args = rustc.get_args().count();
+         let mut build_script_overrides_loader = false;
+         #[cfg(all(
+             feature = "ohm-defaults",
+@@ -2732,10 +2727,9 @@
+             let script_outputs = build_script_outputs.lock().unwrap();
+             #[cfg(all(
+                 feature = "ohm-defaults",
+-                any(
+-                    all(target_os = "macos", target_arch = "aarch64"),
+-                    all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-                )
++                target_os = "linux",
++                target_env = "gnu",
++                target_arch = "x86_64"
+             ))]
+             if let Some((linker, roots)) = &declared_link {
+                 declared_inputs = native_link_driver::declarations(
+@@ -5539,18 +5533,16 @@
+     command.remove_arg("--scint=early-start");
+     #[cfg(all(
+         feature = "ohm-defaults",
+-        any(
+-            all(target_os = "macos", target_arch = "aarch64"),
+-            all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-        )
++        target_os = "linux",
++        target_env = "gnu",
++        target_arch = "x86_64"
+     ))]
+     let driver = command.get_env(native_link::declared::DRIVER);
+     #[cfg(not(all(
+         feature = "ohm-defaults",
+-        any(
+-            all(target_os = "macos", target_arch = "aarch64"),
+-            all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+-        )
++        target_os = "linux",
++        target_env = "gnu",
++        target_arch = "x86_64"
+     )))]
+     let driver: Option<std::ffi::OsString> = None;
+     let driver = driver.unwrap_or_else(|| "cc".into());
+--- a/src/compiler/action_cache.rs
++++ b/src/compiler/action_cache.rs
+@@ -4245,7 +4245,11 @@
+                     Path::new(&entry.file_name()).extension() != Some(OsStr::new("rlink-objects"))
+                 })
+             });
+-        if is_edit && !super::on_save::is_watched() {
++        #[cfg(target_os = "linux")]
++        let store_later = is_edit && super::on_save::is_watched();
++        #[cfg(not(target_os = "linux"))]
++        let store_later = false;
++        if is_edit && !store_later {
+             if self.cache.trace {
+                 eprintln!("action bypass {} (edited)", self.name);
+             }
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -317,3 +317,8 @@
+ 
+ [lints]
+ workspace = true
++
++[profile.dev]
++debug = "line-tables-only"
++[profile.dev.package."*"]
++debug = false

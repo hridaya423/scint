@@ -1,0 +1,24 @@
+Scint
+Copyright 2026 the Scint authors. Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository holds patches and build scripts. The toolchain they build consists mostly of other
+people's work, under their licences. The patches in toolchain/patches modify that work and are
+offered under the licence of the file they change.
+
+  Rust (rustc, rustdoc, the standard library, rustfmt, Clippy), https://github.com/rust-lang/rust
+      MIT or Apache-2.0
+  Cargo, https://github.com/rust-lang/cargo
+      MIT or Apache-2.0
+  Ohm, the forks of Rust and Cargo whose changes the patches contain,
+  https://github.com/astral-experiments/ohm-rust and https://github.com/astral-experiments/ohm-cargo
+      MIT or Apache-2.0
+  Wild, the linker, https://github.com/wild-linker/wild
+      MIT or Apache-2.0
+  LLVM, https://llvm.org
+      Apache-2.0 with LLVM exceptions
+
+A built package also links libraries that Rust and Cargo depend on, among them libstdc++ (GPL-3.0
+with the GCC Runtime Library Exception), OpenSSL (Apache-2.0), libgit2 (GPL-2.0 with a linking
+exception), libssh2 (BSD-3-Clause), libcurl (curl licence), zlib (zlib licence) and SQLite (public
+domain). The licence texts of Rust, Cargo and their dependencies are in the licenses/ folder of the
+package.

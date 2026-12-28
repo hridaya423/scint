@@ -1,0 +1,10 @@
+[package]
+name = "split"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+low = { path = "low" }
+shared = { path = "shared" }
+[workspace]
+[profile.release]
+codegen-units = 4
