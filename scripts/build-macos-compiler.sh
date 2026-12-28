@@ -13,6 +13,11 @@ cd rust
 git -C src/tools/cargo apply --index "$repo/toolchain/patches/v1/cargo-macos.patch"
 [[ $(git -C src/tools/cargo write-tree) == "$(awk '$1=="cargo-macos" {print $2}' "$repo/toolchain/patches/v1/TREES")" ]]
 git submodule update --init --depth 1 library/backtrace
+llvm=$(git rev-parse HEAD:src/llvm-project)
+git clone --no-checkout --filter=blob:none --depth=1 --revision="$llvm" \
+    https://github.com/rust-lang/llvm-project.git src/llvm-project
+git -C src/llvm-project sparse-checkout set compiler-rt/lib/builtins compiler-rt/include
+git -C src/llvm-project checkout -q --detach "$llvm"
 cat > bootstrap.toml <<'TOML'
 change-id = 162423
 [llvm]
