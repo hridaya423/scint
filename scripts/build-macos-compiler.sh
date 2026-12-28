@@ -20,7 +20,7 @@ download-ci-llvm = true
 [build]
 submodules = false
 extended = true
-tools = ["rustdoc", "clippy"]
+tools = ["rustdoc", "clippy", "rustfmt", "rust-analyzer-proc-macro-srv"]
 [rust]
 channel = "stable"
 download-rustc = false
@@ -37,10 +37,11 @@ TOML
 stage=${SCINT_STAGE:-2}
 [[ $stage == 1 || $stage == 2 ]]
 df -h .
-python3 x.py build --stage "$stage" compiler/rustc library src/tools/rustdoc src/tools/clippy 2>&1 | tee "$repo/bootstrap.log"
+python3 x.py build --stage "$stage" compiler/rustc library src/tools/rustdoc src/tools/clippy \
+    src/tools/rustfmt rust-analyzer-proc-macro-srv 2>&1 | tee "$repo/bootstrap.log"
 host=aarch64-apple-darwin
 dist="$PWD/build/$host/stage$stage"
-for tool in rustc rustdoc clippy-driver; do
+for tool in rustc rustdoc clippy-driver cargo-clippy rustfmt cargo-fmt; do
     "$dist/bin/$tool" --version
 done
 "$dist/bin/rustc" --scint=public-api-hash --print sysroot
@@ -48,7 +49,7 @@ for path in "$dist/lib/rustlib/"{src,rustc-src}/rust; do
     if [[ -L $path ]]; then unlink "$path"; fi
 done
 mkdir ../toolchain
-cp -RL "$dist/bin" "$dist/lib" ../toolchain/
+cp -RL "$dist/bin" "$dist/lib" "$dist/libexec" ../toolchain/
 cd ..
 COPYFILE_DISABLE=1 tar -czf "$repo/scint-compiler.tar.gz" toolchain
 shasum -a 256 "$repo/scint-compiler.tar.gz"

@@ -9,8 +9,6 @@ jobs:
   compiler:
     runs-on: macos-26
     timeout-minutes: 200
-    env:
-      SCINT_STAGE: "1"
     steps:
       - uses: actions/checkout@v4
         with:

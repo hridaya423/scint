@@ -1,10 +1,16 @@
 #!/bin/bash
 set -euo pipefail
+toolchain=${1:-scint-rc1}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-cargo +scint-rc1 -V | grep 683074907
-rustc +scint-rc1 -V | grep 0ef1bc386
+cargo "+$toolchain" -V | grep 683074907
+rustc "+$toolchain" -vV | tee version
+grep -q '^host: aarch64-apple-darwin$' version
+if [[ $toolchain != scint-rc1 ]]; then
+    rustc "+$toolchain" --scint=public-api-hash --print sysroot
+    if grep -q '^commit-hash: 0ef1bc386' version; then exit 1; fi
+fi
 mkdir -p src dep/src
 cat > Cargo.toml <<'TOML'
 [workspace]
@@ -33,9 +39,13 @@ fn works() {
     assert_eq!(dep::n(), 11);
 }
 RS
-c() { cargo +scint-rc1 "$@"; }
+c() { cargo "+$toolchain" "$@"; }
 c generate-lockfile --offline
 c build -vv --locked --offline >log 2>&1 || { tail -12 log; exit 1; }
+if [[ $toolchain != scint-rc1 ]]; then
+    grep -F -- '--crate-name dep ' log | grep -Fq -- '--scint=public-api-hash'
+    grep -oE -- '--scint=[a-zA-Z0-9-]+' log | sort -u
+fi
 [[ $(target/debug/probe) == '11 alpha' ]]
 c build -v --locked --offline
 c check --offline
