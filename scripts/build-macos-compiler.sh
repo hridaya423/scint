@@ -34,14 +34,19 @@ deny-warnings = false
 lld = false
 remap-debuginfo = true
 TOML
+stage=${SCINT_STAGE:-2}
+[[ $stage == 1 || $stage == 2 ]]
 df -h .
-python3 x.py build --stage 2 compiler/rustc library src/tools/rustdoc src/tools/clippy 2>&1 | tee "$repo/bootstrap.log"
+python3 x.py build --stage "$stage" compiler/rustc library src/tools/rustdoc src/tools/clippy 2>&1 | tee "$repo/bootstrap.log"
 host=aarch64-apple-darwin
-dist="$PWD/build/$host/stage2"
+dist="$PWD/build/$host/stage$stage"
 for tool in rustc rustdoc clippy-driver; do
     "$dist/bin/$tool" --version
 done
 "$dist/bin/rustc" --scint=public-api-hash --print sysroot
+for path in "$dist/lib/rustlib/"{src,rustc-src}/rust; do
+    if [[ -L $path ]]; then unlink "$path"; fi
+done
 mkdir ../toolchain
 cp -RL "$dist/bin" "$dist/lib" ../toolchain/
 cd ..
