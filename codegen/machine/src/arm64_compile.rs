@@ -78,9 +78,9 @@ fn places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<u32, Ref
             if a.align > 4 {
                 return Err("an argument on the stack with more than 16 bytes alignment");
             }
-            stack = stack.next_multiple_of(8.max(1 << a.align));
+            stack = stack.next_multiple_of(1 << a.align);
             f(k, Where::Bytes(stack, a.size));
-            stack += a.size.next_multiple_of(8);
+            stack += a.size;
         } else if a.ty == Ty::V256 {
             return Err("a vector of 32 bytes");
         } else if is_float(a.ty) {
@@ -88,8 +88,13 @@ fn places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<u32, Ref
                 f(k, Where::Float(floats as u8));
                 floats += 1;
             } else {
-                let n = if a.ty == Ty::V128 && a.size != 8 { 16u32 } else { 8u32 };
-                stack = stack.next_multiple_of(n);
+                let (n, align) = match a.ty {
+                    Ty::V128 if a.size == 8 => (8u32, 3u8),
+                    Ty::V128 => (16u32, 4u8),
+                    Ty::F32 => (4u32, 2u8),
+                    _ => (8u32, 3u8),
+                };
+                stack = stack.next_multiple_of(1 << align);
                 f(k, Where::Stack(stack));
                 stack += n;
             }
@@ -98,13 +103,18 @@ fn places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<u32, Ref
             let on_stack = rest.take().unwrap_or(ints + first as usize >= 8);
             if first {
                 rest = Some(on_stack);
-                if on_stack {
-                    stack = stack.next_multiple_of(16);
-                }
             }
             if on_stack {
+                let (n, align) = match a.ty {
+                    Ty::I8 => (1u32, 0u8),
+                    Ty::I16 => (2u32, 1u8),
+                    Ty::I32 => (4u32, 2u8),
+                    _ => (8u32, 3u8),
+                };
+                let align = if a.align > align { a.align } else { align };
+                stack = stack.next_multiple_of(1 << align);
                 f(k, Where::Stack(stack));
-                stack += 8;
+                stack += n;
             } else {
                 if ints >= 8 {
                     return Err("too many integer arguments");
@@ -346,15 +356,17 @@ impl Compiler {
                     }
                 }
                 Where::Stack(o) => {
+                    self.addr_into(29, 16 + o as i64, X9);
                     if t == Ty::V128 {
-                        self.addr_into(29, 16 + o as i64, X9);
-                        self.load_at(Asz::X, X10, X9, 0);
-                        self.store_at(Asz::X, X10, SP, off);
-                        self.load_at(Asz::X, X10, X9, 8);
-                        self.store_at(Asz::X, X10, SP, off + 8);
+                        let code = if arg.size == 8 { 3 } else { 4 };
+                        self.load_fp_at(code, 0, X9, 0);
+                        self.store_fp_at(code, 0, SP, off);
+                    } else if t.is_float() {
+                        let code = if t == Ty::F32 { 2 } else { 3 };
+                        self.load_fp_at(code, 0, X9, 0);
+                        self.store_fp_at(code, 0, SP, off);
                     } else {
-                        self.addr_into(29, 16 + o as i64, X9);
-                        self.load_at(Asz::X, X10, X9, 0);
+                        self.load_at(mem_size(t), X10, X9, 0);
                         self.store_at(Asz::X, X10, SP, off);
                     }
                 }
@@ -1500,8 +1512,12 @@ impl Compiler {
                         self.load_fp_at(code, 0, SP, off);
                         self.store_fp_at(code, 0, SP, o as i64);
                     } else {
-                        self.argument(b, u, r, a[k], X9);
-                        self.store_at(Asz::X, X9, SP, o as i64);
+                        if a[k].ty.is_float() {
+                            self.get(b, u, r, X9);
+                        } else {
+                            self.argument(b, u, r, a[k], X9);
+                        }
+                        self.store_at(mem_size(a[k].ty), X9, SP, o as i64);
                     }
                 }
                 Where::Bytes(o, n) => {

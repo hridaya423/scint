@@ -47,6 +47,11 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* --embedded-debug --require-backend
             cargo +1.100.0 test --manifest-path codegen/object/Cargo.toml --test arm64
+            backend=( "$PWD"/backend/libhostcodegen-*.dylib )
+            export FILL_ARM64_MACHO_DYLIB="${backend[0]}"
+            FILL_HASH=$(awk '$1=="codegen"{print $2}' toolchain/patches/v1/TREES)
+            export FILL_HASH
+            RUSTC_BOOTSTRAP=1 cargo +1.100.0 test --frozen --manifest-path codegen/fill/Cargo.toml --features shipped --test arm64_macho packed_small_stack_args_with_llvm_mix
           fi
           if [[ "$RUNNER_OS" != Linux ]]; then
             python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* --no-debug-info --require-backend

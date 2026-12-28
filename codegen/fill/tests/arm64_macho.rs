@@ -330,6 +330,29 @@ fn split_codegen_units_panic_and_abi_probe() {
 }
 
 #[test]
+fn packed_small_stack_args_with_llvm_mix() {
+    let temp = Temp::new("stack_args");
+    let built = compile(&temp.0, "stack_args", "stack_args.rs", &[], true);
+    assert!(
+        built.log.contains("target features on arm64-darwin"),
+        "expected target-feature functions to stay on LLVM, log:\n{}",
+        built.log
+    );
+    assert!(emitted_ours(&built.log) > 0, "expected a Scint codegen unit, log:\n{}", built.log);
+    let output = run(&built.out);
+    assert!(output.status.success(), "stack_args failed: {}", stderr(&output));
+    let stock = compile(&temp.0, "stack_args_stock", "stack_args.rs", &[], false);
+    let stock_output = run(&stock.out);
+    assert!(stock_output.status.success(), "stock stack_args failed: {}", stderr(&stock_output));
+    assert_eq!(stdout(&output), stdout(&stock_output), "log:\n{}", built.log);
+    assert!(
+        stdout(&output).ends_with("sums 136 136 226\n"),
+        "unexpected stack argument results:\n{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn split_debuginfo_unpacked_debug_objects_and_lldb() {
     let temp = Temp::new("unpacked");
     let fixture_dir = fixtures();

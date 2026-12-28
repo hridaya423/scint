@@ -881,6 +881,79 @@ fn abi_calls() {
         checks.push_str(&format!("if ({name}(1,2,3,4,5,6,7,8,9,10) != 55) {{ printf(\"FAIL {name}\\n\"); return 1; }}\n"));
     }
 
+    // Small scalar stack arguments are packed at natural size and alignment.
+    {
+        let mixed = [
+            Ty::I8, Ty::I16, Ty::I32, Ty::I64, Ty::I8, Ty::I16, Ty::I32, Ty::I64,
+            Ty::I8, Ty::I16, Ty::I32, Ty::I64, Ty::I8, Ty::I16, Ty::I32, Ty::I64,
+        ];
+        let args: Vec<Arg> = mixed.iter().map(|&ty| arg_h(ty, How::ZExt)).collect();
+        let name = "t_small_stack16";
+        let (mut b, ps) = start(&args, &[arg(Ty::I64)]);
+        let mut acc = Ref::int(0).unwrap();
+        for (k, &p) in ps.iter().enumerate() {
+            let v = if mixed[k] == Ty::I64 {
+                p
+            } else {
+                inst(&mut b, Op::ZExt, Ty::I64, 0, p, Ref::NONE, ty_index(mixed[k]))
+            };
+            acc = inst(&mut b, Op::Add, Ty::I64, 0, acc, v, 0);
+        }
+        ret_one(&mut b, acc);
+        form::verify::verify_final(&b).unwrap();
+        define(&mut m, name, &b);
+        let types = "uint8_t,uint16_t,uint32_t,uint64_t,uint8_t,uint16_t,uint32_t,uint64_t,uint8_t,uint16_t,uint32_t,uint64_t,uint8_t,uint16_t,uint32_t,uint64_t";
+        let vals = "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16";
+        decls.push_str(&format!("extern int64_t {name}({types});\n"));
+        checks.push_str(&format!("if ({name}({vals}) != 136) {{ printf(\"FAIL {name}\\n\"); return 1; }}\n"));
+
+        let ext = 7300u32;
+        m.extern_symbol(ext, "c_small_stack16", SymKind::Function);
+        let name = "t_call_c_small_stack16";
+        let (mut b, ps) = start(&args, &[arg(Ty::I64)]);
+        let sig = b.add_sig(Conv::C, 0, &args, &[arg(Ty::I64)]);
+        let sym = b.sym(Sym::Global(ext as u64));
+        let list = b.add_list(&ps.iter().map(|p| p.0).collect::<Vec<_>>());
+        let r = inst(&mut b, Op::Call, Ty::I64, 0, sym, sig, list);
+        ret_one(&mut b, r);
+        form::verify::verify_final(&b).unwrap();
+        define(&mut m, name, &b);
+        decls.push_str(&format!("extern int64_t {name}({types});\n"));
+        checks.push_str(&format!("if ({name}({vals}) != 136) {{ printf(\"FAIL {name}\\n\"); return 1; }}\n"));
+    }
+
+    // Eleven float arguments: s0..s7 and three packed on the stack.
+    {
+        let name = "t_sum11f32";
+        let args: Vec<Arg> = (0..11).map(|_| arg(Ty::F32)).collect();
+        let (mut b, ps) = start(&args, &[arg(Ty::F32)]);
+        let mut acc = ps[0];
+        for &p in &ps[1..] {
+            acc = inst(&mut b, Op::FAdd, Ty::F32, 0, acc, p, 0);
+        }
+        ret_one(&mut b, acc);
+        form::verify::verify_final(&b).unwrap();
+        define(&mut m, name, &b);
+        let types = "float,float,float,float,float,float,float,float,float,float,float";
+        let vals = "1,2,3,4,5,6,7,8,9,10,11";
+        decls.push_str(&format!("extern float {name}({types});\n"));
+        checks.push_str(&format!("if ({name}({vals}) != 66.0f) {{ printf(\"FAIL {name}\\n\"); return 1; }}\n"));
+
+        let ext = 7301u32;
+        m.extern_symbol(ext, "c_sum11f32", SymKind::Function);
+        let name = "t_call_c_sum11f32";
+        let (mut b, ps) = start(&args, &[arg(Ty::F32)]);
+        let sig = b.add_sig(Conv::C, 0, &args, &[arg(Ty::F32)]);
+        let sym = b.sym(Sym::Global(ext as u64));
+        let list = b.add_list(&ps.iter().map(|p| p.0).collect::<Vec<_>>());
+        let r = inst(&mut b, Op::Call, Ty::F32, 0, sym, sig, list);
+        ret_one(&mut b, r);
+        form::verify::verify_final(&b).unwrap();
+        define(&mut m, name, &b);
+        decls.push_str(&format!("extern float {name}({types});\n"));
+        checks.push_str(&format!("if ({name}({vals}) != 66.0f) {{ printf(\"FAIL {name}\\n\"); return 1; }}\n"));
+    }
+
     // Ten double arguments: d0..d7 and two on the stack.
     {
         let name = "t_sum10d";
@@ -1096,6 +1169,12 @@ typedef struct {{ float f; double d; }} MF;
 typedef struct {{ double d; int64_t i; }} FI;
 typedef struct {{ int64_t a, b, c; }} Big;
 Big c_make_big(int64_t a, int64_t b) {{ Big r = {{a, b, a * b}}; return r; }}
+int64_t c_small_stack16(uint8_t a0,uint16_t a1,uint32_t a2,uint64_t a3,uint8_t a4,uint16_t a5,uint32_t a6,uint64_t a7,uint8_t a8,uint16_t a9,uint32_t a10,uint64_t a11,uint8_t a12,uint16_t a13,uint32_t a14,uint64_t a15) {{
+    return (int64_t)a0+a1+a2+a3+a4+a5+a6+a7+a8+a9+a10+a11+a12+a13+a14+a15;
+}}
+float c_sum11f32(float a0,float a1,float a2,float a3,float a4,float a5,float a6,float a7,float a8,float a9,float a10) {{
+    return a0+a1+a2+a3+a4+a5+a6+a7+a8+a9+a10;
+}}
 {decls}
 int main(void) {{
 {checks}
