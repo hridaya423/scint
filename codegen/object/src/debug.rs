@@ -7,6 +7,10 @@ use std::sync::Arc;
 /// Where `Tables` writes its sections and relocations.
 pub(crate) trait Sink {
     fn section(&mut self, name: &'static str, data: &[u8], rels: &[Rel]) -> Sym;
+
+    fn parts(&mut self, name: &'static str, data: &[&[u8]], rels: impl Iterator<Item = Rel>) -> Sym {
+        self.section(name, &data.concat(), &rels.collect::<Vec<_>>())
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -14,8 +18,11 @@ pub(crate) struct ElfSink<'a>(pub(crate) &'a mut Object);
 #[cfg(not(target_os = "windows"))]
 impl Sink for ElfSink<'_> {
     fn section(&mut self, name: &'static str, data: &[u8], rels: &[Rel]) -> Sym {
+        self.parts(name, &[data], rels.iter().copied())
+    }
+    fn parts(&mut self, name: &'static str, data: &[&[u8]], rels: impl Iterator<Item = Rel>) -> Sym {
         let n = self.0.name(&[".rela", name]);
-        let s = self.0.section_of(n, PROGBITS, if name == ".debug_str" { 0x30 } else { 0 }, 1, &[data], &|o| rels.iter().for_each(|r| r.write(o)));
+        let s = self.0.section_of(n, PROGBITS, if name == ".debug_str" { 0x30 } else { 0 }, 1, data, rels);
         if name == ".debug_str" {
             self.0.heads[s as usize].entry = 1;
         }
@@ -31,9 +38,13 @@ impl Hasher for Quick {
         let mut take = |n: u64| self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut words = b.chunks_exact(8);
         words.by_ref().for_each(|w| take(u64::from_le_bytes(w.try_into().unwrap())));
-        let mut last = [0; 8];
-        last[..words.remainder().len()].copy_from_slice(words.remainder());
-        take(u64::from_le_bytes(last) ^ (b.len() as u64) << 56);
+        let rest = words.remainder();
+        let last = match b.last_chunk::<8>() {
+            _ if rest.is_empty() => 0,
+            Some(word) => u64::from_le_bytes(*word) >> (8 * (8 - rest.len())),
+            None => rest.iter().rev().fold(0, |n, &x| n << 8 | u64::from(x)),
+        };
+        take(last ^ (b.len() as u64) << 56);
     }
     fn write_usize(&mut self, n: usize) {
         self.0 = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -82,6 +93,9 @@ impl From<&str> for Name {
         NAMES.with_borrow_mut(|n| {
             if let Some((&text, &id)) = n.of.get_key_value(s) {
                 return Name { id, text };
+            }
+            if n.of.is_empty() {
+                n.of.reserve(4096);
             }
             let (text, id) = (n.keep(s), n.of.len() as u32);
             n.of.insert(text, id);
@@ -238,6 +252,8 @@ pub struct Tables {
     string_of: Vec<u32>,
     head: [u32; 3],
     files: Vec<String>,
+    /// Most recent file number by path length. The compilation directory occupies files[0].
+    recent: [u32; 128],
     file_of: HashMap<String, u32>,
     /// Places in `info` that point into `.debug_str`.
     string_at: Vec<(u32, u32)>,
@@ -298,7 +314,7 @@ impl Tables {
         let mut t = Tables {
             version,
             line: Vec::new(), line_rels: Vec::new(), info: Vec::new(), info_rels: Vec::new(), ranges: Vec::new(), range_rels: Vec::new(),
-            index: Vec::new(), index_rels: Vec::new(), strings: Vec::new(), string_of: Vec::new(), head: [0; 3], files: Vec::new(), file_of: HashMap::default(),
+            index: Vec::new(), index_rels: Vec::new(), strings: Vec::new(), string_of: Vec::new(), head: [0; 3], files: Vec::new(), recent: [0; 128], file_of: HashMap::default(),
             string_at: Vec::new(), routines: Vec::new(), routine_of: HashMap::default(), inlined: Vec::new(), globals: Vec::new(),
             entry_at: Vec::new(), pieces: Vec::new(), piece_rels: Vec::new(), pieces_at: Vec::new(),
         };
@@ -316,12 +332,19 @@ impl Tables {
     }
     /// Number of a source file; 0 is the main one.
     pub fn file(&mut self, path: &str) -> u32 {
+        let slot = path.len() % self.recent.len();
+        let last = &mut self.recent[slot];
+        if self.files.get(*last as usize + 1).is_some_and(|s| s == path) {
+            return *last;
+        }
         if let Some(&n) = self.file_of.get(path) {
+            *last = n;
             return n;
         }
         let n = self.file_of.len() as u32;
         self.file_of.insert(path.into(), n);
         self.files.push(path.into());
+        *last = n;
         n
     }
 
@@ -336,9 +359,7 @@ impl Tables {
             self.info.push(code);
             return self.name(n);
         }
-        self.info.push(short);
-        self.info.extend_from_slice(n.text.as_bytes());
-        self.info.push(0);
+        self.info.extend([short].into_iter().chain(n.text.bytes()).chain([0]));
     }
     fn name(&mut self, n: Name) {
         let k = n.id as usize;
@@ -422,9 +443,10 @@ impl Tables {
     fn blocks(&mut self, start: Sym, f: &Function) {
         let mut rest = f.variables;
         let mut take = |t: &mut Tables, block: u32| {
-            let n = rest.iter().take_while(|v| v.block == block).count();
-            rest[..n].iter().for_each(|v| t.variable(v, f.places));
-            rest = &rest[n..];
+            while let Some((v, tail)) = rest.split_first() && v.block == block {
+                t.variable(v, f.places);
+                rest = tail;
+            }
         };
         take(self, u32::MAX);
         let mut open = 0;
@@ -846,11 +868,7 @@ impl Tables {
         line.extend_from_slice(&(h.len() as u32).to_le_bytes());
         line.extend_from_slice(&h);
         close(&mut line, self.line.len());
-        let mut line_data = line;
-        line_data.extend_from_slice(&self.line);
-        let line_offset = line_data.len() - self.line.len();
-        let line_rels: Vec<Rel> = self.line_rels.iter().map(|r| Rel { at: r.at + line_offset as u32, ..*r }).collect();
-        let lines = sink.section(".debug_line", &line_data, &line_rels);
+        let lines = sink.parts(".debug_line", &[&line, &self.line], shifted(&self.line_rels, line.len() as u32));
 
         let mut ranges = if self.version < 5 { vec![] } else { vec![0, 0, 0, 0, 5, 0, 8, 0, 0, 0, 0, 0] };
         let first_range = ranges.len();
@@ -859,15 +877,9 @@ impl Tables {
         if self.version >= 5 {
             close(&mut ranges, first_piece - first_range + self.pieces.len());
         }
-        let mut ranges_data = ranges;
-        ranges_data.extend_from_slice(&self.ranges);
-        ranges_data.extend_from_slice(end);
-        ranges_data.extend_from_slice(&self.pieces);
-        let ranges_rels: Vec<Rel> = self.range_rels.iter().map(|r| Rel { at: r.at + first_range as u32, ..*r })
-            .chain(self.piece_rels.iter().map(|r| Rel { at: r.at + first_piece as u32, ..*r }))
-            .collect();
         let ranges_name = if self.version < 5 { ".debug_ranges" } else { ".debug_rnglists" };
-        let ranges = sink.section(ranges_name, &ranges_data, &ranges_rels);
+        let range_rels = shifted(&self.range_rels, first_range as u32).chain(shifted(&self.piece_rels, first_piece as u32));
+        let ranges = sink.parts(ranges_name, &[&ranges, &self.ranges, end, &self.pieces], range_rels);
 
         let start_of = |to| match to {
             Entry::Type(k) => places.types[k as usize],
@@ -888,28 +900,23 @@ impl Tables {
             word(words + 14, strings, self.head[2] as usize),
             word(words + 26, ranges, first_range),
         ];
-        let mut info_data = Vec::with_capacity(self.info.len() + own.len() + 1);
-        info_data.extend_from_slice(&self.info);
-        info_data.extend_from_slice(&own);
-        info_data.push(0);
-        let mut info_rels = Vec::new();
-        info_rels.extend_from_slice(&head);
-        info_rels.extend_from_slice(&self.info_rels);
-        info_rels.extend(own_rels.iter().map(|r| Rel { at: r.at + n, ..*r }));
-        info_rels.extend(self.string_at.iter().map(|&(at, s)| word(at, strings, s as usize)));
-        info_rels.extend(own_strings.iter().map(|&(at, s)| word(at + n, strings, s as usize)));
-        info_rels.extend(self.pieces_at.iter().map(|&(at, p)| word(at + n, ranges, first_piece + p as usize)));
-        let info = sink.section(".debug_info", &info_data, &info_rels);
+        let info_rels = head.into_iter()
+            .chain(self.info_rels)
+            .chain(shifted(&own_rels, n))
+            .chain(self.string_at.iter().map(|&(at, s)| word(at, strings, s as usize)))
+            .chain(own_strings.iter().map(|&(at, s)| word(at + n, strings, s as usize)))
+            .chain(self.pieces_at.iter().map(|&(at, p)| word(at + n, ranges, first_piece + p as usize)));
+        let info = sink.parts(".debug_info", &[&self.info, &own, &[0]], info_rels);
 
-        let mut index = vec![0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0];
+        let mut index = [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0];
         close(&mut index, self.index.len() + 16);
-        let mut aranges_data = index;
-        aranges_data.extend_from_slice(&self.index);
-        aranges_data.extend_from_slice(&[0; 16]);
-        let mut aranges_rels: Vec<Rel> = self.index_rels.iter().map(|r| Rel { at: r.at + 16, ..*r }).collect();
-        aranges_rels.push(word(6, info, 0));
-        sink.section(".debug_aranges", &aranges_data, &aranges_rels);
+        let index_rels = shifted(&self.index_rels, 16).chain([word(6, info, 0)]);
+        sink.parts(".debug_aranges", &[&index, &self.index, &[0; 16]], index_rels);
     }
+}
+
+fn shifted(rels: &[Rel], by: u32) -> impl Iterator<Item = Rel> {
+    rels.iter().map(move |r| Rel { at: r.at + by, ..*r })
 }
 
 /// Pieces for DWARF 4: a mark with the address that they count from, then start and end of each. The end is 16 zeros.

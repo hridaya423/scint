@@ -913,6 +913,9 @@ impl<'a> Debug<'a> {
     fn variables<W: Writer>(&mut self, o: &mut W, b: &Body, size: u32, slots: &[u32]) {
         self.found.clear();
         self.places.clear();
+        if self.table.watched.is_empty() {
+            return;
+        }
         let watched = std::mem::take(&mut self.table.watched);
         for i in b.insts.iter().filter(|i| i.op == Op::Watch) {
             let unit = self.unit;

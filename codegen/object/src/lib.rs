@@ -44,12 +44,12 @@ pub struct Rel {
 }
 
 impl Rel {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn bytes(self) -> [u8; 24] {
         let mut e = [0; 24];
         e[..8].copy_from_slice(&(self.at as u64).to_le_bytes());
         e[8..16].copy_from_slice(&((self.sym.0 as u64) << 32 | self.kind as u64).to_le_bytes());
         e[16..].copy_from_slice(&self.add.to_le_bytes());
-        out.extend_from_slice(&e);
+        e
     }
 }
 
@@ -230,9 +230,11 @@ impl Object {
     fn add_symbol(&mut self, name: u32, local: bool, info: u8, other: u8) -> Sym {
         let t = if local { &mut self.locals } else { &mut self.globals };
         let n = t.len() as u32 / 24;
-        t.extend_from_slice(&name.to_le_bytes());
-        t.extend_from_slice(&[info, other]);
-        t.extend_from_slice(&[0; 18]);
+        let mut entry = [0; 24];
+        entry[..4].copy_from_slice(&name.to_le_bytes());
+        entry[4] = info;
+        entry[5] = other;
+        t.extend_from_slice(&entry);
         Sym(if local { n } else { n | GLOBAL })
     }
     /// A name that is defined elsewhere, or later here.
@@ -275,10 +277,10 @@ impl Object {
 
     /// Adds a section with its relocations, which stand right behind it. `name` is that of the relocations, ".rela" and then its own.
     fn section(&mut self, name: u32, kind: u32, flags: u64, align: u64, data: &[u8], rels: &[Rel]) -> u32 {
-        self.section_of(name, kind, flags, align, &[data], &|o| rels.iter().for_each(|r| r.write(o)))
+        self.section_of(name, kind, flags, align, &[data], rels.iter().copied())
     }
-    /// The same, with content that lies in several pieces and relocations that `rels` writes.
-    fn section_of(&mut self, name: u32, kind: u32, flags: u64, align: u64, data: &[&[u8]], rels: &dyn Fn(&mut Vec<u8>)) -> u32 {
+    /// Adds several slices as one section and writes the relocations as they arrive.
+    fn section_of(&mut self, name: u32, kind: u32, flags: u64, align: u64, data: &[&[u8]], rels: impl Iterator<Item = Rel>) -> u32 {
         self.out.resize(self.out.len().next_multiple_of(align.max(1) as usize), 0);
         let at = self.out.len() as u64;
         data.iter().for_each(|d| self.out.extend_from_slice(d));
@@ -288,12 +290,18 @@ impl Object {
         let end = self.out.len();
         self.out.resize(end.next_multiple_of(8), 0);
         let at = self.out.len() as u64;
-        rels(&mut self.out);
+        let mut syms = 0;
+        self.out.extend(rels.flat_map(|r| {
+            syms |= r.sym.0;
+            r.bytes()
+        }));
         if self.out.len() as u64 == at {
             self.out.truncate(end);
         } else {
+            // Local symbols already have their final numbers. Only mark sections that need renumbering.
+            let link = if syms & GLOBAL != 0 { TO_SYMTAB } else { 0 };
             // INFO_LINK, and in the same group as the section.
-            self.heads.push(Head { name, kind: RELA, flags: 0x40 | flags & GROUP, at, size: self.out.len() as u64 - at, link: TO_SYMTAB, info: n, align: 8, entry: 24 });
+            self.heads.push(Head { name, kind: RELA, flags: 0x40 | flags & GROUP, at, size: self.out.len() as u64 - at, link, info: n, align: 8, entry: 24 });
         }
         n
     }
@@ -459,16 +467,16 @@ impl Object {
         let locals = self.locals.len() as u32 / 24;
         let number = |s: u32| if s & GLOBAL != 0 { (s & !GLOBAL) + locals } else { s };
         for h in &mut self.heads {
-            if h.link != TO_SYMTAB {
-                continue;
-            }
-            h.link = symtab;
             if h.kind == RELA {
+                if std::mem::replace(&mut h.link, symtab) != TO_SYMTAB {
+                    continue;
+                }
                 for e in self.out[h.at as usize..][..h.size as usize].chunks_exact_mut(24) {
                     let s = number(u32::from_le_bytes(e[12..16].try_into().unwrap()));
                     e[12..16].copy_from_slice(&s.to_le_bytes());
                 }
-            } else {
+            } else if h.link == TO_SYMTAB {
+                h.link = symtab;
                 h.info = number(h.info);
             }
         }
