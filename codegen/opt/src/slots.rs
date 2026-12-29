@@ -428,7 +428,7 @@ impl Slots {
         }
         self.list = next;
         // A loop reaches as far as the loops that start in it.
-        for k in (0..n).rev().filter(|&k| self.until[k] > 0).collect::<Vec<_>>() {
+        for k in (0..n).rev() {
             let mut x = k + 1;
             while x < self.until[k] as usize {
                 self.until[k] = self.until[k].max(self.until[x]);
@@ -496,18 +496,22 @@ impl Slots {
                 }
             }
         }
-        let mut again = true;
-        while again {
-            again = false;
-            for k in (0..n).rev() {
+        // Only a back edge can reach a predecessor already visited in this sweep.
+        let mut end = n;
+        while end != 0 {
+            for k in (0..std::mem::take(&mut end)).rev() {
+                let mut changed = false;
                 for x in 0..w {
                     let mut out = 0;
                     for e in self.edge_from[k]..self.edge_from[k + 1] {
                         out |= self.alive[self.edges[e as usize].1 as usize * w + x];
                     }
                     let new = needs[k * w + x] | out & !kills[k * w + x];
-                    again |= new != self.alive[k * w + x];
+                    changed |= new != self.alive[k * w + x];
                     self.alive[k * w + x] = new;
+                }
+                if changed {
+                    end = end.max(self.until[k] as usize);
                 }
             }
         }
