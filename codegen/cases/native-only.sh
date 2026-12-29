@@ -76,7 +76,19 @@ printf 'SCNT_OK!' | cmp - actual
 native --edition 2024 --crate-type rlib --crate-name l -O -Clinker-plugin-lto -Cdebuginfo=1 "$cases/shipped/lib.rs" -o libl.rlib
 objdump -h libl.rlib >sections
 grep -q '[.]scint[.]form' sections
+cat >builtins.rs <<'RS'
+#![no_builtins]
+#[inline(never)]
+pub fn answer() -> u64 { 42 }
+RS
+native --edition 2024 --crate-type rlib -O -Clinker-plugin-lto builtins.rs -o libbuiltins.rlib
+objdump -h libbuiltins.rlib >sections
+grep -q '[.]text' sections
+if grep -q '[.]scint[.]form' sections; then exit 1; fi
+echo 'fn main() { assert_eq!(builtins::answer(), 42); }' >call.rs
 for mode in fat thin; do
+    native --edition 2024 -O -Clto="$mode" --extern builtins=libbuiltins.rlib call.rs -o call
+    ./call
     native --edition 2024 -O -Clto="$mode" -Cdebuginfo=1 --extern l=libl.rlib "$cases/shipped/main.rs" -o joined 2>diagnostics
     test ! -s diagnostics
     test "$(./joined)" = "42 [1, 4, 9]"

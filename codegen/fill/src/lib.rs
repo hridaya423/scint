@@ -487,7 +487,12 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
     #[cfg(not(feature = "native-only"))]
     let save = lto::part() != lto::Part::None;
     #[cfg(feature = "native-only")]
-    let save = lto::wanted(&tcx.sess.opts, tcx.crate_types());
+    let save = lto::wanted(&tcx.sess.opts, tcx.crate_types()) && {
+        // rustc_codegen_ssa::back::link::ignored_for_lto links these crates as machine code.
+        tcx.sess.target.no_builtins
+            || tcx.crate_types() != [CrateType::Rlib]
+            || !(tcx.is_compiler_builtins(LOCAL_CRATE) || rustc_hir::find_attr!(tcx.hir_krate_attrs(), NoBuiltins))
+    };
     if save && whole.name().as_str() != "trial" {
         if let Some(why) = &unit.refused {
             return Err(why.clone());

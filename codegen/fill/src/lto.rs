@@ -261,6 +261,9 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
     let start = std::time::Instant::now();
     let files = rlibs.iter().map(|p| std::fs::read(p).map(|b| (p, b)).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
     let (mut forms, mut names, mut read_by_stock) = (vec![], vec!["main"], vec![]);
+    // The unwind tables reference the personality after the reachability walk.
+    #[cfg(feature = "native-only")]
+    names.push("rust_eh_personality");
     names.extend(exported.iter().map(|n| &n[..]));
     let mut look = |from: &dyn std::fmt::Display, o| {
         match object(o).ok_or_else(|| format!("{from}: a damaged object"))? {
