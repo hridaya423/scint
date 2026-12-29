@@ -1,11 +1,484 @@
+diff --git a/compiler/rustc_codegen_ssa/src/back/command.rs b/compiler/rustc_codegen_ssa/src/back/command.rs
+index 7420f18a..0d3f8b01 100644
+--- a/compiler/rustc_codegen_ssa/src/back/command.rs
++++ b/compiler/rustc_codegen_ssa/src/back/command.rs
+@@ -14,6 +14,8 @@ pub(crate) struct Command {
+     env: Vec<(OsString, OsString)>,
+     env_remove: Vec<OsString>,
+     env_clear: bool,
++    exec_program: Option<OsString>,
++    exec_args: Option<Vec<OsString>>,
+ }
+ 
+ #[derive(Clone)]
+@@ -43,6 +45,8 @@ fn _new(program: Program) -> Command {
+             env: Vec::new(),
+             env_remove: Vec::new(),
+             env_clear: false,
++            exec_program: None,
++            exec_args: None,
+         }
+     }
+ 
+@@ -96,12 +100,24 @@ fn _env_remove(&mut self, key: &OsStr) {
+     }
+ 
+     pub(crate) fn output(&mut self) -> io::Result<Output> {
+-        self.command().output()
++        self.command_for_exec().output()
+     }
+ 
+     pub(crate) fn command(&self) -> process::Command {
++        self.command_with_program(None, None)
++    }
++
++    pub(crate) fn command_for_exec(&self) -> process::Command {
++        self.command_with_program(self.exec_program.as_deref(), self.exec_args.as_deref())
++    }
++
++    fn command_with_program(
++        &self,
++        exec_program: Option<&OsStr>,
++        exec_args: Option<&[OsString]>,
++    ) -> process::Command {
+         let mut ret = match self.program {
+-            Program::Normal(ref p) => process::Command::new(p),
++            Program::Normal(ref p) => process::Command::new(exec_program.unwrap_or(p.as_os_str())),
+             Program::CmdBatScript(ref p) => {
+                 let mut c = process::Command::new("cmd");
+                 c.arg("/c").arg(p);
+@@ -113,7 +129,7 @@ pub(crate) fn command(&self) -> process::Command {
+                 c
+             }
+         };
+-        ret.args(&self.args);
++        ret.args(exec_args.unwrap_or(&self.args));
+         ret.envs(self.env.clone());
+         for k in &self.env_remove {
+             ret.env_remove(k);
+@@ -124,6 +140,25 @@ pub(crate) fn command(&self) -> process::Command {
+         ret
+     }
+ 
++    /// Sets the executable used only when spawning, leaving the displayed program
++    /// (and thus `Debug`, `--print link-args`, and diagnostics) unchanged.
++    pub(crate) fn set_exec_program(&mut self, program: OsString) {
++        self.exec_program = Some(program);
++    }
++
++    /// Sets the arguments used only when spawning, leaving the displayed command
++    /// (`Debug`, `--print link-args`, and error messages) unchanged.
++    pub(crate) fn set_exec_args(&mut self, args: Vec<OsString>) {
++        self.exec_args = Some(args);
++    }
++
++    pub(crate) fn get_env(&self, key: &OsStr) -> Option<&OsStr> {
++        if self.env_clear || self.env_remove.iter().any(|k| k.as_os_str() == key) {
++            return None;
++        }
++        self.env.iter().rev().find(|(k, _)| k.as_os_str() == key).map(|(_, v)| v.as_os_str())
++    }
++
+     // extensions
+ 
+     pub(crate) fn get_args(&self) -> &[OsString] {
+@@ -131,6 +166,7 @@ pub(crate) fn get_args(&self) -> &[OsString] {
+     }
+ 
+     pub(crate) fn take_args(&mut self) -> Vec<OsString> {
++        self.exec_args = None;
+         mem::take(&mut self.args)
+     }
+ 
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+index f80622eb..339f1352 100644
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -1327,6 +1327,9 @@ fn link_natively(
+         for k in sess.target.link_env_remove.as_ref() {
+             cmd.env_remove(k.as_ref());
+         }
++        if let Some(fast_apple_cc) = fast_apple_cc_program(sess, &cmd, &linker_path, flavor) {
++            cmd.set_exec_program(fast_apple_cc.into_os_string());
++        }
+         (cmd, jobserver_tokens)
+     };
+     let (mut cmd, mut jobserver_tokens) = command(flavor);
+@@ -2199,7 +2202,7 @@ fn exec_linker(
+     // The theory is that this is then accepted on all linkers and the linker
+     // will read all its options out of there instead of looking at the command line.
+     if !cmd.very_likely_to_exceed_some_spawn_limit() {
+-        match cmd.command().stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
++        match cmd.command_for_exec().stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+             Ok(child) => {
+                 let output = child.wait_with_output();
+                 flush_linked_file(&output, out_filename)?;
+@@ -3316,6 +3319,8 @@ fn linker_with_args(
+         cmd.link_arg(format!("{prefix}{threads}"));
+     }
+ 
++    maybe_dedup_apple_system_libs(cmd, sess, flavor, crate_type);
++
+     (cmd.take_cmd(), tokens)
+ }
+ 
+@@ -4071,6 +4076,106 @@ fn add_apple_link_args(cmd: &mut dyn Linker, sess: &Session, flavor: LinkerFlavo
+     }
+ }
+ 
++#[cfg(target_os = "macos")]
++fn find_executable_in_path(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
++    use std::os::unix::fs::PermissionsExt;
++    env::split_paths(path).map(|dir| dir.join(name)).find(|candidate| {
++        fs::metadata(candidate)
++            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
++    })
++}
++
++/// Resolve the real Apple clang driver for rustc's default macOS `cc` link path.
++///
++/// `/usr/bin/cc` is a tool shim that resolves the active Xcode toolchain and then
++/// executes clang. When the active developer directory has the standard Xcode or
++/// CommandLineTools layout, we can execute that clang directly and avoid the shim's
++/// startup while preserving the visible `cc` command and all arguments/env.
++#[cfg(target_os = "macos")]
++fn fast_apple_cc_program(
++    sess: &Session,
++    cmd: &Command,
++    linker_path: &Path,
++    flavor: LinkerFlavor,
++) -> Option<PathBuf> {
++    if !matches!(flavor, LinkerFlavor::Darwin(Cc::Yes, Lld::No))
++        || linker_path != Path::new("cc")
++        || sess.opts.cg.linker.is_some()
++        || sess.opts.cg.linker_flavor.is_some()
++        || !sess.opts.cg.linker_features.enabled.is_empty()
++        || !sess.opts.cg.linker_features.disabled.is_empty()
++        || sess.target.linker.is_some()
++        || sess.target.os != Os::MacOs
++        || sess.target.arch != sess.host.arch
++        || !sess.target.link_env.as_ref().is_empty()
++        || env::var_os("TOOLCHAINS").is_some()
++    {
++        return None;
++    }
++
++    let sdkroot = Path::new(cmd.get_env(std::ffi::OsStr::new("SDKROOT"))?);
++    if !sdkroot.is_absolute() || !sdkroot.is_dir() {
++        return None;
++    }
++    let link_path = cmd.get_env(std::ffi::OsStr::new("PATH"))?;
++    if find_executable_in_path(link_path, "cc") != Some(PathBuf::from("/usr/bin/cc")) {
++        return None;
++    }
++    let parent_path = env::var_os("PATH")?;
++    if find_executable_in_path(parent_path.as_os_str(), "xcrun") != Some(PathBuf::from("/usr/bin/xcrun"))
++    {
++        return None;
++    }
++
++    let developer_dir = match env::var_os("DEVELOPER_DIR") {
++        Some(dir) => {
++            let dir = PathBuf::from(dir);
++            if !dir.is_absolute() || dir == Path::new("/") {
++                return None;
++            }
++            dir
++        }
++        None => {
++            let dir = fs::read_link("/var/db/xcode_select_link").ok()?;
++            if !dir.is_absolute() {
++                return None;
++            }
++            dir
++        }
++    };
++    let developer_dir = fs::canonicalize(developer_dir).ok()?;
++    if !developer_dir.is_dir() {
++        return None;
++    }
++    let clang = if developer_dir.ends_with("Contents/Developer") {
++        developer_dir.join("Toolchains/XcodeDefault.xctoolchain/usr/bin/clang")
++    } else if developer_dir.ends_with("CommandLineTools") {
++        developer_dir.join("usr/bin/clang")
++    } else {
++        return None;
++    };
++    let clang = fs::canonicalize(clang).ok()?;
++    if !clang.starts_with(&developer_dir) {
++        return None;
++    }
++    let metadata = fs::metadata(&clang).ok()?;
++    use std::os::unix::fs::PermissionsExt;
++    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
++        return None;
++    }
++    Some(clang)
++}
++
++#[cfg(not(target_os = "macos"))]
++fn fast_apple_cc_program(
++    _sess: &Session,
++    _cmd: &Command,
++    _linker_path: &Path,
++    _flavor: LinkerFlavor,
++) -> Option<PathBuf> {
++    None
++}
++
+ fn add_apple_sdk(cmd: &mut dyn Linker, sess: &Session, flavor: LinkerFlavor) -> Option<PathBuf> {
+     if !sess.target.is_like_darwin {
+         return None;
+@@ -4177,9 +4282,239 @@ fn get_apple_sdk_root(sess: &Session) -> Option<PathBuf> {
+         }
+     }
+ 
++    if let Some(sdkroot) = fast_apple_sdk_root(sess) {
++        return Some(sdkroot);
++    }
++
+     apple::get_sdk_root(sess)
+ }
+ 
++/// Resolve the default macOS SDK without spawning `xcrun`.
++///
++/// Only the standard active Xcode or CommandLineTools SDK layout qualifies; every
++/// override or unexpected condition falls back to the stock `xcrun` lookup so
++/// diagnostics and path selection stay unchanged.
++#[cfg(target_os = "macos")]
++fn fast_apple_sdk_root(sess: &Session) -> Option<PathBuf> {
++    if sess.target.os != Os::MacOs
++        || sess.target.arch != sess.host.arch
++        || sess.opts.cg.linker.is_some()
++        || sess.opts.cg.linker_flavor.is_some()
++        || !sess.opts.cg.linker_features.enabled.is_empty()
++        || !sess.opts.cg.linker_features.disabled.is_empty()
++        || sess.target.linker.is_some()
++        || !sess.target.link_env.as_ref().is_empty()
++        || env::var_os("SDKROOT").is_some()
++        || env::var_os("TOOLCHAINS").is_some()
++    {
++        return None;
++    }
++    let parent_path = env::var_os("PATH")?;
++    if find_executable_in_path(parent_path.as_os_str(), "xcrun")
++        != Some(PathBuf::from("/usr/bin/xcrun"))
++    {
++        return None;
++    }
++    if find_executable_in_path(parent_path.as_os_str(), "cc")
++        != Some(PathBuf::from("/usr/bin/cc"))
++    {
++        return None;
++    }
++
++    let developer_dir = match env::var_os("DEVELOPER_DIR") {
++        Some(dir) => {
++            let dir = PathBuf::from(dir);
++            if !dir.is_absolute() || dir == Path::new("/") {
++                return None;
++            }
++            dir
++        }
++        None => {
++            let dir = fs::read_link("/var/db/xcode_select_link").ok()?;
++            if !dir.is_absolute() {
++                return None;
++            }
++            dir
++        }
++    };
++    let canonical_developer_dir = fs::canonicalize(&developer_dir).ok()?;
++    if canonical_developer_dir != developer_dir || !canonical_developer_dir.is_dir() {
++        return None;
++    }
++    let developer_dir = canonical_developer_dir;
++    let (sdk, versioned) = if developer_dir.ends_with("Contents/Developer") {
++        let sdk_dir = developer_dir.join("Platforms/MacOSX.platform/Developer/SDKs");
++        (sdk_dir.join("MacOSX.sdk"), true)
++    } else if developer_dir.ends_with("CommandLineTools") {
++        (developer_dir.join("SDKs/MacOSX.sdk"), false)
++    } else {
++        return None;
++    };
++    if !fs::metadata(&sdk).is_ok_and(|meta| meta.is_dir()) {
++        return None;
++    }
++    let sdk_canonical = fs::canonicalize(&sdk).ok()?;
++    if !sdk_canonical.starts_with(&developer_dir)
++        || !sdk.join("SDKSettings.json").exists()
++        || !sdk.join("usr/lib/libSystem.tbd").exists()
++    {
++        return None;
++    }
++    if versioned {
++        // Match `xcrun`'s versioned alias path when Xcode exposes one, keeping
++        // SDK paths in linker and compiler diagnostics unchanged.
++        let version = apple_sdk_version(&sdk)?;
++        let versioned = sdk.with_file_name(format!("MacOSX{version}.sdk"));
++        if fs::canonicalize(&versioned).ok()? != sdk_canonical {
++            return None;
++        }
++        Some(versioned)
++    } else {
++        Some(sdk)
++    }
++}
++
++#[cfg(target_os = "macos")]
++fn apple_sdk_version(sdk: &Path) -> Option<String> {
++    let text = fs::read_to_string(sdk.join("SDKSettings.json")).ok()?;
++    let key = "\"Version\"";
++    let after_key = &text[text.find(key)? + key.len()..];
++    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
++    let quoted = after_colon.strip_prefix('"')?;
++    let version = &quoted[..quoted.find('"')?];
++    if version.is_empty()
++        || version.len() > 32
++        || !version.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
++    {
++        return None;
++    }
++    Some(version.to_string())
++}
++
++#[cfg(not(target_os = "macos"))]
++fn fast_apple_sdk_root(_sess: &Session) -> Option<PathBuf> {
++    None
++}
++
++#[cfg(target_os = "macos")]
++fn dir_may_shadow_apple_system_lib(dir: &Path) -> bool {
++    const NAMES: &[&str] = &[
++        "libSystem.tbd",
++        "libSystem.B.tbd",
++        "libSystem.dylib",
++        "libSystem.a",
++        "libc.tbd",
++        "libc.dylib",
++        "libc.a",
++        "libc.so",
++        "libm.tbd",
++        "libm.dylib",
++        "libm.a",
++        "libm.so",
++    ];
++    NAMES.iter().any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
++}
++
++/// Drop redundant default `-lc -lm` arguments at spawn time when the SDK's
++/// `libSystem.tbd`, `libc.tbd`, and `libm.tbd` are the same file and no search
++/// path can shadow them. The visible command and diagnostics stay unchanged.
++#[cfg(target_os = "macos")]
++fn apple_system_lib_exec_args(command: &Command) -> Option<Vec<OsString>> {
++    let args = command.get_args();
++    let is_arg = |arg: &OsString, expected: &str| arg.as_os_str() == std::ffi::OsStr::new(expected);
++    if args
++        .windows(3)
++        .filter(|window| is_arg(&window[0], "-lSystem") && is_arg(&window[1], "-lc") && is_arg(&window[2], "-lm"))
++        .count()
++        != 1
++    {
++        return None;
++    }
++    if args.iter().filter(|arg| is_arg(arg, "-lSystem") || is_arg(arg, "-lc") || is_arg(arg, "-lm")).count() != 3 {
++        return None;
++    }
++    if env::var_os("LIBRARY_PATH").is_some() {
++        return None;
++    }
++
++    let mut iter = args.iter();
++    while let Some(arg) = iter.next() {
++        if is_arg(arg, "-L") {
++            let dir = iter.next()?;
++            if dir_may_shadow_apple_system_lib(Path::new(dir)) {
++                return None;
++            }
++        } else if let Some(text) = arg.to_str() {
++            if let Some(dir) = text.strip_prefix("-L") {
++                if !dir.is_empty() && dir_may_shadow_apple_system_lib(Path::new(dir)) {
++                    return None;
++                }
++            }
++            if text.starts_with("-Wl,")
++                && (text.contains("-L") || text.contains("-lSystem") || text.contains("-lc") || text.contains("-lm"))
++            {
++                return None;
++            }
++        }
++    }
++
++    let sdkroot = Path::new(command.get_env(std::ffi::OsStr::new("SDKROOT"))?);
++    if !sdkroot.is_absolute() {
++        return None;
++    }
++    let lib_dir = sdkroot.join("usr/lib");
++    let system = fs::canonicalize(lib_dir.join("libSystem.tbd")).ok()?;
++    let c = fs::canonicalize(lib_dir.join("libc.tbd")).ok()?;
++    let m = fs::canonicalize(lib_dir.join("libm.tbd")).ok()?;
++    if system != c || system != m || !system.is_file() {
++        return None;
++    }
++
++    Some(
++        args.iter()
++            .filter(|arg| !is_arg(arg, "-lc") && !is_arg(arg, "-lm"))
++            .cloned()
++            .collect(),
++    )
++}
++
++#[cfg(target_os = "macos")]
++fn maybe_dedup_apple_system_libs(
++    cmd: &mut dyn Linker,
++    sess: &Session,
++    flavor: LinkerFlavor,
++    crate_type: CrateType,
++) {
++    if !matches!(flavor, LinkerFlavor::Darwin(Cc::Yes, Lld::No))
++        || sess.target.os != Os::MacOs
++        || sess.target.arch != sess.host.arch
++        || sess.crt_static(Some(crate_type))
++        || sess.opts.cg.linker.is_some()
++        || sess.opts.cg.linker_flavor.is_some()
++        || !sess.opts.cg.link_args.is_empty()
++        || !sess.opts.cg.linker_features.enabled.is_empty()
++        || !sess.opts.cg.linker_features.disabled.is_empty()
++        || sess.target.linker.is_some()
++        || !sess.target.link_env.as_ref().is_empty()
++        || env::var_os("TOOLCHAINS").is_some()
++    {
++        return;
++    }
++    let command = cmd.cmd();
++    if let Some(exec_args) = apple_system_lib_exec_args(command) {
++        command.set_exec_args(exec_args);
++    }
++}
++
++#[cfg(not(target_os = "macos"))]
++fn maybe_dedup_apple_system_libs(
++    _cmd: &mut dyn Linker,
++    _sess: &Session,
++    _flavor: LinkerFlavor,
++    _crate_type: CrateType,
++) {
++}
++
+ /// When using the linker flavors opting in to `lld`, add the necessary paths and arguments to
+ /// invoke it:
+ /// - when the self-contained linker flag is active: the build of `lld` distributed with rustc,
 diff --git a/src/librustdoc/doctest/cache.rs b/src/librustdoc/doctest/cache.rs
 index 8b8e6241..57fc618b 100644
 --- a/src/librustdoc/doctest/cache.rs
 +++ b/src/librustdoc/doctest/cache.rs
-@@ -1565,5 +1565,5 @@ fn umask() -> u32 {
+@@ -1564,7 +1564,7 @@ fn umask() -> u32 {
+     unsafe {
          let mask = libc::umask(0o022);
          libc::umask(mask);
 -        mask
 +        u32::from(mask)
      }
  }
+ 
