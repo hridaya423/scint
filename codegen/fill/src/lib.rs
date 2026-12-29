@@ -30,6 +30,7 @@ mod crew;
 mod cx;
 mod emit;
 mod intrinsic;
+#[cfg(not(feature = "native-only"))]
 mod inform;
 #[cfg(not(feature = "native-only"))]
 mod keep;
@@ -40,7 +41,6 @@ mod lto;
 mod native;
 mod vectors;
 mod same;
-#[cfg(not(feature = "native-only"))]
 mod split;
 mod types;
 mod value;
@@ -80,10 +80,8 @@ use rustc_metadata::EncodedMetadata;
 use rustc_middle::dep_graph::DepKind;
 use rustc_middle::dep_graph::{WorkProduct, WorkProductMap};
 use rustc_middle::mono::CodegenUnit;
-#[cfg(not(feature = "native-only"))]
 use rustc_middle::mono::MonoItemPartitions;
 use rustc_middle::ty::TyCtxt;
-#[cfg(not(feature = "native-only"))]
 use rustc_middle::util::Providers;
 use rustc_session::config::{CodegenOptions, InstrumentCoverage, LtoCli, OptLevel, Options, OutputFilenames, OutputType, UnstableOptions};
 #[cfg(not(feature = "native-only"))]
@@ -234,8 +232,23 @@ fn dumps() -> bool {
     form::switch_os("FILL_DUMP").is_some()
 }
 
-#[cfg(not(feature = "native-only"))]
 static STOCK: std::sync::OnceLock<for<'a> fn(TyCtxt<'a>, ()) -> MonoItemPartitions<'a>> = std::sync::OnceLock::new();
+
+fn partition(p: &mut Providers) {
+    STOCK.get_or_init(|| p.queries.collect_and_partition_mono_items);
+    p.queries.collect_and_partition_mono_items = |tcx, ()| {
+        let units = STOCK.get().unwrap()(tcx, ());
+        if all_llvm(&tcx.sess.opts, tcx.crate_types()).is_some() || dumps() || form::switch_os("FILL_WHOLE").is_some() {
+            return units;
+        }
+        let all = quiet("splitting", || split::split(tcx, units)).unwrap_or_else(|why| {
+            log("split", 0, &why);
+            units
+        });
+        types::forget();
+        all
+    };
+}
 
 #[derive(Clone)]
 struct Fill;
@@ -280,19 +293,7 @@ impl CodegenBackend for Fill {
     }
     fn provide(&self, p: &mut Providers) {
         L::new().provide(p);
-        STOCK.get_or_init(|| p.queries.collect_and_partition_mono_items);
-        p.queries.collect_and_partition_mono_items = |tcx, ()| {
-            let units = STOCK.get().unwrap()(tcx, ());
-            if all_llvm(&tcx.sess.opts, tcx.crate_types()).is_some() || dumps() || form::switch_os("FILL_WHOLE").is_some() {
-                return units;
-            }
-            let all = quiet("splitting", || split::split(tcx, units)).unwrap_or_else(|why| {
-                log("split", 0, &why);
-                units
-            });
-            types::forget();
-            all
-        };
+        partition(p);
     }
     fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         let part = lto::choose(tcx);

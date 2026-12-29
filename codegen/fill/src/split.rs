@@ -27,6 +27,10 @@ pub fn split<'tcx>(tcx: TyCtxt<'tcx>, old: MonoItemPartitions<'tcx>) -> MonoItem
     let start = std::time::Instant::now();
     let whole = tcx.sess.opts.optimize != OptLevel::No && tcx.sess.opts.incremental.is_none() && form::switch_os("FILL_UNITS").is_none();
     let joined = whole.then(|| join(tcx, old.codegen_units)).flatten();
+    if cfg!(feature = "native-only") {
+        // Keep the optimizer's view of the crate without trial-compiling candidates for LLVM.
+        return joined.map_or(old, |units| finish(tcx, old, units));
+    }
     let mut units = Vec::new();
     let mut changed = joined.is_some();
     for u in joined.as_deref().unwrap_or(old.codegen_units) {
@@ -46,6 +50,10 @@ pub fn split<'tcx>(tcx: TyCtxt<'tcx>, old: MonoItemPartitions<'tcx>) -> MonoItem
     if !changed {
         return old;
     }
+    finish(tcx, old, units)
+}
+
+fn finish<'tcx>(tcx: TyCtxt<'tcx>, old: MonoItemPartitions<'tcx>, mut units: Vec<CodegenUnit<'tcx>>) -> MonoItemPartitions<'tcx> {
     if !units.iter().any(|u| u.is_primary()) {
         units[0].make_primary();
     }

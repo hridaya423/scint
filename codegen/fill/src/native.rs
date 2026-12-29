@@ -39,6 +39,10 @@ impl CodegenBackend for Fill {
         sess.target.cpu.to_string()
     }
 
+    fn provide(&self, p: &mut Providers) {
+        partition(p);
+    }
+
     fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         if tcx.sess.opts.output_types.should_codegen() {
             if let Some(why) = all_llvm(&tcx.sess.opts, tcx.crate_types()) {
@@ -51,7 +55,7 @@ impl CodegenBackend for Fill {
         Box::new(result)
     }
 
-    fn join_codegen(&self, ongoing: Box<dyn Any>, sess: &Session, incr: Option<&IncrCompSession>, out: &OutputFilenames, info: &CrateInfo) -> (CompiledModules, WorkProductMap) {
+    fn join_codegen(&self, ongoing: Box<dyn Any>, sess: &Session, incr: Option<&IncrCompSession>, _: &OutputFilenames, info: &CrateInfo) -> (CompiledModules, WorkProductMap) {
         ongoing.downcast::<OngoingCodegen<Fill>>().unwrap().join(sess, incr, info)
     }
 }
