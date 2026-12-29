@@ -59,6 +59,10 @@ for o in 0 3; do
     FILL_CHECK=1 native --edition 2024 -Copt-level="$o" -Ccodegen-units=8 simd.rs -o simd
     ./simd
 done
+FILL_CHECK=1 native --edition 2024 -O "$cases/sha/main.rs" -o sha
+if grep -qw sha_ni /proc/cpuinfo && grep -qw sse4_1 /proc/cpuinfo; then
+    test "$(./sha)" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+fi
 cat >section.rs <<'RS'
 #[used]
 #[unsafe(link_section=".scint.mark")]

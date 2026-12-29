@@ -238,7 +238,6 @@ impl<'tcx> Bx<'_, 'tcx> {
             "x86.sse42.crc32.32.16" => return Some(self.short("crc32 eax, cx", &[(0, args[0]), (1, args[1])], 0, 3, ret)),
             "x86.sse42.crc32.32.32" => return Some(self.short("crc32 eax, ecx", &[(0, args[0]), (1, args[1])], 0, 3, ret)),
             "x86.sse42.crc32.64.64" => return Some(self.short("crc32 rax, rcx", &[(0, args[0]), (1, args[1])], 0, 3, ret)),
-            "x86.sha256rnds2" => return Some(self.short("sha256rnds2 xmm1, xmm2", &[(17, args[0]), (18, args[1]), (16, args[2])], 17, 0, ret)),
             "x86.addcarry.64" | "x86.addcarry.32" | "x86.subborrow.64" | "x86.subborrow.32" => {
                 let (op, wide) = (if name.contains("add") { "adc" } else { "sbb" }, name.ends_with("64"));
                 let (a, b) = if wide { ("rcx", "rdx") } else { ("ecx", "edx") };
@@ -307,6 +306,9 @@ impl<'tcx> Bx<'_, 'tcx> {
     }
     /// One operand or two and perhaps a number. Wider vectors do the same to each 16 bytes. The name is without `llvm.`.
     pub fn vector_instruction(&mut self, name: &str, args: &[Val], ret: T) -> Option<Val> {
+        if (self.plain() || cfg!(feature = "native-only")) && name == "x86.sha256rnds2" {
+            return Some(self.short("sha256rnds2 xmm1, xmm2", &[(17, args[0]), (18, args[1]), (16, args[2])], 17, 0, ret));
+        }
         if let "x86.addcarry.64" | "x86.addcarry.32" | "x86.subborrow.64" | "x86.subborrow.32" = name {
             let carry = self.icmp(IntPredicate::IntNE, args[0], Val::bits(args[0].ty, 0));
             let op = if name.contains("add") { form::Op::AddC } else { form::Op::SubB };
@@ -399,7 +401,7 @@ impl<'tcx> Bx<'_, 'tcx> {
             [n] => format!(", {}", n.constant()? & 0xff),
             _ => return None,
         };
-        if !self.plain() {
+        if !self.plain() && !(cfg!(feature = "native-only") && text.starts_with("sha")) {
             let c = args.get(inputs).map_or(Some(0), |n| n.constant())? as u32 & 0xff;
             let shift = name.contains(".psll.") || name.contains(".psrl.") || name.contains(".psra.");
             return self.by_name(&if shift { format!("{text}_v") } else { text.to_string() }, &args[..inputs], c, ret);
