@@ -151,6 +151,10 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
         }
     }
     pub fn halves(&self, v: Val) -> (Val, Val) {
+        if let V::Parts(at, n) = v.v && n >= 2 {
+            let p = self.cx.parts.borrow();
+            return (p[at as usize], p[at as usize + 1]);
+        }
         let p = self.split(v);
         (p[0], p[1])
     }
@@ -940,8 +944,14 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
         self.emit(Op::Return, M::None, 0, N, N, l);
     }
     fn ret(&mut self, v: Val) {
-        let r: Vec<u32> = self.arguments(&[v]).iter().map(|r| r.0).collect();
-        let l = self.list(&r);
+        let (mut flat, mut words) = (self.cx.flat.take(), self.cx.words.take());
+        flat.clear();
+        words.clear();
+        self.registers(v, &mut flat);
+        words.extend(flat.iter().map(|&a| self.argument(a).0));
+        let l = self.list(&words);
+        self.cx.flat.replace(flat);
+        self.cx.words.replace(words);
         self.emit(Op::Return, M::None, 0, N, N, l);
     }
     fn br(&mut self, to: u32) {
@@ -1387,13 +1397,16 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
         self.splat(v, t)
     }
     fn extract_value(&mut self, v: Val, k: u64) -> Val {
-        match self.split(v).get(k as usize) {
-            Some(&p) => p,
-            None => {
-                self.refuse("a part of an aggregate");
-                Val::undef(T::Void)
+        let k = k as usize;
+        if let V::Parts(at, n) = v.v {
+            if k < n as usize {
+                return self.cx.parts.borrow()[at as usize + k];
             }
+        } else if let Some(f) = self.fields(v.ty) && k < f.len() {
+            return self.cx.part(v, &f, k);
         }
+        self.refuse("a part of an aggregate");
+        Val::undef(T::Void)
     }
     fn insert_value(&mut self, v: Val, x: Val, k: u64) -> Val {
         let mut p = self.split(v);
