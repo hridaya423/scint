@@ -23,8 +23,8 @@ enum Root {
     /// Any other parameter of the function.
     Param(u32),
     Sym(u32),
-    /// Loaded, returned, joined or computed.
-    Unknown(u32),
+    /// Loaded, returned, joined or computed. Merging two unknowns gives no new information.
+    Unknown,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,17 +147,17 @@ impl Touch {
                 for (p, &a) in (first..).zip(args) {
                     let r = match Ref(a).kind() {
                         Kind::Value(v) => {
-                            if !matches!(self.root[v as usize], Root::Nothing | Root::Sym(_) | Root::Unknown(_)) {
+                            if !matches!(self.root[v as usize], Root::Nothing | Root::Sym(_) | Root::Unknown) {
                                 self.passed.push((v, p, q.end - 1));
                             }
                             self.root[v as usize]
                         }
                         Kind::Sym(s) => Root::Sym(s),
-                        _ => Root::Unknown(p),
+                        _ => Root::Unknown,
                     };
                     if to as usize > k {
-                        self.joins[p as usize] = Some(self.joins[p as usize].map_or(r, |o| join(o, r, p)));
-                    } else if join(self.root[p as usize], r, p) != self.root[p as usize] && !plant(31) {
+                        self.joins[p as usize] = Some(self.joins[p as usize].map_or(r, |o| join(o, r)));
+                    } else if join(self.root[p as usize], r) != self.root[p as usize] && !plant(31) {
                         good &= std::mem::replace(&mut self.broken[p as usize], true);
                     }
                 }
@@ -182,7 +182,7 @@ impl Touch {
     fn inst(&mut self, b: &Body, v: u32) {
         let i = &b.insts[v as usize];
         (self.here, self.at) = (v, v);
-        let (mut root, mut near) = (Root::Unknown(v), (v, 0));
+        let (mut root, mut near) = (Root::Unknown, (v, 0));
         let mut keep = [true; 3];
         match i.op {
             Op::SlotAddr => {
@@ -211,23 +211,23 @@ impl Touch {
             },
             Op::Offset => {
                 keep[0] = false;
-                root = self.from(i.a, v);
+                root = self.from(i.a);
                 if let (Kind::Value(a), Kind::Int(k)) = (i.a.kind(), i.b.kind()) {
                     let (w, o) = self.near[a as usize];
                     near = (w, o.wrapping_add((k as i64) << i.aux).wrapping_add(i.c as i32 as i64));
                 }
             }
             Op::Select => {
-                let (x, y) = (self.from(i.b, v), self.from(Ref(i.c), v));
-                root = join(x, y, v);
+                let (x, y) = (self.from(i.b), self.from(Ref(i.c)));
+                root = join(x, y);
                 keep = [true, x != root, y != root];
             }
             // An address compared, or the distance within one object, leads nobody to it.
             Op::Cmp => keep = [false; 3],
-            Op::Sub if self.from(i.a, v) == self.from(i.b, v) => keep = [false; 3],
+            Op::Sub if self.from(i.a) == self.from(i.b) => keep = [false; 3],
             Op::Add | Op::Sub | Op::And if matches!(i.b.kind(), Kind::Int(_)) => {
                 keep[0] = false;
-                root = self.from(i.a, v);
+                root = self.from(i.a);
             }
             Op::Load | Op::Set | Op::Copy | Op::Watch => keep = [false; 3],
             Op::Store | Op::Rmw | Op::CmpXchg => keep[0] = false,
@@ -261,11 +261,11 @@ impl Touch {
         }
         self.ends.push(self.given.len());
     }
-    fn from(&self, r: Ref, or: u32) -> Root {
+    fn from(&self, r: Ref) -> Root {
         match r.kind() {
             Kind::Value(v) => self.root[v as usize],
             Kind::Sym(s) => Root::Sym(s),
-            _ => Root::Unknown(or),
+            _ => Root::Unknown,
         }
     }
     fn keep(&mut self, r: Ref, how: u8) {
@@ -294,7 +294,7 @@ impl Touch {
     }
     /// The slot that `r` leads into, if it is one.
     pub fn slot(&self, r: Ref) -> Option<u32> {
-        match self.from(r, u32::MAX) {
+        match self.from(r) {
             Root::Slot(s) => Some(s),
             _ => None,
         }
@@ -307,7 +307,7 @@ impl Touch {
     }
     /// The slot, or the parameter that nothing else points to, that `r` leads into.
     pub fn object(&self, r: Ref) -> Option<Object> {
-        object(self.from(r, u32::MAX))
+        object(self.from(r))
     }
     fn effects(&self, v: u32) -> &[(Root, u8)] {
         let Some(&[start, end, ..]) = self.ends.get(v as usize..) else { return &[] };
@@ -319,7 +319,7 @@ impl Touch {
     }
     /// The same as `out`, for whatever `r` leads to.
     pub fn stray(&self, r: Ref) -> u8 {
-        self.unseen(self.from(r, u32::MAX))
+        self.unseen(self.from(r))
     }
     /// What anybody may do to slot `s` through copies of its address that this scan does not follow: 1 reads, 2 writes.
     pub fn out(&self, s: u32) -> u8 {
@@ -331,7 +331,7 @@ impl Touch {
     }
     /// The instruction `v` has become `r` and `by`.
     pub fn offset(&mut self, v: u32, r: Ref, by: i64) {
-        self.root[v as usize] = self.from(r, v);
+        self.root[v as usize] = self.from(r);
         self.near[v as usize] = match r.kind() {
             Kind::Value(a) => (self.near[a as usize].0, self.near[a as usize].1.wrapping_add(by)),
             _ => (v, 0),
@@ -344,7 +344,7 @@ impl Touch {
             let apart = |x: i64, n: u64, y: i64| n != 0 && x as i128 + n as i128 <= y as i128;
             return !(apart(x, write.size, y) || apart(y, read.size, x));
         }
-        let (p, q) = (self.from(write.at, u32::MAX), self.from(read.at, u32::MAX));
+        let (p, q) = (self.from(write.at), self.from(read.at));
         // What is read through an unknown pointer can be an object that somebody may still read; written, one that somebody may write.
         p == q || !(self.apart(p, q, READ) || self.apart(q, p, if plant(34) { 0 } else { WRITE }))
     }
@@ -356,7 +356,7 @@ impl Touch {
             (Root::Slot(_) | Root::Fresh(_), Root::Slot(_) | Root::Fresh(_) | Root::Alone(_) | Root::Param(_) | Root::Sym(_)) => true,
             (Root::Alone(_), Root::Alone(_) | Root::Param(_) | Root::Sym(_)) => true,
             // Anything unknown can only be a copy of an address that got out.
-            (Root::Slot(_) | Root::Fresh(_) | Root::Alone(_), Root::Unknown(_)) => self.unseen(p) & what == 0,
+            (Root::Slot(_) | Root::Fresh(_) | Root::Alone(_), Root::Unknown) => self.unseen(p) & what == 0,
             _ => false,
         }
     }
@@ -371,11 +371,11 @@ impl Touch {
     }
     /// May another thread write what `r` leads to, or a callee that did not get it?
     pub fn exposed(&self, r: Ref) -> bool {
-        self.unseen(self.from(r, u32::MAX)) & WRITE != 0
+        self.unseen(self.from(r)) & WRITE != 0
     }
     /// May the call `v` write what `r` leads to?
     pub fn changes(&self, v: u32, r: Ref) -> bool {
-        let r = self.from(r, u32::MAX);
+        let r = self.from(r);
         if self.unseen(r) & WRITE != 0 {
             return true;
         }
@@ -399,7 +399,7 @@ impl Touch {
         for i in &b.insts {
             places(i, |p, writes| {
                 if writes {
-                    wrote(self.from(p.at, u32::MAX));
+                    wrote(self.from(p.at));
                 }
             });
         }
@@ -415,12 +415,11 @@ impl Touch {
     }
 }
 
-/// `p` stands for a value of its own.
-fn join(a: Root, b: Root, p: u32) -> Root {
+fn join(a: Root, b: Root) -> Root {
     match (a, b) {
         _ if a == b => a,
         (Root::Nothing, r) | (r, Root::Nothing) => r,
-        _ => Root::Unknown(p),
+        _ => Root::Unknown,
     }
 }
 /// What a callee may do to the memory behind an argument, during the call and after it.
@@ -438,4 +437,26 @@ fn does(a: &Arg) -> (u8, u8) {
         BOTH
     };
     (now, later)
+}
+
+#[test]
+fn loaded_pointers_can_alias_without_restarting_the_loop() {
+    let mut b = Body::default();
+    let arg = Arg { ty: Ty::Ptr, how: How::Plain, align: 0, size: 0, flags: 0 };
+    b.add_sig(Conv::Rust, NO_UNWIND, &[arg], &[]);
+    let mut step = || {
+        b.begin(false, false);
+        let p = b.push(Inst { op: Op::Param, ty: Ty::Ptr, aux: 0, a: Ref::NONE, b: Ref::NONE, c: 0 }, 0);
+        let next = b.push(Inst { op: Op::Load, ty: Ty::Ptr, aux: 0, a: p, b: Ref::NONE, c: 0 }, 0);
+        let c = b.add_list(&[1, 1, next.0]);
+        b.push(Inst { op: Op::Jump, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c }, 0);
+        b.end();
+        Place { at: next, offset: 0, size: 8 }
+    };
+    let (first, next) = (step(), step());
+    form::verify::verify_final(&b).unwrap();
+    let mut touch = Touch::default();
+    touch.read(&b);
+    assert!(touch.may(first, next));
+    assert!(!touch.broken[b.blocks[1].start as usize]);
 }
