@@ -605,25 +605,18 @@ impl Compiler {
 
     /// `check` for the function without merged tails, made anew, and then both step by step: they must do the same.
     #[cfg(feature = "check")]
-    pub fn check_both(&mut self, b: &Body, u: &Unit, begin: u32, relocs: usize) -> Result<crate::follow::Count, String> {
+    pub fn check_both(&self, b: &Body, u: &Unit, begin: u32, relocs: usize) -> Result<crate::follow::Count, String> {
         if !self.tight || self.loose_tails {
             return self.check(b, begin, relocs);
         }
-        let end = |c: &Self| c.code_end - begin;
-        let merged = (self.asm.code[begin as usize..].to_vec(), self.asm.relocs[relocs..].to_vec(), self.rows.clone(), self.asm.code.len(), self.asm.relocs.len(), end(self));
-        self.loose_tails = true;
-        let made = self.compile(b, u);
-        self.loose_tails = false;
-        let from = made.map_err(|e| format!("only with merged tails: {e}"))?;
-        let r = self.check(b, from, merged.4).and_then(|n| {
-            let one = crate::follow::Code { code: &self.asm.code[from as usize..], end: self.code_end - from, relocs: &self.asm.relocs[merged.4..], start: from, rows: &self.rows };
-            let two = crate::follow::Code { code: &merged.0, end: merged.5, relocs: &merged.1, start: begin, rows: &merged.2 };
-            let tables: Vec<u32> = self.tables.iter().map(|t| t.1).collect();
-            crate::follow::same(&one, &two, &tables).map(|_| n)
-        });
-        self.asm.code.truncate(merged.3);
-        self.asm.relocs.truncate(merged.4);
-        r
+        // A second compile also replaces line, frame and landing pad offsets. Keep them with their own code.
+        let mut loose = Self { tight: true, share_slots: self.share_slots, loose_tails: true, ..Self::default() };
+        let from = loose.compile(b, u).map_err(|e| format!("only with merged tails: {e}"))?;
+        let count = loose.check(b, from, 0)?;
+        let one = crate::follow::Code { code: &loose.asm.code[from as usize..], end: loose.code_end - from, relocs: &loose.asm.relocs, start: from, rows: &loose.rows };
+        let two = crate::follow::Code { code: &self.asm.code[begin as usize..], end: self.code_end - begin, relocs: &self.asm.relocs[relocs..], start: begin, rows: &self.rows };
+        let tables: Vec<u32> = self.tables.iter().map(|t| t.1).collect();
+        crate::follow::same(&one, &two, &tables).map(|_| count)
     }
 
     fn function(&mut self, b: &Body, u: &Unit, start: u32, relocs: usize) -> Result<u32, Refusal> {

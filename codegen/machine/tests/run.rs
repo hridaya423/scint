@@ -840,9 +840,12 @@ fn full_width_immediate_is_not_a_branch_offset() {
     b.end();
     verify_final(&b).unwrap();
     let mut compiler = Compiler::default();
+    compiler.tight = true;
     let unit = Unit { is_local: &|_| true };
     let begin = compiler.compile(&b, &unit).unwrap();
+    let end = compiler.code_end;
     compiler.check_both(&b, &unit, begin, 0).unwrap();
+    assert_eq!(compiler.code_end, end);
 }
 
 /// Steps from an address and back whose sums pass the limits of 32 bits, folded or not: what is read there, and how far it is.
