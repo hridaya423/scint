@@ -37,20 +37,6 @@ if [[ ! -e src/llvm-project/compiler-rt ]]; then
     mkdir -p src/llvm-project
     ln -s "$llvm/compiler-rt" src/llvm-project/compiler-rt
 fi
-workloads() {
-    local name repository commit edit extra projects
-    projects=$(mktemp -d)
-    python3 "$here/workloads.py" "$compiler" "$stock/bin/cargo" "$TRAINING_DIR" "$projects" "$jobs"
-    while read -r name repository commit edit extra <&3; do
-        [[ $name == \#* || -z $name ]] && continue
-        cp -a "$TRAINING_DIR/$name" "$projects/$name"
-        more_commands "$projects/$name"
-    done 3<"$here/training.txt"
-    more_doctests
-    rm -rf "$projects"
-}
-
-source "$here/training-more.sh"
 targets=(compiler/rustc library src/tools/rustdoc cargo src/tools/rustfmt src/tools/clippy)
 work=$(mktemp -d "$out/train.XXXXXXXX")
 mkdir "$work/raw"
@@ -58,7 +44,7 @@ mkdir "$work/raw"
     compiler/rustc library src/tools/rustdoc cargo src/tools/clippy
 compiler=$stage/bin/rustc
 for tool in cargo cargo-clippy clippy-driver; do install -m755 "$out/$host/stage2-tools-bin/$tool" "$stage/bin/"; done
-LLVM_PROFILE_FILE="$work/raw/%8m.profraw" workloads
+LLVM_PROFILE_FILE="$work/raw/%8m.profraw" bash "$here/train-linux.sh" "$compiler" "$work" "$stock" "$jobs"
 "$llvm/bin/llvm-profdata" merge -o "$work/rustc.profdata" "$work/raw"
 test -s "$work/rustc.profdata"
 rm -rf "$work/raw"
@@ -116,26 +102,8 @@ readelf -sW "$driver" | awk '$8 ~ /\.cold(\.[0-9]+)?$/ {n=$8; m=n; gsub(/\.cold/
 mkdir "$work/fdata" "$work/parts"
 "$bolt" "$work/original.so" -instrument --runtime-instrumentation-lib="$runtime" \
     -instrumentation-file="$work/fdata/profile" -instrumentation-file-append-pid -o "$driver"
-# Each compiler process writes about 30 MB, so the files are merged while the training runs.
-merge_ready() {
-    local k=0 files
-    while :; do
-        mapfile -t files < <(if [[ -e $work/trained ]]; then find "$work/fdata" -name 'profile*'; else find "$work/fdata" -name 'profile*' -mmin +0.3; fi | head -60)
-        if ((${#files[@]} == 0)); then [[ -e $work/trained ]] && break; sleep 5; continue; fi
-        if ((${#files[@]} < 60)) && [[ ! -e $work/trained ]]; then sleep 5; continue; fi
-        "$merge" "${files[@]}" >"$work/parts/p.$k" 2>/dev/null && rm "${files[@]}" || touch "$work/failed"
-        k=$((k + 1))
-    done
-}
-merge_ready & merger=$!
-compiler=$dist/bin/rustc
-workloads
-touch "$work/trained"
-wait $merger
-"$merge" "$work"/parts/* >"$work/merged.fdata" 2>/dev/null
-[[ ! -e $work/failed ]]
-test -s "$work/merged.fdata"
-rm -rf "$work/fdata" "$work/parts"
+python3 "$here/merge-bolt.py" "$work" "$merge" bash "$here/train-linux.sh" "$dist/bin/rustc" "$work" "$stock" "$jobs"
+rmdir "$work/fdata" "$work/parts"
 "$bolt" "$work/original.so" -data="$work/merged.fdata" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
     -split-functions -split-all-cold -split-strategy=cdsplit -jump-tables=move -icf=all -dyno-stats -o "$driver"
 for tool in cargo-fmt rustfmt cargo-clippy clippy-driver; do test -x "$dist/bin/$tool"; done

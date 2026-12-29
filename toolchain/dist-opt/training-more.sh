@@ -1,4 +1,4 @@
-# Sourced by build-pgo-bolt-scint.sh. What a user also runs on each training project: doc, doctests, Clippy first
+# Sourced by train-linux.sh. What a user also runs on each training project: doc, doctests, Clippy first
 # and again, a check that ends with a type error, and builds with the parallel front end.
 # Needs $here, $compiler, $work, $jobs, $name, $edit and $extra.
 more_commands() {
