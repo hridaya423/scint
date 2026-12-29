@@ -464,6 +464,38 @@ impl Plan<'_> {
     }
 }
 
+struct Queue {
+    first: usize,
+    taken: Vec<bool>,
+}
+
+impl Queue {
+    fn take(&mut self, ready: impl Fn(usize) -> bool) -> usize {
+        // A skipped head waits only for earlier levels. Their jobs have all been
+        // claimed, so at least one worker can finish even if inlining discovers
+        // a dependency that wasn't visible in the original call graph.
+        let end = self.taken.len().min(self.first + 512);
+        let k = (self.first..end).find(|&k| !self.taken[k] && ready(k)).unwrap_or(self.first);
+        self.taken[k] = true;
+        while self.taken.get(self.first) == Some(&true) {
+            self.first += 1;
+        }
+        k
+    }
+}
+
+#[test]
+fn take_ready_jobs_once_and_keep_the_oldest_as_a_fallback() {
+    let mut queue = Queue { first: 0, taken: vec![false; 6] };
+    assert_eq!(queue.take(|_| true), 0);
+    assert_eq!(queue.take(|k| k >= 3), 3);
+    assert_eq!(queue.take(|k| k >= 3), 4);
+    assert_eq!(queue.take(|_| false), 1);
+    assert_eq!(queue.take(|_| true), 2);
+    assert_eq!(queue.take(|_| false), 5);
+    assert_eq!(queue.first, 6);
+}
+
 /// `symbols` is the number of symbols, `pinned` those whose address stands in data. Returns who is still needed.
 /// Any number of threads gives the same bodies.
 pub fn run(o: &mut Opt, funcs: &mut [Func], symbols: usize, pinned: &[u32], limits: &Limits, crew: &mut dyn Crew, known: Known) -> (Vec<bool>, Count) {
@@ -513,13 +545,18 @@ pub fn run(o: &mut Opt, funcs: &mut [Func], symbols: usize, pinned: &[u32], limi
 
     let own = Mutex::new(Some(&mut *o));
     let data = own.lock().unwrap().as_ref().unwrap().walk.data.clone();
+    let queue = Mutex::new(Queue { first: 0, taken: vec![false; list.len()] });
     let parts = each(crew, list.len(), |next| {
         let mut fresh = Opt::default();
         fresh.walk.data = data.clone();
         let mut first = own.lock().unwrap().take();
         let mut n = Count::default();
         let (mut b, mut out) = (Body::default(), Body::default());
-        while let Some(k) = next() {
+        while next().is_some() {
+            let k = queue.lock().unwrap().take(|k| {
+                let f = list[k] as usize;
+                plan.calls[f].iter().all(|&g| plan.level[g as usize] >= plan.level[f] || plan.done[g as usize].get().is_some())
+            });
             let f = list[k];
             let t = std::time::Instant::now();
             let mut body = std::mem::take(&mut *bodies[f as usize].lock().unwrap());
