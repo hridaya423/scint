@@ -530,6 +530,48 @@ fn avx2_nibbles_use_a_single_wide_shift_and_mask() {
     assert!(b.insts.iter().any(|i| i.op == Op::Vec && i.aux == number("psrlw") && i.c == 4));
 }
 
+#[test]
+fn avx2_window_carries_one_vector_when_only_the_upper_half_is_read() {
+    use form::vector::{Needs, number};
+    let mut b = read(&format!("sig rust 0 ptr.plain.0.0
+block 0
+v0 = param.ptr 0 _ _ 0 @0
+v1 = load.v128 0 v0 _ 0 @0
+v2 = load.v128 0 v0 _ 16 @0
+v3 = half.i64 0 v1 _ 0 @0
+v4 = half.i64 1 v1 _ 0 @0
+v5 = half.i64 0 v2 _ 0 @0
+v6 = half.i64 1 v2 _ 0 @0
+v7 = jump.none 0 _ _ [#1,#4,v3,v4,v5,v6] @0
+block 1
+v8 = param.i64 0 _ _ 0 @0
+v9 = param.i64 0 _ _ 1 @0
+v10 = param.i64 0 _ _ 2 @0
+v11 = param.i64 0 _ _ 3 @0
+v12 = join.v128 0 v10 v11 0 @0
+v13 = load.v128 0 v0 _ 32 @0
+v14 = load.v128 0 v0 _ 48 @0
+v15 = vec.v128 {align} v13 v12 14 @0
+v16 = vec.v128 {align} v14 v13 14 @0
+v17 = store.v128 0 v0 v15 0 @0
+v18 = store.v128 0 v0 v16 16 @0
+v19 = ret.none 0 _ _ [] @0", align = number("palignr"))).unwrap();
+    b.needs = Needs::Avx2.bit() | Needs::Avx.bit() | Needs::Ssse3.bit();
+    for pass in 0..2 {
+        if pass == 1 {
+            form::late::Late::new(true).run(&mut b, &mut Body::default());
+        }
+        verify_final(&b).unwrap();
+        let mut data: [u8; 64] = std::array::from_fn(|k| k as u8);
+        let expected = data[30..62].to_vec();
+        run(&b, &[ARGUMENT], &mut data, &mut |_, _| Ok([0; 2]), 99).unwrap();
+        assert_eq!(&data[..32], expected);
+    }
+    assert_eq!(b.blocks[1].params, 1, "{}", write(&b));
+    assert!(b.insts.iter().any(|i| i.op == Op::Param && i.ty == Ty::V256));
+    assert!(b.insts.iter().any(|i| i.op == Op::Vec && i.aux == number("vperm2i128") && i.c == 0x21));
+}
+
 /// `late` on bodies with halves: the same result and memory, valid, no lane shifts left, and most halves together.
 #[test]
 fn halves_become_whole_and_do_the_same() {

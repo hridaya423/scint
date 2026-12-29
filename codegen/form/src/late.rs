@@ -327,6 +327,17 @@ impl Late {
                 break;
             }
         }
+        if self.pairs && b.needs & Needs::Avx2.bit() != 0 {
+            // A sliding window only reads the upper 16 bytes of its predecessor.
+            // Keep the lower half in the same vector instead of unpacking it on every edge.
+            for q in b.blocks.iter().filter(|q| q.params >= 4) {
+                for l in q.start as usize..(q.start + q.params as u32 - 3) as usize {
+                    if may[l] && halves[l] && !joined[l + 1] && may[l + 2] && halves[l + 2] && joined[l + 2] {
+                        joined[l] = true;
+                    }
+                }
+            }
+        }
         let mut found = false;
         for l in 0..b.insts.len() {
             if may[l] && joined[l] && halves[l] && self.twin[l] == NO && self.twin[l + 1] == NO {
