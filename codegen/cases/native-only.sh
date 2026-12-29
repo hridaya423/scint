@@ -204,6 +204,18 @@ for k in 9 4 9; do
     test "$(./value)" = "$k"
 done
 rm global
+for len in 2 3 3 2; do
+    cat >const-edit.rs <<RS
+fn main() {
+    let row = [40u32; $len];
+    let ptr = std::ptr::from_ref(&row);
+    assert_eq!(ptr, std::ptr::from_ref(&row));
+    println!("{}", row.len());
+}
+RS
+    native --edition 2024 -Cincremental=const-cache -Ccodegen-units=8 const-edit.rs -o const-edit
+    test "$(./const-edit)" = "$len"
+done
 for bad in invalid_scint_instruction '.byte 300'; do
     printf 'core::arch::global_asm!("%s"); fn main() {}\n' "$bad" >global.rs
     if native global.rs >out 2>diagnostics; then

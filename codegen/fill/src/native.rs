@@ -122,7 +122,8 @@ pub(super) fn compile(tcx: TyCtxt<'_>, name: Symbol) -> (ModuleCodegen<Module>, 
     let start = Instant::now();
     let unit = tcx.codegen_unit(name);
     let (module, _) = tcx.dep_graph.with_task(unit.codegen_dep_node(tcx), tcx, || {
-        unit_module(tcx, unit).unwrap_or_else(|why| tcx.dcx().fatal(format!("native-only Scint cannot emit {name}: {why}")))
+        // The name is stable across edits. Read the current set of monomorphizations inside the task that caches the object.
+        unit_module(tcx, tcx.codegen_unit(name)).unwrap_or_else(|why| tcx.dcx().fatal(format!("native-only Scint cannot emit {name}: {why}")))
     }, None);
     if !matches!(module, Module::Native { .. }) {
         log(name.as_str(), unit.items().len(), "ours");
