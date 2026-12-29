@@ -395,12 +395,13 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
         let on = |n: &str| !off.split(',').any(|x| x == n);
         let (mut spare, mut wide, mut late, mut vectors) = (Body::default(), opt::wide::Wide::default(), opt::Opt::default(), form::late::Late::new(crate::vectors::V256));
         late.walk.data = opt.walk.data.clone();
+        // Each worker keeps its assembler and register allocation buffers across functions.
+        let mut machine = B::default();
+        machine.configure(step, checks);
         while let Some(j) = next() {
             let f = &unit.functions[jobs[j]];
             let mut body = std::mem::take(&mut *bodies[jobs[j]].lock().unwrap());
             let mut tables = vec![];
-            let mut machine = B::default();
-            machine.configure(step, checks);
             let before = alone.then(|| body.clone());
             macro_rules! passes {
                 ($b:expr) => {{
@@ -468,6 +469,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
                 }
             });
             let mut made = made.unwrap_or_else(|why| Err(format!("a panic in the code generator: {why}")));
+            let failed = made.is_err();
             // LLVM cannot take over: first without the pass that failed, then without any, then the simple generator.
             for (n, way) in ["without what failed", "without the late passes", "with the simple generator"].iter().enumerate() {
                 let (Err(why), Some(before)) = (&made, &before) else { break };
@@ -502,6 +504,10 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
                 }
             }
             opt::WRECK.set("");
+            if failed {
+                machine = B::default();
+                machine.configure(step, checks);
+            }
             let made = made.map(|c| Code { begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue, body, tables });
             let _ = codes[jobs[j]].set(made);
         }
