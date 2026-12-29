@@ -80,7 +80,7 @@ impl Event {
         self.read[0] | self.read[1] | self.write[0] | self.write[1] | self.moved[0] | self.moved[1] != 0 || self.rest != 0
     }
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct State {
     bytes: [u128; 2],
     out: [bool; 2],
@@ -88,16 +88,13 @@ struct State {
     rest: bool,
 }
 impl State {
-    /// Returns whether anything is new.
-    fn add(&mut self, x: &State) -> bool {
-        let new = (0..2).any(|k| x.bytes[k] & !self.bytes[k] != 0 || x.out[k] && !self.out[k] || x.held[k] && !self.held[k]) || x.rest && !self.rest;
+    fn add(&mut self, x: &State) {
         for k in 0..2 {
             self.bytes[k] |= x.bytes[k];
             self.out[k] |= x.out[k];
             self.held[k] |= x.held[k];
         }
         self.rest |= x.rest;
-        new
     }
 }
 
@@ -114,6 +111,9 @@ pub struct Join {
     strays: Vec<(u32, u8)>,
     out: Vec<u8>,
     moves: Vec<Move>,
+    edges: Vec<u32>,
+    edge_start: Vec<usize>,
+    back_target: Vec<bool>,
     /// May the program learn the slot's address?
     seen: Vec<bool>,
     /// Parameters of the function that lead to a place of its own: that of the result, and those of arguments passed by address.
@@ -267,6 +267,20 @@ impl Join {
     /// Who does what to each slot.
     fn read(&mut self, b: &Body, pairs: &[Pair]) {
         self.touch.read(b);
+        self.edges.clear();
+        self.edge_start.clear();
+        self.back_target.clear();
+        self.back_target.resize(b.blocks.len(), false);
+        for (k, q) in b.blocks.iter().enumerate() {
+            self.edge_start.push(self.edges.len());
+            b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| {
+                self.edges.push(to);
+                if to as usize <= k {
+                    self.back_target[to as usize] = true;
+                }
+            });
+        }
+        self.edge_start.push(self.edges.len());
         let own = b.slots.len();
         let n = own + self.given.len();
         let given = &self.given;
@@ -449,13 +463,14 @@ impl Join {
         }
         ignored.sort_unstable();
         events.sort_unstable_by_key(|e| e.v);
-        let mut all: Vec<Event> = vec![];
-        for e in events {
-            match all.last_mut() {
-                Some(x) if x.v == e.v => x.add(&e),
-                _ => all.push(e),
+        events.dedup_by(|e, previous| {
+            if e.v != previous.v {
+                return false;
             }
-        }
+            previous.add(e);
+            true
+        });
+        let mut all = events;
         for e in &mut all {
             for k in 0..2 {
                 if e.moved[k] != 0 {
@@ -467,6 +482,7 @@ impl Join {
             }
         }
         let blocks = b.blocks.len();
+        let successors = |k: usize| &self.edges[self.edge_start[k]..self.edge_start[k + 1]];
         let mut at = Vec::with_capacity(blocks + 1);
         let mut e = 0;
         for q in &b.blocks {
@@ -511,7 +527,12 @@ impl Join {
                     real(&x, &mut e);
                     step(x, &e)
                 });
-                b.edges(&b.insts[b.blocks[k].end as usize - 1], |to, _, _, _| again |= begun[to as usize].add(&x) && to as usize <= k);
+                for &to in successors(k) {
+                    let state = &mut begun[to as usize];
+                    let old = *state;
+                    state.add(&x);
+                    again |= to as usize <= k && old != *state;
+                }
             }
             if !again {
                 break;
@@ -537,7 +558,12 @@ impl Join {
         };
         let after = |needed: &[State], k: usize| {
             let mut x = State::default();
-            b.edges(&b.insts[b.blocks[k].end as usize - 1], |to, _, _, _| _ = x.add(&needed[to as usize]));
+            for &to in successors(k) {
+                let y = &needed[to as usize];
+                x.bytes[0] |= y.bytes[0];
+                x.bytes[1] |= y.bytes[1];
+                x.rest |= y.rest;
+            }
             x
         };
         let mut needed = vec![State::default(); blocks];
@@ -545,7 +571,9 @@ impl Join {
             let mut again = false;
             for k in (0..blocks).rev() {
                 let x = all[at[k]..at[k + 1]].iter().rev().fold(after(&needed, k), back);
-                again |= needed[k].add(&x);
+                // Reads grow monotonically. Only a predecessor already visited in this sweep can need another pass.
+                again |= self.back_target[k] && needed[k] != x;
+                needed[k] = x;
             }
             if !again {
                 break;
@@ -554,6 +582,9 @@ impl Join {
         let mut stay = vec![false; all.len()];
         let mut later = vec![];
         for k in 0..blocks {
+            if at[k] == at[k + 1] {
+                continue;
+            }
             let mut x = after(&needed, k);
             later.clear();
             for e in all[at[k]..at[k + 1]].iter().rev() {
@@ -597,7 +628,11 @@ impl Join {
             let mut again = false;
             for k in 0..blocks {
                 let x = (at[k]..at[k + 1]).fold(lives[k], |x, e| run(x, e, &mut false));
-                b.edges(&b.insts[b.blocks[k].end as usize - 1], |to, _, _, _| again |= !x && std::mem::replace(&mut lives[to as usize], false) && to as usize <= k);
+                if !x {
+                    for &to in successors(k) {
+                        again |= std::mem::replace(&mut lives[to as usize], false) && to as usize <= k;
+                    }
+                }
             }
             if !again {
                 break;
