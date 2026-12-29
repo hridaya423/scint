@@ -499,6 +499,37 @@ fn a_draft_keeps_every_mark_of_a_block() {
     }
 }
 
+#[test]
+fn avx2_nibbles_use_a_single_wide_shift_and_mask() {
+    use form::vector::{Needs, number};
+    let mut b = Body::default();
+    b.needs = Needs::Avx2.bit() | Needs::Avx.bit() | Needs::Sse2.bit();
+    b.add_sig(Conv::Rust, 0, &[Arg { ty: Ty::Ptr, how: How::Plain, align: 0, flags: 0, size: 0 }], &[]);
+    b.begin(false, false);
+    let n = Ref::NONE;
+    let ret = b.add_list(&[]);
+    let mut put = |op, ty, aux, a, other, c| b.push(Inst { op, ty, aux, a, b: other, c }, 0);
+    let p = put(Op::Param, Ty::Ptr, 0, n, n, 0);
+    let by = put(Op::Splat, Ty::V128, 0, Ref::int(4).unwrap(), n, Ty::I16 as u32);
+    let mask = put(Op::Splat, Ty::V128, 0, Ref::int(15).unwrap(), n, Ty::I8 as u32);
+    let words = [0, 16].map(|at| put(Op::Load, Ty::V128, 0, p, n, at));
+    let shifted = words.map(|x| put(Op::Vec, Ty::V128, number("lshr16"), x, by, 0));
+    let high = shifted.map(|x| put(Op::And, Ty::V128, 0, x, mask, 0));
+    let again = high.map(|x| put(Op::And, Ty::V128, 0, mask, x, 0));
+    for (at, x) in [0, 16].into_iter().zip(again) {
+        put(Op::Store, Ty::V128, 0, p, x, at);
+    }
+    put(Op::Return, Ty::None, 0, n, n, ret);
+    b.end();
+    verify_final(&b).unwrap();
+    form::late::Late::new(true).run(&mut b, &mut Body::default());
+    verify_final(&b).unwrap();
+    let wide = |op| b.insts.iter().filter(|i| i.ty == Ty::V256 && i.op == op).count();
+    assert_eq!(wide(Op::Vec), 1, "{}", write(&b));
+    assert_eq!(wide(Op::And), 1, "{}", write(&b));
+    assert!(b.insts.iter().any(|i| i.op == Op::Vec && i.aux == number("psrlw") && i.c == 4));
+}
+
 /// `late` on bodies with halves: the same result and memory, valid, no lane shifts left, and most halves together.
 #[test]
 fn halves_become_whole_and_do_the_same() {

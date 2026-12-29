@@ -651,13 +651,17 @@ impl Body {
                 }
                 self.rename(&mut i, map, out);
                 let i = change(out, i);
+                if i.op == Op::Same {
+                    map[n as usize] = i.a;
+                    continue;
+                }
                 let new = out.push(i, self.place[n as usize]);
                 if facts {
                     // `change` may have added instructions in front.
                     out.fact_of.resize(new.0 as usize, 0);
                     out.fact_of.push(self.fact_of[n as usize]);
                 }
-                map[n as usize] = if i.op == Op::Same { i.a } else { new };
+                map[n as usize] = new;
             }
             out.end();
         }

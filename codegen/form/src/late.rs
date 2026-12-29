@@ -199,6 +199,17 @@ impl Late {
             for n in start..b.blocks[q].end as usize {
                 let i = b.insts[n];
                 match i.op {
+                    Op::And | Op::Or if matches!(i.ty, Ty::V128 | Ty::V256) => {
+                        for (x, y) in [(i.a, i.b), (i.b, i.a)] {
+                            if let Some(d) = value(x).map(|k| b.insts[k])
+                                && d.op == i.op && (d.a == y || d.b == y)
+                            {
+                                b.insts[n] = Inst { op: Op::Same, a: x, b: N, ..i };
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
                     Op::Join if i.ty == Ty::V128 => {
                         if let (Some(l), Some(h)) = (value(i.a), value(i.b)) {
                             let (x, y) = (b.insts[l], b.insts[h]);
