@@ -62,7 +62,11 @@ done
 for o in 0 3; do
     FILL_CHECK=1 native --edition 2024 -Copt-level="$o" "$cases/asm/att.rs" -o att
     ./att
+    FILL_CHECK=1 native --edition 2024 -Copt-level="$o" "$cases/asm/avx2.rs" -o avx2
+    ./avx2
 done
+objdump -d -Mintel --disassemble=slide avx2 >slide.s
+grep -q 'vpalignr.*ymm' slide.s
 cat >align.rs <<'RS'
 #![feature(fn_align)]
 #[inline(never)]

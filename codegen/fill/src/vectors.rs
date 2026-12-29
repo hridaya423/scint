@@ -45,6 +45,24 @@ impl<'tcx> Bx<'_, 'tcx> {
         let p = if t.lane().is_some() { vec![t] } else { self.fields(t)?.iter().map(|f| f.1).collect() };
         p.iter().all(|x| matches!(x, T::Vector(_))).then_some(p)
     }
+    /// All eight indices address both halves. Integer and float permutations copy the same 32 bits.
+    pub fn permute32(&mut self, data: Val, index: Val, ret: T) -> Option<Val> {
+        if !V256 || !self.has(Needs::Avx2) {
+            return None;
+        }
+        let mut wide = |v| {
+            let [lo, hi] = <[Val; 2]>::try_from(self.whole_vectors(v)?).ok()?;
+            let (lo, hi) = (self.operand(lo), self.operand(hi));
+            Some(self.emit(Op::Join, M::V256, 0, lo, hi, 0))
+        };
+        let (a, b) = (wide(index)?, wide(data)?);
+        let result = self.emit(Op::Vec, M::V256, number("vpermd"), a, b, 0);
+        let [lo, hi] = <[T; 2]>::try_from(self.piece_types(ret)?).ok()?;
+        let halves = [(lo, 0), (hi, 1)].map(|(ty, i)| {
+            Val::at(ty, self.emit(Op::Vec, M::V128, number("vextracti128"), result, result, i))
+        });
+        Some(self.join(ret, &halves))
+    }
     /// The same for every two pieces.
     fn each(&mut self, t: T, x: Val, y: Val, mut f: impl FnMut(&mut Self, T, Val, Val) -> Option<Val>) -> Option<Val> {
         let (p, q, to) = (self.whole_vectors(x)?, self.whole_vectors(y)?, self.piece_types(t)?);

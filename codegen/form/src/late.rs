@@ -381,6 +381,7 @@ impl Late {
 
     /// Looks for halves; false if there are none that are worth it. `twin` and `is_high` say what belongs together.
     fn find(&mut self, b: &Body) -> bool {
+        const ALIGN: u16 = number("palignr");
         let n = b.insts.len();
         self.clear(n);
         // Parameters may be paired if every way in names its arguments one by one.
@@ -440,6 +441,8 @@ impl Late {
                                     && (0..3).all(|s| match (v[s], i.op.operands()[s]) {
                                         (_, false) => true,
                                         (false, _) => p[s] == o[s],
+                                        // Sliding windows align the low half with its predecessor and the high half with the low.
+                                        (true, _) if s == 1 && i.op == Op::Vec && i.aux == ALIGN && j.a == i.b => true,
                                         _ => self.upper(p[s]) == Some(o[s]) || p[s] == o[s] || constant(b, p[s]).is_some() && constant(b, o[s]).is_some()
                                             || value(p[s]).zip(value(o[s])).is_some_and(|(x, y)| self.twin[x] == NO && self.twin[y] == NO && x < y && param(x).is_some() && param(x) == param(y)),
                                     })

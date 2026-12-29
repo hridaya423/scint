@@ -325,6 +325,7 @@ impl<'tcx> Bx<'_, 'tcx> {
             return Some(self.load(ret, room, Align::from_bytes(16).unwrap()));
         }
         let (text, inputs) = match name.strip_prefix("x86.")? {
+            "avx2.permd" | "avx2.permps" => return self.permute32(args[0], args[1], ret),
             "ssse3.pshuf.b.128" | "avx2.pshuf.b" | "avx512.pshuf.b.512" => ("pshufb", 2),
             "ssse3.pmadd.ub.sw.128" | "avx2.pmadd.ub.sw" | "avx512.pmaddubs.w.512" => ("pmaddubsw", 2),
             "sse2.pmadd.wd" | "avx2.pmadd.wd" | "avx512.pmaddw.d.512" => ("pmaddwd", 2),
