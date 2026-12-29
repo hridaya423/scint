@@ -460,6 +460,7 @@ impl Body {
         self.facts.clear();
         self.place.clear();
     }
+    #[inline]
     pub fn list(&self, at: u32) -> &[u32] {
         let n = self.lists[at as usize] as usize;
         &self.lists[at as usize + 1..][..n]
@@ -470,6 +471,7 @@ impl Body {
         self.lists.extend_from_slice(words);
         at
     }
+    #[inline]
     pub fn push(&mut self, i: Inst, place: u32) -> Ref {
         self.insts.push(i);
         self.place.push(place);
@@ -546,6 +548,7 @@ impl Body {
         });
         self.fact_of[value as usize] = i as u32;
     }
+    #[inline]
     pub fn fact(&self, value: u32) -> Fact {
         self.fact_of.get(value as usize).map_or(Fact::default(), |&i| self.facts[i as usize])
     }

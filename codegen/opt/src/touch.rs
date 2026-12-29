@@ -60,6 +60,7 @@ pub struct Touch {
     /// Parameters of loops that did not keep what the way in had promised.
     broken: Vec<bool>,
     own: u32,
+    back: Vec<(u32, u32)>,
     /// Where a slot's address gets to somebody whom this scan does not follow: slot, the instruction that has it, and the one that does it.
     pub leaks: Vec<(u32, u32, u32)>,
     here: u32,
@@ -74,6 +75,21 @@ impl Touch {
     pub fn read(&mut self, b: &Body) {
         self.broken.clear();
         self.broken.resize(b.insts.len(), false);
+        // The parameters of the first block are the function's, unless something jumps back to it.
+        self.own = b.blocks.first().map_or(0, |q| q.params as u32);
+        self.back.clear();
+        if self.own != 0 || !b.slots.is_empty() {
+            for (k, q) in b.blocks.iter().enumerate() {
+                b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| {
+                    if to == 0 {
+                        self.own = 0;
+                    }
+                    if to as usize <= k {
+                        self.back.push((q.end, b.blocks[to as usize].start));
+                    }
+                });
+            }
+        }
         // Each time at least one more parameter of a loop is given up; after a few times all are.
         let mut times = 0;
         while !self.scan(b, times > 3) {
@@ -90,16 +106,12 @@ impl Touch {
             let first = &mut self.known_from[s as usize];
             *first = (*first).min(v);
         }
-        if self.leaks.is_empty() || plant(162) {
+        if self.leaks.is_empty() || self.back.is_empty() || plant(162) {
             return;
-        }
-        let mut back = vec![];
-        for (k, q) in b.blocks.iter().enumerate() {
-            b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| if to as usize <= k { back.push((q.end, b.blocks[to as usize].start)) });
         }
         // From the last source on: a jump that starts behind the target of another one may be met later.
         for first in self.known_from.iter_mut().filter(|f| **f != u32::MAX) {
-            while let Some(&(_, to)) = back.iter().find(|e| e.0 > *first && e.1 < *first) {
+            while let Some(&(_, to)) = self.back.iter().find(|e| e.0 > *first && e.1 < *first) {
                 *first = to;
             }
         }
@@ -107,7 +119,9 @@ impl Touch {
     fn scan(&mut self, b: &Body, careful: bool) -> bool {
         let n = b.insts.len();
         self.root.clear();
+        self.root.reserve(n);
         self.near.clear();
+        self.near.reserve(n);
         self.given.clear();
         self.leaks.clear();
         self.passed.clear();
@@ -119,11 +133,6 @@ impl Touch {
         self.slot_out.resize(b.slots.len(), 0);
         self.slot_value.clear();
         self.slot_value.resize(b.slots.len(), u32::MAX);
-        // The parameters of the first block are the function's, unless something jumps back to it.
-        self.own = b.blocks.first().map_or(0, |q| q.params as u32);
-        for q in &b.blocks {
-            b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| if to == 0 { self.own = 0 });
-        }
         let mut good = true;
         for (k, q) in b.blocks.iter().enumerate() {
             for v in q.start..q.end {
@@ -358,14 +367,11 @@ impl Touch {
     /// May the call `v` write what `r` leads to?
     pub fn changes(&self, v: u32, r: Ref) -> bool {
         let r = self.from(r, u32::MAX);
-        let mut to = self.unseen(r);
-        let from = self.given.partition_point(|g| g.0 < v);
-        for g in self.given[from..].iter().take_while(|g| g.0 == v) {
-            if g.1 == r && !plant(35) {
-                to |= g.2;
-            }
+        if self.unseen(r) & WRITE != 0 {
+            return true;
         }
-        to & WRITE != 0
+        let from = self.given.partition_point(|g| g.0 < v);
+        self.given[from..].iter().take_while(|g| g.0 == v).any(|g| g.1 == r && g.2 & WRITE != 0 && !plant(35))
     }
 
     /// What this body, scanned last, promises about the memory behind each of its parameters, as in `Arg::flags`.
