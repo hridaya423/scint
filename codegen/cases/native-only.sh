@@ -135,3 +135,12 @@ for bad in invalid_scint_instruction '.byte 300'; do
     test ! -f global
 done
 echo "global and naked assembly matched"
+cc -std=gnu17 -O2 -c "$cases/float/abi.c" -o abi.o
+for o in 0 3; do
+    args=(--edition 2024 -Copt-level="$o" -Clink-arg=abi.o "$cases/float/main.rs")
+    rustc "${args[@]}" -o reference
+    ./reference >expected
+    FILL_CHECK=1 native "${args[@]}" -o floats
+    ./floats | cmp expected -
+done
+echo "half and quad precision matched"

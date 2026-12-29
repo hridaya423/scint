@@ -11,6 +11,7 @@ pub enum T {
     Int(u32),
     Ptr,
     F16,
+    F16B,
     F32,
     F64,
     F128,
@@ -74,6 +75,11 @@ impl T {
             T::Int(17..=32) => Ty::I32,
             T::Int(33..=64) => Ty::I64,
             T::Ptr => Ty::Ptr,
+            // SysV passes both in an XMM register. Half values use only its low 16 bits.
+            #[cfg(feature = "native-only")]
+            T::F16 => Ty::F32,
+            #[cfg(feature = "native-only")]
+            T::F128 => Ty::V128,
             T::F32 => Ty::F32,
             T::F64 => Ty::F64,
             T::Vector(_) | T::Low(_) => Ty::V128,
@@ -85,7 +91,7 @@ impl T {
             T::Int(n) => n,
             T::Ptr | T::F64 | T::Low(_) => 64,
             T::F32 => 32,
-            T::F16 => 16,
+            T::F16 | T::F16B => 16,
             T::F128 | T::Vector(_) => 128,
             _ => 0,
         }
@@ -96,6 +102,12 @@ impl T {
     }
     pub const fn is_int(self) -> bool {
         matches!(self, T::Int(_))
+    }
+    pub const fn lane_type(self) -> Option<Ty> {
+        match self {
+            T::F16 | T::F128 => None,
+            _ => self.machine(),
+        }
     }
 }
 

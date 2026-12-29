@@ -141,6 +141,21 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         let arg = |k: usize| args[k].immediate();
         let float = args.first().is_some_and(|a| matches!(a.layout.backend_repr, BackendRepr::Scalar(_)) && a.layout.ty.is_floating_point());
         let v = match name {
+            #[cfg(feature = "native-only")]
+            sym::fmaf16 | sym::fmaf128 | sym::fmuladdf16 | sym::fmuladdf128 => {
+                let t = arg(0).ty;
+                self.runtime(if t == T::F16 { "fmaf16" } else { "fmaf128" }, &[arg(0), arg(1), arg(2)], t)
+            }
+            #[cfg(feature = "native-only")]
+            sym::floorf16 | sym::floorf128 | sym::ceilf16 | sym::ceilf128 | sym::truncf16 | sym::truncf128 |
+            sym::sqrtf16 | sym::sqrtf128 | sym::roundf16 | sym::roundf128 => {
+                self.runtime(name.as_str(), &[arg(0)], arg(0).ty)
+            }
+            #[cfg(feature = "native-only")]
+            sym::round_ties_even_f16 | sym::round_ties_even_f128 => {
+                let t = arg(0).ty;
+                self.runtime(if t == T::F16 { "roundevenf16" } else { "roundevenf128" }, &[arg(0)], t)
+            }
             _ if float && matches!(arg(0).ty, T::F32 | T::F64) && self.libm(name).is_some() => {
                 let (short, long) = self.libm(name).unwrap();
                 let all: Vec<Val> = args.iter().map(|a| a.immediate()).collect();
@@ -148,13 +163,13 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
                 self.runtime(if t == T::F32 { short } else { long }, &all, t)
             }
             sym::sqrtf32 | sym::sqrtf64 => self.unary_bits(Op::Sqrt, 0, arg(0)),
-            sym::fabs if matches!(arg(0).ty, T::F32 | T::F64) => {
+            sym::fabs if matches!(arg(0).ty, T::F32 | T::F64 | T::F16 | T::F128) => {
                 let t = arg(0).ty;
                 let n = self.as_int(arg(0));
                 let n = self.and(n, Val::bits(n.ty, (1 << (t.bits() - 1)) - 1));
                 self.bitcast(n, t)
             }
-            sym::copysignf32 | sym::copysignf64 => {
+            sym::copysignf32 | sym::copysignf64 | sym::copysignf16 | sym::copysignf128 => {
                 let t = arg(0).ty;
                 let (x, y) = (self.as_int(arg(0)), self.as_int(arg(1)));
                 let sign = 1u128 << (t.bits() - 1);

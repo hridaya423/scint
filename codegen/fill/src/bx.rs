@@ -74,7 +74,7 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
     /// The operand for a value that fits one register.
     pub fn operand(&mut self, v: Val) -> Ref {
         match v.v {
-            V::Undef | V::Bits(_) if v.ty.lane().is_some() => {
+            V::Undef | V::Bits(_) if v.ty.lane().is_some() || v.ty == T::F128 => {
                 let b = v.constant().unwrap_or(0);
                 let (lo, hi) = (self.number(b as u64 as i64), self.number((b >> 64) as u64 as i64));
                 self.emit(Op::Join, M::V128, 0, lo, hi, 0)
@@ -82,6 +82,9 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
             V::Undef => self.number(0),
             V::Bits(b) => {
                 let b = b.get();
+                if v.ty == T::F16 {
+                    return self.number(b as u16 as i64);
+                }
                 let shift = 64 - v.ty.bits().clamp(1, 64);
                 // Written with its sign, because small negative numbers need no table entry. A truth value stays 0 or 1.
                 self.number(if v.ty == T::BOOL { b as i64 & 1 } else { ((b as u64) << shift) as i64 >> shift })
@@ -171,6 +174,10 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
     }
     pub fn binary(&mut self, op: Op, x: Val, y: Val) -> Val {
         let t = x.ty;
+        #[cfg(feature = "native-only")]
+        if matches!(t, T::F16 | T::F128) {
+            return self.soft_binary(op, x, y);
+        }
         if t == T::Int(128) {
             return self.wide(op, x, y);
         }
@@ -395,6 +402,11 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
 
     /// Loads any type that registers can hold. `aux` without the alignment.
     fn load_as(&mut self, t: T, p: Val, align: Align, aux: u16) -> Val {
+        #[cfg(feature = "native-only")]
+        if t == T::F16 {
+            let bits = self.load_as(T::Int(16), p, align, aux);
+            return self.bitcast(bits, t);
+        }
         if let Some(f) = self.fields(t) {
             let mut one = |&(o, t): &(u32, T)| {
                 let q = self.step(p, o as i64);
@@ -433,6 +445,11 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
     fn store_as(&mut self, v: Val, p: Val, align: Align, aux: u16) {
         if v.v == V::Undef {
             return;
+        }
+        #[cfg(feature = "native-only")]
+        if v.ty == T::F16 {
+            let bits = self.bitcast(v, T::Int(16));
+            return self.store_as(bits, p, align, aux);
         }
         if let Some(f) = self.fields(v.ty) {
             for (k, &(o, _)) in f.iter().enumerate() {
@@ -647,6 +664,13 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
         Some(if let [one] = made[..] { one.retag(to) } else { self.join(to, &made) })
     }
     fn int_to_float(&mut self, v: Val, to: T, signed: bool) -> Val {
+        #[cfg(feature = "native-only")]
+        if to == T::F16 {
+            let n = self.int_to_float(v, T::F32, signed);
+            return self.fptrunc(n, to);
+        } else if to == T::F128 {
+            return self.int_to_quad(v, signed);
+        }
         if v.ty == T::Int(128) {
             let name = match (signed, to) {
                 (true, T::F32) => "__floattisf",
@@ -660,6 +684,13 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
         self.convert(Op::IToF, v, to, signed as u16)
     }
     fn float_to_int(&mut self, v: Val, to: T, signed: bool) -> Val {
+        #[cfg(feature = "native-only")]
+        if v.ty == T::F16 {
+            let n = self.fpext(v, T::F32);
+            return self.float_to_int(n, to, signed);
+        } else if v.ty == T::F128 {
+            return self.quad_to_int(v, to, signed);
+        }
         if to == T::Int(128) {
             let name = match (signed, v.ty) {
                 (true, T::F32) => "__fixsfti",
@@ -997,6 +1028,12 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
     same_op!(shl = Shl, lshr = LShr, ashr = AShr, and = And, or = Or, xor = Xor);
 
     fn frem(&mut self, x: Val, y: Val) -> Val {
+        #[cfg(feature = "native-only")]
+        if x.ty == T::F16 {
+            return self.runtime("fmodf16", &[x, y], T::F16);
+        } else if x.ty == T::F128 {
+            return self.runtime("fmodf128", &[x, y], T::F128);
+        }
         self.runtime(if x.ty == T::F32 { "fmodf" } else { "fmod" }, &[x, y], x.ty)
     }
     fn frem_fast(&mut self, x: Val, y: Val) -> Val {
@@ -1009,6 +1046,12 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
         self.binary(Op::Sub, Val::bits(v.ty, 0), v)
     }
     fn fneg(&mut self, v: Val) -> Val {
+        #[cfg(feature = "native-only")]
+        if matches!(v.ty, T::F16 | T::F128) {
+            let bits = self.bitcast(v, T::Int(v.ty.bits()));
+            let neg = self.xor(bits, Val::bits(bits.ty, 1 << (v.ty.bits() - 1)));
+            return self.bitcast(neg, v.ty);
+        }
         self.unary(Op::FNeg, 0, v)
     }
     fn not(&mut self, v: Val) -> Val {
@@ -1191,9 +1234,17 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
         self.int_to_float(v, to, true)
     }
     fn fptrunc(&mut self, v: Val, to: T) -> Val {
+        #[cfg(feature = "native-only")]
+        if v.ty != to && (v.ty == T::F128 || to == T::F16) {
+            return self.soft_cast(v, to);
+        }
         if v.ty == to { v } else { self.convert(Op::FTrunc, v, to, 0) }
     }
     fn fpext(&mut self, v: Val, to: T) -> Val {
+        #[cfg(feature = "native-only")]
+        if v.ty != to && (v.ty == T::F16 || to == T::F128) {
+            return self.soft_cast(v, to);
+        }
         if v.ty == to { v } else { self.convert(Op::FExt, v, to, 0) }
     }
     fn ptrtoint(&mut self, v: Val, to: T) -> Val {
@@ -1213,7 +1264,17 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
             return Val::undef(to);
         }
         match (v.ty, to) {
-            (T::Vector(_), T::Vector(_)) | (T::Low(_), T::Low(_)) => v.retag(to),
+            #[cfg(feature = "native-only")]
+            (T::Int(16), T::F16) => {
+                let b = self.zext(v, T::Int(32));
+                self.convert(Op::Bits, b, T::F32, 0).retag(to)
+            }
+            #[cfg(feature = "native-only")]
+            (T::F16, T::Int(16)) => {
+                let b = self.convert(Op::Bits, v.retag(T::F32), T::Int(32), 0);
+                self.trunc(b, to)
+            }
+            (T::Vector(_) | T::F128, T::Vector(_) | T::F128) | (T::Low(_), T::Low(_)) => v.retag(to),
             (T::Low(_), T::Int(64)) => {
                 let a = self.operand(v);
                 Val::at(to, self.emit(Op::Half, M::I64, 0, a, N, 0))
@@ -1222,12 +1283,12 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
                 let (lo, hi) = (self.operand(v), self.number(0));
                 Val::at(to, self.emit(Op::Join, M::V128, 0, lo, hi, 0))
             }
-            (T::Vector(_), T::Int(128)) => {
+            (T::Vector(_) | T::F128, T::Int(128)) => {
                 let a = self.operand(v);
                 let [lo, hi] = [0, 1].map(|k| Val::at(T::I64, self.emit(Op::Half, M::I64, k, a, N, 0)));
                 self.whole(lo, hi)
             }
-            (T::Int(128), T::Vector(_)) => {
+            (T::Int(128), T::Vector(_) | T::F128) => {
                 let (lo, hi) = self.halves(v);
                 let (lo, hi) = (self.operand(lo), self.operand(hi));
                 Val::at(to, self.emit(Op::Join, M::V128, 0, lo, hi, 0))
@@ -1319,6 +1380,14 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
     }
     fn fcmp(&mut self, p: RealPredicate, x: Val, y: Val) -> Val {
         use RealPredicate::*;
+        #[cfg(feature = "native-only")]
+        if x.ty == T::F16 {
+            let x = self.fpext(x, T::F32);
+            let y = self.fpext(y, T::F32);
+            return self.fcmp(p, x, y);
+        } else if x.ty == T::F128 {
+            return self.quad_compare(p, x, y);
+        }
         let c = match p {
             RealPredicateFalse => return Val::bits(T::BOOL, 0),
             RealPredicateTrue => return Val::bits(T::BOOL, 1),

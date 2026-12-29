@@ -1,6 +1,7 @@
 //! Fills the form from MIR, through the same builder that rustc's LLVM back end implements. Loaded with `-Zcodegen-backend`.
 //! `FILL_DUMP=directory` writes every function and what was refused.
 #![feature(rustc_private)]
+#![cfg_attr(feature = "native-only", feature(f16, f128))]
 
 extern crate rustc_abi;
 extern crate rustc_ast;
@@ -31,6 +32,8 @@ mod cost;
 mod crew;
 mod cx;
 mod emit;
+#[cfg(feature = "native-only")]
+mod float;
 #[cfg(feature = "native-only")]
 mod global;
 mod intrinsic;

@@ -310,7 +310,7 @@ impl<'tcx> Cx<'tcx> {
         T::Shape(self.shapes.borrow_mut().insert_full(s).0 as u32)
     }
     pub fn vector(&self, lane: T, n: u64) -> T {
-        match lane.machine() {
+        match lane.lane_type() {
             Some(m) if self.size(lane) * n == 16 => T::Vector(m),
             Some(m) if self.size(lane) * n == 8 => T::Low(m),
             _ => self.shape(Shape::Vector(lane, n)),
@@ -353,8 +353,8 @@ impl<'tcx> Cx<'tcx> {
             T::Shape(i) => match self.the_shape(i) {
                 Shape::Parts(f, _) => Some(f),
                 // Larger vectors go through several registers of 16 bytes. Functions that may use AVX are LLVM's.
-                Shape::Vector(e, n) if (32..=256).contains(&(self.size(e) * n)) && e.machine().is_some() => {
-                    let e = T::Vector(e.machine().unwrap());
+                Shape::Vector(e, n) if (32..=256).contains(&(self.size(e) * n)) && e.lane_type().is_some() => {
+                    let e = T::Vector(e.lane_type().unwrap());
                     Some((0..self.size(t) as u32 / 16).map(|k| (16 * k, e)).collect())
                 }
                 Shape::Array(e, n) if n <= 8 => Some((0..n).map(|k| ((k * self.size(e)) as u32, e)).collect()),
@@ -571,9 +571,9 @@ impl<'tcx> Cx<'tcx> {
         let first = out.len();
         match self.fields(t) {
             Some(f) => f.iter().try_for_each(|&(_, t)| self.registers_of(t, how, out))?,
-            None => out.push(Arg { ty: t.machine().ok_or(if matches!(t, T::Shape(_)) { "a vector or an aggregate in a signature" } else { "f16 or f128 in a signature" })?, how, align: 0, flags: 0, size: 0 }),
+            None => out.push(Arg { ty: t.machine().ok_or(if matches!(t, T::Shape(_)) { "a vector or an aggregate in a signature" } else { "an unsupported float in a signature" })?, how, align: 0, flags: 0, size: 0 }),
         }
-        if t == T::Int(128) || matches!(t, T::Vector(_)) {
+        if matches!(t, T::Int(128) | T::Vector(_) | T::F128) {
             // Both halves in registers, or both on the stack at a multiple of 16.
             out[first].align = 4;
         }
@@ -809,7 +809,8 @@ impl<'tcx> Cx<'tcx> {
             Primitive::Float(Float::F32) => T::F32,
             Primitive::Float(Float::F64) => T::F64,
             Primitive::Float(Float::F128) => T::F128,
-            Primitive::Float(_) => T::F16,
+            Primitive::Float(Float::F16) => T::F16,
+            Primitive::Float(Float::F16B) => T::F16B,
             Primitive::Pointer(_) => T::Ptr,
         }
     }
@@ -904,7 +905,7 @@ impl<'tcx> BaseTypeCodegenMethods for Cx<'tcx> {
         T::F16
     }
     fn type_f16b(&self) -> T {
-        T::F16
+        T::F16B
     }
     fn type_f32(&self) -> T {
         T::F32
@@ -927,6 +928,7 @@ impl<'tcx> BaseTypeCodegenMethods for Cx<'tcx> {
             T::Int(_) => TypeKind::Integer,
             T::Ptr => TypeKind::Pointer,
             T::F16 => TypeKind::Half,
+            T::F16B => TypeKind::BFloat,
             T::F32 => TypeKind::Float,
             T::F64 => TypeKind::Double,
             T::F128 => TypeKind::FP128,
@@ -1099,6 +1101,10 @@ impl<'tcx> ConstCodegenMethods for Cx<'tcx> {
     }
     fn const_real(&self, t: T, v: f64) -> Val {
         match t {
+            #[cfg(feature = "native-only")]
+            T::F16 => Val::bits(t, (v as f16).to_bits() as u128),
+            #[cfg(feature = "native-only")]
+            T::F128 => Val::bits(t, (v as f128).to_bits()),
             T::F32 => Val::bits(t, (v as f32).to_bits() as u128),
             T::F64 => Val::bits(t, v.to_bits() as u128),
             _ => {
