@@ -70,7 +70,7 @@ driver_sum() { sha256sum "$stage"/lib/librustc_driver-*.so; }
 before=$(driver_sum)
 # rust-analyzer's proc macro server and the sanitizer runtimes, which stock's rustc and rust-std components hold.
 SCINT_BUNDLED_RUSTC="$stage/bin/rustc" "${x[@]}" "${use[@]}" proc-macro-srv-cli
-if [[ ! -f src/llvm-project/compiler-rt/lib/asan/CMakeLists.txt ]]; then
+if [[ ! -f src/llvm-project/cmake/Modules/CMakePolicy.cmake || ! -f src/llvm-project/compiler-rt/lib/asan/CMakeLists.txt ]]; then
     llvm_commit=$(git ls-tree HEAD src/llvm-project | awk '{print $3}')
     rm -rf src/llvm-project && git init -q src/llvm-project
     git -C src/llvm-project sparse-checkout set compiler-rt cmake llvm/cmake llvm-libgcc third-party

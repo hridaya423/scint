@@ -27,7 +27,9 @@ debug = "line-tables-only"
 debug = false
 """)
     source = project / "src/main.rs"
-    source.write_text('fn main() { println!("hello"); }')
+    source.write_text('#[cfg(test)] mod target;\nfn main() { println!("hello"); }\n')
+    (source.parent / "target").mkdir()
+    (source.parent / "target/mod.rs").write_text("#[test] fn check() {}\n")
     original = source.read_bytes()
     subprocess.run([cargo, "generate-lockfile", "--offline"], cwd=project, check=True)
     runner = root / "workloads.py"
@@ -39,6 +41,20 @@ debug = false
     out = subprocess.check_output(command, env=env, text=True)
     if "5/5" not in out or original != source.read_bytes() or any(work.iterdir()):
         raise RuntimeError(out)
+    if sys.platform == "linux" and (stock / "bin/cargo-clippy").is_file():
+        script = """
+            set -euo pipefail
+            source "$1"
+            compiler=$2 work=$3 jobs=2 name=fd edit=src/main.rs extra=''
+            more_commands "$4"
+        """
+        extra = subprocess.run(
+            ["bash", "-c", script, "training", base / "training-more.sh", rustc, work, project],
+            env=dict(os.environ, CARGO_NET_OFFLINE="true"), capture_output=True, text=True,
+        )
+        if extra.returncode or "training failed:" in extra.stdout or "E0308" not in (work / "error.log").read_text():
+            raise RuntimeError(extra.stdout + extra.stderr)
+        (work / "error.log").unlink()
     source.write_text("fn main() { let _: usize = false; }")
     bad = subprocess.run(command, env=env, text=True, capture_output=True)
     if not bad.returncode or "E0308" not in bad.stderr or any(work.iterdir()):

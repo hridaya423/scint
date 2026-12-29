@@ -16,14 +16,15 @@ more_commands() {
         (cd "$dir" && CARGO=$(rustup which --toolchain 1.100.0 cargo) with 1 "$bin/cargo-clippy" clippy $extra) || echo "training failed: $name clippy"
         printf '\n#[allow(dead_code)]\nfn scint_training_clippy_%s() {}\n' "$spec" >>"$dir/$edit"
     done
-    printf '\n#[allow(dead_code)]\nfn scint_training_error() -> u32 { "no number" }\n' >>"$dir/$edit"
-    (cd "$dir" && with 0 "$(rustup which --toolchain 1.100.0 cargo)" check $extra) >"$work/error.log" 2>&1 || :
-    grep -q E0308 "$work/error.log" || echo "training failed: $name check with an error"
     for threads in "4 build" "4 build --release" "8 check" "8 build"; do
         read -r threads spec <<<"$threads"
         rm -rf "$work/more-target"
         (cd "$dir" && SCINT_FRONTEND_THREADS=$threads with 0 "$(rustup which --toolchain 1.100.0 cargo)" $spec $extra) || echo "training failed: $name $spec at $threads threads"
     done
+    # This edit must be last. Every later compile of the project would see the type error.
+    printf '\n#[allow(dead_code)]\nfn scint_training_error() -> u32 { "no number" }\n' >>"$dir/$edit"
+    (cd "$dir" && with 0 "$(rustup which --toolchain 1.100.0 cargo)" check $extra) >"$work/error.log" 2>&1 || :
+    grep -q E0308 "$work/error.log" || echo "training failed: $name check with an error"
     rm -rf "$work/more-target"
 }
 # Doctests in editions 2021 and 2024 on two crates without dependencies.

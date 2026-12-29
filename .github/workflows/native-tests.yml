@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install 1.100.0 --profile minimal --no-self-update
-          rustup component add rustc-dev llvm-tools --toolchain 1.100.0
+          rustup component add rustc-dev llvm-tools clippy --toolchain 1.100.0
           python3 scripts/test-training.py
           python3 scripts/test-native-loader.py toolchain/patches/v1/native/host_codegen_image.rs
           python3 scripts/native-abi/check.py "$(rustc +1.100.0 --print sysroot)"

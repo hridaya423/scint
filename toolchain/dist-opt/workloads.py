@@ -62,7 +62,8 @@ def train(compiler, cargo, training, work, names, jobs, *, offline):
         with tempfile.TemporaryDirectory(dir=work) as scratch:
             root = Path(scratch)
             src = root / project.name
-            shutil.copytree(project, src, ignore=shutil.ignore_patterns(".git", "target"))
+            # Cargo's tests include Rust modules named target. Only skip the root build directory.
+            shutil.copytree(project, src, ignore=lambda path, _: {".git", "target"} if Path(path) == project else {".git"})
 
             def build(*command, incremental=False):
                 args = [
