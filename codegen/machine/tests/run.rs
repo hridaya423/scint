@@ -830,6 +830,41 @@ fn loops_with_the_test_at_the_top() {
 
 #[cfg(feature = "check")]
 #[test]
+fn zero_extension_after_a_32_bit_write() {
+    use machine::follow::Mark;
+    let (room, mut compiler, shape) = (Room::new(), Compiler::default(), Shape::narrow());
+    for op in [Op::Tops, Op::Clz, Op::Ctz, Op::Trunc] {
+        let mut b = Body::default();
+        let arg = |ty| Arg { ty, how: How::Plain, align: 0, flags: 0, size: 0 };
+        b.add_sig(Conv::Rust, 0, &[arg(Ty::I64), arg(Ty::Ptr)], &[arg(Ty::I64)]);
+        b.begin(false, false);
+        let mut put = |op, ty, a, c| b.push(Inst { op, ty, aux: 0, a, b: Ref::NONE, c }, 1);
+        let x = put(Op::Param, Ty::I64, Ref::NONE, 0);
+        let p = put(Op::Param, Ty::Ptr, Ref::NONE, 1);
+        let value = if op == Op::Tops {
+            let vector = put(Op::Load, Ty::V128, p, 0);
+            put(op, Ty::I32, vector, 0)
+        } else {
+            let word = put(Op::Trunc, Ty::I32, x, Ty::I64 as u32);
+            if op == Op::Trunc { word } else { put(op, Ty::I32, word, 0) }
+        };
+        let z = put(Op::ZExt, Ty::I64, value, Ty::I32 as u32);
+        let Kind::Value(n) = z.kind() else { unreachable!() };
+        let c = b.add_list(&[z.0]);
+        b.push(Inst { op: Op::Return, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c }, 1);
+        b.end();
+        verify_final(&b).unwrap();
+        for seed in 0..4 {
+            try_one(&room, &mut compiler, &b, &shape, seed).unwrap();
+            let start = compiler.marks.iter().find(|m| m.1 == Mark::Inst(n)).unwrap().0;
+            let end = compiler.marks.iter().find(|m| matches!(m.1, Mark::Def(v, _) if v == n)).unwrap().0;
+            assert_eq!(start == end, op != Op::Trunc, "{op:?} seed {seed}");
+        }
+    }
+}
+
+#[cfg(feature = "check")]
+#[test]
 fn full_width_immediate_is_not_a_branch_offset() {
     let mut b = Body::default();
     b.add_sig(Conv::Rust, 0, &[], &[Arg { ty: Ty::I64, how: How::Plain, align: 0, flags: 0, size: 0 }]);

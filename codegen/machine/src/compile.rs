@@ -1957,7 +1957,8 @@ impl Compiler {
                 self.kept = false;
                 self.one(b, u, n)?;
                 let i = &b.insts[n as usize];
-                if !self.kept && (matches!(i.op, Op::Load | Op::ZExt) || i.ty == Ty::I32 && matches!(i.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor)) {
+                let writes_32 = i.ty == Ty::I32 && matches!(i.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Tops | Op::Clz | Op::Ctz);
+                if !self.kept && (matches!(i.op, Op::Load | Op::ZExt) || writes_32) {
                     self.v[n as usize].marks |= CLEAN;
                 }
                 if self.seated {
