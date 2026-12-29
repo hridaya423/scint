@@ -1,6 +1,8 @@
 //! Writes a COFF object for x86-64 Windows from finished functions: code, data, relocations, the `.pdata`/`.xdata`
 //! unwind tables that the Windows unwinder needs, and CodeView line tables for `-Cdebuginfo=line-tables-only`.
 use crate::*;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 const COFF_CODE: u32 = 0x0000_0020;
 const COFF_IDATA: u32 = 0x0000_0040;
@@ -79,19 +81,19 @@ struct S {
 
 struct DebugFunction {
     text: u32,
-    name: String,
+    name: Cow<'static, str>,
     size: u32,
     lines: Vec<Line>,
 }
 
-pub type Checksums = std::collections::HashMap<std::sync::Arc<str>, Option<(u8, Vec<u8>)>>;
+pub type Checksums = std::collections::HashMap<Arc<str>, Option<(u8, Vec<u8>)>>;
 
 struct Debug {
     directory: String,
-    files: Vec<String>,
-    file_of: std::collections::HashMap<String, u32>,
+    files: Vec<Arc<str>>,
+    file_of: std::collections::HashMap<Arc<str>, u32>,
     checksums: Checksums,
-    routines: Vec<String>,
+    routines: Vec<&'static str>,
     routine_of: std::collections::HashMap<usize, u32>,
     functions: Vec<DebugFunction>,
 }
@@ -222,13 +224,15 @@ fn record(kind: u16, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn debug_path(path: &str, directory: &str) -> String {
+fn push_debug_path(out: &mut Vec<u8>, path: &str, directory: &str) {
     let b = path.as_bytes();
     let absolute = path.starts_with('/') || path.starts_with('\\') || (b.len() >= 2 && b[1] == b':');
     if absolute || directory.is_empty() {
-        path.to_string()
+        out.extend_from_slice(b);
     } else {
-        format!("{}\\{}", directory.trim_end_matches(['\\', '/']), path.trim_start_matches(['\\', '/']))
+        out.extend_from_slice(directory.trim_end_matches(['\\', '/']).as_bytes());
+        out.push(b'\\');
+        out.extend_from_slice(path.trim_start_matches(['\\', '/']).as_bytes());
     }
 }
 
@@ -345,7 +349,7 @@ impl Object {
         }
         if let Some(d) = &mut self.debug {
             if !f.lines.is_empty() {
-                let name = f.routine.and_then(|r| d.routines.get(r as usize).cloned()).unwrap_or_else(|| f.name.to_string());
+                let name = f.routine.and_then(|r| d.routines.get(r as usize).copied()).map_or_else(|| Cow::Owned(f.name.to_string()), Cow::Borrowed);
                 d.functions.push(DebugFunction { text, name, size: f.code.len() as u32, lines: f.lines.to_vec() });
             }
         }
@@ -389,8 +393,9 @@ impl Object {
             return i;
         }
         let i = d.files.len() as u32;
-        d.files.push(path.to_string());
-        d.file_of.insert(path.to_string(), i);
+        let path: Arc<str> = Arc::from(path);
+        d.files.push(path.clone());
+        d.file_of.insert(path, i);
         i
     }
     pub fn routine(&mut self, r: &std::sync::Arc<Routine>) -> u32 {
@@ -400,7 +405,7 @@ impl Object {
             return i;
         }
         let i = d.routines.len() as u32;
-        d.routines.push(r.short.text.to_string());
+        d.routines.push(r.short.text);
         d.routine_of.insert(key, i);
         i
     }
@@ -454,17 +459,16 @@ impl Object {
         if debug.functions.is_empty() && debug.files.is_empty() {
             return;
         }
-        let mut paths = debug.files.iter().map(|p| debug_path(p, &debug.directory)).collect::<Vec<_>>();
         let mut strtab: Vec<u8> = vec![0];
         let mut checks: Vec<u8> = Vec::new();
-        let mut check_off = vec![0u32; paths.len()];
-        for (i, p) in paths.iter_mut().enumerate() {
+        let mut check_off = vec![0u32; debug.files.len()];
+        for (i, p) in debug.files.iter().enumerate() {
             let off = strtab.len() as u32;
-            strtab.extend_from_slice(p.as_bytes());
+            push_debug_path(&mut strtab, p, &debug.directory);
             strtab.push(0);
             check_off[i] = checks.len() as u32;
             checks.extend_from_slice(&off.to_le_bytes());
-            let (kind, hash): (u8, &[u8]) = debug.checksums.get(debug.files[i].as_str()).and_then(|c| c.as_ref()).and_then(|(kind, bytes)| {
+            let (kind, hash): (u8, &[u8]) = debug.checksums.get(p.as_ref()).and_then(|c| c.as_ref()).and_then(|(kind, bytes)| {
                 let len = match *kind {
                     CHECKSUM_MD5 => 16,
                     CHECKSUM_SHA1 => 20,
@@ -490,28 +494,22 @@ impl Object {
             if f.lines.is_empty() {
                 continue;
             }
-            let mut lines: std::collections::BTreeMap<u32, Vec<(u32, u32)>> = Default::default();
-            for l in &f.lines {
-                if l.line == 0 || l.at >= f.size {
-                    continue;
+            let mut lines: Vec<(u32, u32, u32)> = f.lines.iter().filter_map(|l| {
+                if l.line == 0 || l.at >= f.size || (l.file as usize) >= check_off.len() {
+                    return None;
                 }
-                if (l.file as usize) >= check_off.len() {
-                    continue;
-                }
-                lines.entry(l.file).or_default().push((l.at, l.line));
-            }
+                Some((l.file, l.at, l.line))
+            }).collect();
             if lines.is_empty() {
                 continue;
             }
-            for v in lines.values_mut() {
-                v.sort_by_key(|x| x.0);
-                v.dedup_by_key(|x| x.0);
-            }
-            let earliest = lines.iter().flat_map(|(&f, v)| v.first().map(|&(at, line)| (at, f, line))).min();
-            if let Some((at, f, line)) = earliest {
+            lines.sort_by_key(|&(file, at, _)| (file, at));
+            lines.dedup_by_key(|x| (x.0, x.1));
+            let earliest = lines.iter().map(|&(file, at, line)| (at, file, line)).min();
+            if let Some((at, file, line)) = earliest {
                 if at > 0 {
-                    let v = lines.get_mut(&f).unwrap();
-                    v.insert(0, (0, line));
+                    let pos = lines.partition_point(|x| x.0 < file);
+                    lines.insert(pos, (file, 0, line));
                 }
             }
             let mut rec = Vec::new();
@@ -534,11 +532,12 @@ impl Object {
             body.extend_from_slice(&0u16.to_le_bytes());
             body.extend_from_slice(&0u16.to_le_bytes());
             push_u32(&mut body, f.size);
-            for (&file, v) in &lines {
+            for group in lines.chunk_by(|a, b| a.0 == b.0) {
+                let file = group[0].0;
                 push_u32(&mut body, check_off[file as usize]);
-                push_u32(&mut body, v.len() as u32);
-                push_u32(&mut body, 12 + 8 * v.len() as u32);
-                for &(at, line) in v {
+                push_u32(&mut body, group.len() as u32);
+                push_u32(&mut body, 12 + 8 * group.len() as u32);
+                for &(_, at, line) in group {
                     push_u32(&mut body, at);
                     push_u32(&mut body, line);
                 }
