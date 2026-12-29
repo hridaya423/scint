@@ -734,9 +734,9 @@ impl Follow<'_> {
             let i = decode(&self.f.code[at as usize..]).ok_or_else(|| format!("{at:#x}: no instruction that is known: {:02x?}", &self.f.code[at as usize..][..8.min(self.f.code.len() - at as usize)]))?;
             self.count.instructions += 1;
             let next = at + i.len;
-            let to = (next as i64 + i.imm) as u32;
             match i.op {
                 0xe9 | 0xeb => {
+                    let to = (next as i64 + i.imm) as u32;
                     if self.reloc(at, &i).is_some() {
                         return Err(format!("{at:#x}: a jump out of the function"));
                     }
@@ -757,6 +757,7 @@ impl Follow<'_> {
                     return self.go(s, to, mark, (block, n), way);
                 }
                 0x70..0x80 | 0x180..0x190 => {
+                    let to = (next as i64 + i.imm) as u32;
                     if let [Is::Frame(end)] = s.regs[11][..] && n == NONE {
                         // The loop that touches each page ends once rsp is there.
                         s.rsp = end;

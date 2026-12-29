@@ -828,6 +828,23 @@ fn loops_with_the_test_at_the_top() {
     }
 }
 
+#[cfg(feature = "check")]
+#[test]
+fn full_width_immediate_is_not_a_branch_offset() {
+    let mut b = Body::default();
+    b.add_sig(Conv::Rust, 0, &[], &[Arg { ty: Ty::I64, how: How::Plain, align: 0, flags: 0, size: 0 }]);
+    b.begin(false, false);
+    let result = b.int(i64::MAX);
+    let c = b.add_list(&[result.0]);
+    b.push(Inst { op: Op::Return, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c }, 1);
+    b.end();
+    verify_final(&b).unwrap();
+    let mut compiler = Compiler::default();
+    let unit = Unit { is_local: &|_| true };
+    let begin = compiler.compile(&b, &unit).unwrap();
+    compiler.check_both(&b, &unit, begin, 0).unwrap();
+}
+
 /// Steps from an address and back whose sums pass the limits of 32 bits, folded or not: what is read there, and how far it is.
 #[test]
 fn addresses_near_the_limits() {
