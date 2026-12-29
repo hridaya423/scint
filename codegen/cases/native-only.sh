@@ -12,6 +12,12 @@ rustc --print cfg >stock.cfg
 native --print cfg >native.cfg 2>diagnostics
 diff -u stock.cfg native.cfg
 test ! -s diagnostics
+for flag in -Ctarget-cpu={x86-64,x86-64-v2,x86-64-v3,native} -Ctarget-feature=+avx2 -Ctarget-feature=+avx2,-avx -Ctarget-feature=+popcnt,+aes,+sha; do
+    rustc "$flag" --print cfg >stock.cfg
+    native "$flag" --print cfg >native.cfg 2>diagnostics
+    diff -u stock.cfg native.cfg
+    test ! -s diagnostics
+done
 cat >simd.rs <<'RS'
 use std::arch::x86_64::*;
 #[target_feature(enable = "avx2")]
@@ -67,6 +73,13 @@ for o in 0 3; do
 done
 objdump -d -Mintel --disassemble=slide avx2 >slide.s
 grep -q 'vpalignr.*ymm' slide.s
+native --edition 2024 -Ctarget-cpu=native -O "$cases/asm/avx2.rs" -o host
+./host
+sed '/^#\[target_feature/d' "$cases/asm/avx2.rs" >global-avx2.rs
+native --edition 2024 -Ctarget-feature=+avx2 -O global-avx2.rs -o global-avx2
+objdump -d -Mintel --disassemble=slide global-avx2 >global-avx2.s
+grep -q 'vpalignr.*ymm' global-avx2.s
+if grep -qw avx2 /proc/cpuinfo; then ./global-avx2; fi
 for lto in no thin fat; do
     native --edition 2024 -O -Clto="$lto" "$cases/sections/main.rs" -o sections
     ./sections
@@ -137,7 +150,7 @@ fi
 grep -q 'cannot read LLVM bitcode' diagnostics
 test ! -f mixed
 echo 'fn main() {}' >unsupported.rs
-for flag in --emit=llvm-ir -Clinker-plugin-lto -Ctarget-cpu=native; do
+for flag in --emit=llvm-ir -Clinker-plugin-lto -Ctarget-cpu=unknown-cpu -Ctarget-feature=-sse2 -Ctarget-feature=+unknown-feature; do
     if native "$flag" unsupported.rs >out 2>diagnostics; then
         echo "Unexpected success with $flag" >&2
         exit 1
@@ -196,7 +209,7 @@ for bad in invalid_scint_instruction '.byte 300'; do
     test ! -f global
 done
 echo "global and naked assembly matched"
-cc -std=gnu17 -O2 -c "$cases/float/abi.c" -o abi.o
+"${CC:-cc}" -std=gnu17 -O2 -c "$cases/float/abi.c" -o abi.o
 for o in 0 3; do
     args=(--edition 2024 -Copt-level="$o" -Clink-arg=abi.o "$cases/float/main.rs")
     rustc "${args[@]}" -o reference

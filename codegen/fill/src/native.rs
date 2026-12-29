@@ -7,14 +7,59 @@ use std::sync::Arc;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("native-only requires an x86-64 Linux host");
 
+fn host(feature: &str) -> bool {
+    use std::arch::x86_64::__cpuid;
+    macro_rules! detect {
+        ($($name:tt),*) => {
+            match feature {
+                $($name => std::is_x86_feature_detected!($name),)*
+                "clflushopt" => __cpuid(0).eax >= 7 && __cpuid(7).ebx & (1 << 23) != 0,
+                "lahfsahf" => __cpuid(0x8000_0001).ecx & 1 != 0,
+                "prfchw" => __cpuid(0x8000_0001).ecx & (1 << 8) != 0,
+                _ => false,
+            }
+        };
+    }
+    detect!("adx", "aes", "avx", "avx2", "avx512bf16", "avx512bitalg", "avx512bw",
+        "avx512cd", "avx512dq", "avx512f", "avx512fp16", "avx512ifma", "avx512vbmi",
+        "avx512vbmi2", "avx512vl", "avx512vnni", "avx512vp2intersect", "avx512vpopcntdq",
+        "avxifma", "avxneconvert", "avxvnni", "avxvnniint8", "avxvnniint16", "bmi1",
+        "bmi2", "cmpxchg16b", "f16c", "fma", "gfni", "kl", "lzcnt", "movbe", "pclmulqdq",
+        "popcnt", "rdrand", "rdseed", "rtm", "sha", "sha512", "sm3", "sm4", "sse3",
+        "sse4.1", "sse4.2", "sse4a", "ssse3", "tbm", "vaes", "vpclmulqdq", "widekl",
+        "xsave", "xsavec", "xsaveopt", "xsaves")
+}
+
+fn base(cpu: &str, feature: &str) -> bool {
+    if matches!(feature, "x87" | "fxsr" | "sse" | "sse2") {
+        return true;
+    }
+    if cpu == "native" {
+        return host(feature);
+    }
+    match feature {
+        "cmpxchg16b" | "lahfsahf" | "popcnt" | "sse4.2" => matches!(cpu, "x86-64-v2" | "x86-64-v3"),
+        "avx2" | "bmi1" | "bmi2" | "f16c" | "fma" | "lzcnt" | "movbe" | "xsave" => cpu == "x86-64-v3",
+        _ => false,
+    }
+}
+
 impl CodegenBackend for Fill {
     fn name(&self) -> &'static str {
         "scint"
     }
 
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
-        if !supported_target(&sess.opts) || sess.opts.cg.target_cpu.is_some() || !sess.opts.cg.target_feature.is_empty() {
-            sess.dcx().fatal("the native-only Scint backend requires the default x86_64-unknown-linux-gnu CPU and features");
+        if !supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("x86-64" | "x86-64-v2" | "x86-64-v3" | "native")) {
+            sess.dcx().fatal("native-only Scint requires x86_64-unknown-linux-gnu with a supported x86-64 CPU");
+        }
+        for option in sess.opts.cg.target_feature.split(',').filter(|s| !s.is_empty()) {
+            let Some(name) = option.strip_prefix(['+', '-']) else {
+                sess.dcx().fatal(format!("native-only Scint requires a sign on target feature {option}"));
+            };
+            if matches!(option, "-sse" | "-sse2" | "-fxsr" | "-x87") || !sess.target.rust_target_features().iter().any(|&(f, _, _)| f == name) {
+                sess.dcx().fatal(format!("native-only Scint does not support target feature {option}"));
+            }
         }
         CodegenBackendInit {
             fallback_intrinsics: vec![rustc_span::sym::type_id_eq],
@@ -24,7 +69,8 @@ impl CodegenBackend for Fill {
     }
 
     fn target_config(&self, sess: &EarlySession) -> TargetConfig {
-        let features = internal_target_features::<0>(sess, |_| Default::default(), |f| matches!(f, "x87" | "fxsr" | "sse" | "sse2"));
+        let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(&sess.target.cpu);
+        let features = internal_target_features::<0>(sess, |_| Default::default(), |f| base(cpu, f));
         TargetConfig {
             internal_target_features: features,
             has_reliable_f16: true,
@@ -36,7 +82,7 @@ impl CodegenBackend for Fill {
     }
 
     fn target_cpu(&self, sess: &Session) -> String {
-        sess.target.cpu.to_string()
+        sess.opts.cg.target_cpu.as_deref().unwrap_or(&sess.target.cpu).to_string()
     }
 
     fn provide(&self, p: &mut Providers) {

@@ -153,6 +153,8 @@ pub struct Cx<'tcx> {
     pub raw: RefCell<Vec<Raw>>,
     pub tcx: TyCtxt<'tcx>,
     pub unit: &'tcx CodegenUnit<'tcx>,
+    #[cfg(feature = "native-only")]
+    target_needs: u32,
     pub shapes: RefCell<FxIndexSet<Shape>>,
     pub sigs: RefCell<FxIndexSet<Signature>>,
     pub sig_of: RefCell<FxHashMap<*const (), u32>>,
@@ -245,6 +247,8 @@ impl<'tcx> Cx<'tcx> {
         Cx {
             tcx,
             unit,
+            #[cfg(feature = "native-only")]
+            target_needs: tcx.sess.internal_target_features.iter().fold(0, |n, f| n | crate::vectors::needs(f.as_str())),
             shapes: Default::default(),
             sigs: Default::default(),
             sig_of: Default::default(),
@@ -521,6 +525,8 @@ impl<'tcx> Cx<'tcx> {
             }
             f.draft.clear();
             f.draft.body.needs = self.needs.borrow().get(&sym).copied().unwrap_or(0);
+            #[cfg(feature = "native-only")]
+            { f.draft.body.needs |= self.target_needs; }
             f.sigs.clear();
             let own = f.draft.body.add_sig(s.conv, s.flags, &s.args, &s.results);
             f.sigs.push((sig, own));

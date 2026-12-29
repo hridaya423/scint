@@ -156,6 +156,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (!lto && (!matches!(c.lto, LtoCli::Unspecified | LtoCli::No) || c.linker_plugin_lto.enabled()), "whole crate: LTO"),
         (!lto && c.embed_bitcode && types.contains(&CrateType::Rlib), "whole crate: a library with bitcode"),
         (o.output_types.keys().any(formats) || c.save_temps, "whole crate: assembly or bitcode asked for"),
+        #[cfg(not(feature = "native-only"))]
         (c.target_cpu.is_some() || !c.target_feature.is_empty(), "whole crate: target-cpu or target-feature"),
         (!c.llvm_args.is_empty() || !c.passes.is_empty() || c.code_model.is_some(), "whole crate: options for LLVM"),
         (c.instrument_coverage != InstrumentCoverage::No || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
