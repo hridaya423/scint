@@ -275,7 +275,15 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     let mut o = <B::Out as Writer>::new(dbg_opt)?;
     #[cfg(windows)]
     o.set_checksums(checksums);
-    let mut debug = Debug { unit, table, files: vec![None; unit.scopes.len()], lines: Vec::new(), nodes: Vec::new(), count: 0, pieces: Vec::new(), node_of: Default::default(), found: Vec::new(), rank: Default::default(), places: Vec::new() };
+    let mut debug = Debug {
+        unit, table,
+        files: vec![None; unit.scopes.len()],
+        lines: Vec::new(), nodes: Vec::new(), count: 0, pieces: Vec::new(),
+        node_of: Default::default(), scope_node: vec![None; unit.scopes.len()],
+        touched_scopes: Vec::new(), found: Vec::new(),
+        rank: vec![u32::MAX; unit.variables.len()], rank_touched: Vec::new(),
+        open: Vec::new(), scratch: Vec::new(), parts: Vec::new(), places: Vec::new(),
+    };
 
     if let Some(p) = unit.symbols.iter().position(|n| n.name == "rust_eh_personality") {
         let name = plain_name(&unit.symbols[p].name).to_string();
@@ -376,11 +384,11 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     }
     let t = std::time::Instant::now();
     let mut jobs: Vec<usize> = (0..funcs.len()).filter(|&k| alive[k]).collect();
+    // Large ones first, so that no thread is left with one at the end.
+    jobs.sort_by_key(|&k| std::cmp::Reverse(funcs[k].body.insts.len()));
     let bodies: Vec<std::sync::Mutex<Body>> = funcs.iter_mut().map(|f| std::sync::Mutex::new(std::mem::take(&mut f.body))).collect();
     drop(funcs);
     let codes: Vec<std::sync::OnceLock<Result<Code<B::Reloc>, String>>> = unit.functions.iter().map(|_| Default::default()).collect();
-    // Large ones first, so that no thread is left with one at the end.
-    jobs.sort_by_key(|&k| std::cmp::Reverse(bodies[k].lock().unwrap().insts.len()));
     opt::team::each(&mut crew, jobs.len(), |next| {
         let (mut lanes, mut bundle, mut sides, mut sink, mut down, mut alike) = (opt::lanes::Lanes::default(), opt::bundle::Bundle::default(), opt::sides::Sides::default(), opt::sink::Sink::default(), opt::down::Down::default(), opt::alike::Alike::default());
         let off = form::switch("OFF").unwrap_or_default();
@@ -504,36 +512,43 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
         c.lap(1);
     }
     let t = std::time::Instant::now();
+    let mut own: Vec<<B::Out as Writer>::Sym> = Vec::new();
+    let mut rels_buf: Vec<<B::Out as Writer>::OutReloc> = Vec::new();
+    let mut calls_buf: Vec<Call> = Vec::new();
+    let mut frame_buf: Vec<(u32, Change)> = Vec::new();
+    let mut blocks_buf: Vec<Block> = Vec::new();
+    let mut variables_buf: Vec<Variable> = Vec::new();
     for (f, code) in unit.functions.iter().zip(codes) {
         let Some(made) = code.into_inner() else { continue };
         // The function starts at `begin`; rows and frame count from there, relocations do not.
         let Code { begin, code, relocs, rows, frame, lines, slots, debug_size, prologue: prologue_opt, body, tables } = made?;
         // Tables that the optimizer made have the numbers behind the unit's symbols.
-        let mut own = vec![];
+        own.clear();
         for (k, t) in tables.iter().enumerate() {
             let sym = o.function_symbol(Reach::Local)?;
-            let rels = t.places.iter().map(|&(at, to)| {
+            rels_buf.clear();
+            for &(at, to) in &t.places {
                 let sym = s.get(&mut o, to as u32)?;
-                o.reloc(at, sym, 0, Fix::Abs64, &[])
-            }).collect::<Result<Vec<_>, String>>()?;
+                rels_buf.push(o.reloc(at, sym, 0, Fix::Abs64, &[])?);
+            }
             let name = format!("switch.table.{}.{k}", plain_name(&unit.symbols[f.sym as usize].name));
-            o.data(sym, &name, if rels.is_empty() { Where::ReadOnly } else { Where::ReadOnlyAfterLoad }, 8, &t.bytes, t.bytes.len() as u64, &rels)?;
+            o.data(sym, &name, if rels_buf.is_empty() { Where::ReadOnly } else { Where::ReadOnlyAfterLoad }, 8, &t.bytes, t.bytes.len() as u64, &rels_buf)?;
             own.push(sym);
         }
         let b = &body;
         size[1] += b.insts.len();
         size[2] += code.len() - begin as usize;
         let fn_code = &code[begin as usize..];
-        let rels = relocs.iter().map(|r| {
+        rels_buf.clear();
+        for r in relocs.iter() {
             let p = B::reloc_parts(r);
             #[cfg(target_os = "windows")]
             if matches!(p.fix, Fix::X86Got | Fix::X86TpOff | Fix::X86GotTpOff | Fix::X86TlsGd) {
                 return Err("a GOT or TLS relocation on Windows".into());
             }
             let sym = if p.sym >= LIB { s.library(&mut o, B::libs()[(p.sym - LIB) as usize])? } else if let Some(&t) = (p.sym as usize).checked_sub(unit.symbols.len()).and_then(|k| own.get(k)) { t } else { s.get(&mut o, p.sym)? };
-            o.reloc(p.at - begin, sym, p.add, p.fix, fn_code)
-        });
-        let rels = rels.collect::<Result<Vec<_>, String>>()?;
+            rels_buf.push(o.reloc(p.at - begin, sym, p.add, p.fix, fn_code)?);
+        }
         let call = |r: &RowOut| Call {
             start: r.start,
             end: r.end,
@@ -563,18 +578,21 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
             prologue = w;
         }
         let prologue = prologue_opt.unwrap_or(prologue);
-        let (calls, frame): (Vec<Call>, Vec<_>) = (rows.iter().map(call).collect(), frame.iter().map(change).collect());
+        calls_buf.clear();
+        calls_buf.extend(rows.iter().map(call));
+        frame_buf.clear();
+        frame_buf.extend(frame.iter().map(change));
         let sym = s.get(&mut o, f.sym)?;
         let name = plain_name(&unit.symbols[f.sym as usize].name);
         let code = fn_code;
-        let (mut routine, mut blocks, mut variables) = (None, Vec::new(), Vec::new());
+        let mut routine = None;
         if unit.debug.is_some() {
             debug.trace(&mut o, f.scope, &lines, prologue, code.len() as u32);
             if cfg!(windows) {
                 routine = debug.routine(&mut o, f.scope);
             } else {
                 debug.variables(&mut o, b, size, &slots);
-                (blocks, variables) = debug.blocks(&mut o);
+                debug.blocks(&mut o, &mut blocks_buf, &mut variables_buf);
                 // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
                 // then shows its symbol's full name.
                 let bare = |s: u32| matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0) && !b.place.iter().filter(|p| **p != 0).map(|&p| &debug.table.places[p as usize]).any(|p| p.inlined_at != 0);
@@ -582,8 +600,8 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
                 routine = debug.routine(&mut o, shown);
             }
         }
-        let debug_out = unit.debug.is_some().then(|| DebugOut { routine, lines: &debug.lines, blocks: &blocks, variables: &variables, pieces: &debug.pieces, places: &debug.places });
-        o.function(sym, name, f.align, code, &rels, &calls, &frame, debug_out)?;
+        let debug_out = unit.debug.is_some().then(|| DebugOut { routine, lines: &debug.lines, blocks: &blocks_buf, variables: &variables_buf, pieces: &debug.pieces, places: &debug.places });
+        o.function(sym, name, f.align, code, &rels_buf, &calls_buf, &frame_buf, debug_out)?;
     }
     for sym in names_left {
         let (of, reach) = (s.get(&mut o, sym)?, s.reach(sym)?);
@@ -591,8 +609,9 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     }
     for r in &unit.raw {
         let sym = s.get(&mut o, r.sym)?;
-        let frame: Vec<_> = r.frame.iter().map(|&(at, n)| (at, Change::Size(n))).collect();
-        o.function(sym, &unit.symbols[r.sym as usize].name, 16, &r.code, &[], &[], &frame, None)?;
+        frame_buf.clear();
+        frame_buf.extend(r.frame.iter().map(|&(at, n)| (at, Change::Size(n))));
+        o.function(sym, &unit.symbols[r.sym as usize].name, 16, &r.code, &[], &[], &frame_buf, None)?;
     }
     for (sym, g) in &unit.globals {
         let sym = s.get(&mut o, *sym)?;
@@ -613,25 +632,26 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     for (k, n) in unit.symbols.iter().enumerate() {
         let Some(d) = &n.data else { continue };
         let sym = s.get(&mut o, k as u32)?;
-        let rels = d.places.iter().map(|&(at, to, add)| {
+        rels_buf.clear();
+        for &(at, to, add) in &d.places {
             let sym = s.get(&mut o, to)?;
-            o.reloc(at, sym, add, Fix::Abs64, &[])
-        }).collect::<Result<Vec<_>, String>>()?;
+            rels_buf.push(o.reloc(at, sym, add, Fix::Abs64, &[])?);
+        }
         let align = u32::try_from(d.align).map_err(|_| "an unusual alignment")?;
         let name = plain_name(&n.name);
-        let zero = rels.is_empty() && d.bytes.iter().all(|&b| b == 0);
+        let zero = rels_buf.is_empty() && d.bytes.iter().all(|&b| b == 0);
         let to = match n.kind {
             Kind::Thread if zero => Where::ThreadLocalZero,
             Kind::Thread => Where::ThreadLocal,
             _ if d.mutable && zero => Where::Zero,
             _ if d.mutable => Where::Writable,
-            _ if rels.is_empty() => Where::ReadOnly,
+            _ if rels_buf.is_empty() => Where::ReadOnly,
             _ => Where::ReadOnlyAfterLoad,
         };
         let at = match d.section {
             Some(_) if n.kind == Kind::Thread => return Err("a thread-local variable in a section of its own".into()),
-            Some(t) => o.data_in(sym, name, t.as_str(), d.mutable || !rels.is_empty(), align, &d.bytes, &rels)?,
-            None => o.data(sym, name, to, align, &d.bytes, d.bytes.len() as u64, &rels)?,
+            Some(t) => o.data_in(sym, name, t.as_str(), d.mutable || !rels_buf.is_empty(), align, &d.bytes, &rels_buf)?,
+            None => o.data(sym, name, to, align, &d.bytes, d.bytes.len() as u64, &rels_buf)?,
         };
         if d.kept {
             o.keep(at)?;
@@ -727,9 +747,16 @@ struct Debug<'a> {
     pieces: Vec<(u32, u32)>,
     /// The node of a scope inside of an inlined call.
     node_of: FxHashMap<(u32, u32), u32>,
+    /// The node of a scope that is not inside an inlined call.
+    scope_node: Vec<Option<u32>>,
+    touched_scopes: Vec<u32>,
     found: Vec<Found>,
     /// By variable: when it was first seen.
-    rank: FxHashMap<u32, u32>,
+    rank: Vec<u32>,
+    rank_touched: Vec<u32>,
+    open: Vec<(u32, u32)>,
+    scratch: Vec<u8>,
+    parts: Vec<(Option<(u64, u64)>, (u32, u32))>,
     places: Vec<u8>,
 }
 impl<'a> Debug<'a> {
@@ -753,7 +780,11 @@ impl<'a> Debug<'a> {
         }
     }
     fn node(&mut self, scope: u32, inlined_at: u32) -> u32 {
-        if let Some(&n) = self.node_of.get(&(scope, inlined_at)) {
+        if inlined_at == 0 {
+            if let Some(n) = self.scope_node[scope as usize] {
+                return n;
+            }
+        } else if let Some(&n) = self.node_of.get(&(scope, inlined_at)) {
             return n;
         }
         let unit = self.unit;
@@ -780,13 +811,21 @@ impl<'a> Debug<'a> {
             new.ranges.clear();
             self.count += 1;
         }
-        self.node_of.insert((scope, inlined_at), n);
+        if inlined_at == 0 {
+            self.touched_scopes.push(scope);
+            self.scope_node[scope as usize] = Some(n);
+        } else {
+            self.node_of.insert((scope, inlined_at), n);
+        }
         n
     }
     fn trace<W: Writer>(&mut self, o: &mut W, scope: Option<u32>, places: &[(u32, u32)], prologue: u32, end: u32) {
         self.lines.clear();
         self.count = 0;
         self.node_of.clear();
+        for s in self.touched_scopes.drain(..) {
+            self.scope_node[s as usize] = None;
+        }
         for (k, &(at, p)) in places.iter().enumerate() {
             let until = places.get(k + 1).map_or(end, |n| n.0);
             if p == 0 || until <= at {
@@ -836,7 +875,16 @@ impl<'a> Debug<'a> {
             let unit = self.unit;
             let w = &watched[i.c as usize];
             let v = &unit.variables[w.variable as usize];
-            let Some(&node) = self.node_of.get(&(v.scope, w.inlined_at)).or(if w.inlined_at == 0 && matches!(unit.scopes[v.scope as usize], Scope::Function(_)) { Some(&u32::MAX) } else { None }) else { continue };
+            let node = if w.inlined_at == 0 {
+                match self.scope_node[v.scope as usize] {
+                    Some(n) => n,
+                    None if matches!(unit.scopes[v.scope as usize], Scope::Function(_)) => u32::MAX,
+                    None => continue,
+                }
+            } else {
+                let Some(&n) = self.node_of.get(&(v.scope, w.inlined_at)) else { continue };
+                n
+            };
             if v.name == rustc_span::sym::empty && v.argument == 0 {
                 continue;
             }
@@ -851,20 +899,30 @@ impl<'a> Debug<'a> {
         // in one block gdb shows the first.
         self.table.watched = watched;
         let all = &self.unit.variables;
-        self.rank.clear();
+        for v in self.rank_touched.drain(..) {
+            self.rank[v as usize] = u32::MAX;
+        }
         for (k, f) in self.found.iter().enumerate() {
-            self.rank.entry(f.1).or_insert(k as u32);
+            let v = f.1 as usize;
+            if self.rank[v] == u32::MAX {
+                self.rank[v] = k as u32;
+                self.rank_touched.push(f.1);
+            }
         }
         self.found.sort_by_key(|f| {
             let v = &all[f.1 as usize];
-            (f.0.wrapping_add(1), v.argument == 0, v.argument, self.rank[&f.1], f.2)
+            (f.0.wrapping_add(1), v.argument == 0, v.argument, self.rank[f.1 as usize], f.2)
         });
     }
     /// The blocks and calls found by `trace`, each before those inside it, with their variables.
-    fn blocks<W: Writer>(&mut self, o: &mut W) -> (Vec<Block>, Vec<Variable>) {
+    fn blocks<W: Writer>(&mut self, o: &mut W, blocks: &mut Vec<Block>, variables: &mut Vec<Variable>) {
         let unit = self.unit;
         let mut first = u32::MAX;
         self.pieces.clear();
+        blocks.clear();
+        variables.clear();
+        blocks.reserve(self.count);
+        variables.reserve(self.found.len());
         self.nodes[..self.count].iter_mut().for_each(|n| n.inside = u32::MAX);
         for k in (0..self.count).rev() {
             if self.nodes[k].ranges.is_empty() {
@@ -875,15 +933,15 @@ impl<'a> Debug<'a> {
             let next = std::mem::replace(list, k as u32);
             self.nodes[k].next = next;
         }
-        let (mut blocks, mut variables) = (Vec::with_capacity(self.count), Vec::with_capacity(self.found.len()));
-        self.variables_of(u32::MAX, u32::MAX, &mut variables);
-        let mut open = vec![(first, 0)];
-        while let Some((k, depth)) = open.pop() {
+        self.variables_of(u32::MAX, u32::MAX, variables);
+        self.open.clear();
+        self.open.push((first, 0));
+        while let Some((k, depth)) = self.open.pop() {
             if k == u32::MAX {
                 continue;
             }
             let n = &self.nodes[k as usize];
-            open.extend([(n.next, depth), (n.inside, depth + 1)]);
+            self.open.extend([(n.next, depth), (n.inside, depth + 1)]);
             let start = self.pieces.len() as u32;
             self.pieces.extend_from_slice(&n.ranges);
             let mut block = Block { routine: None, depth, call: (0, 0, 0), ranges: (start, self.pieces.len() as u32) };
@@ -893,9 +951,8 @@ impl<'a> Debug<'a> {
                 (block.routine, block.call) = (Some(o.routine(r)), (self.file(o, at.scope), at.line, at.column));
             }
             blocks.push(block);
-            self.variables_of(k, blocks.len() as u32 - 1, &mut variables);
+            self.variables_of(k, blocks.len() as u32 - 1, variables);
         }
-        (blocks, variables)
     }
     fn variables_of(&mut self, node: u32, block: u32, out: &mut Vec<Variable>) {
         let from = self.found.partition_point(|f| f.0.wrapping_add(1) < node.wrapping_add(1));
@@ -915,42 +972,45 @@ impl<'a> Debug<'a> {
         if let (1, (_, _, None, place)) = (to - from, self.found[from]) {
             return place;
         }
-        let text = |t: &Self, r: (u32, u32)| t.places[r.0 as usize..r.1 as usize].to_vec();
-        let mut parts: Vec<(Option<(u64, u64)>, Vec<u8>)> = Vec::new();
+        self.parts.clear();
         for k in from..to {
             let (_, _, part, r) = self.found[k];
-            let e = text(self, r);
-            match parts.last() {
-                _ if e.is_empty() => return (0, 0),
+            let e = &self.places[r.0 as usize..r.1 as usize];
+            if e.is_empty() {
+                return (0, 0);
+            }
+            match self.parts.last() {
                 Some((p, before)) if *p == part => {
-                    if *before != e {
+                    let before = &self.places[before.0 as usize..before.1 as usize];
+                    if before != e {
                         return (0, 0);
                     }
                 }
-                _ => parts.push((part, e)),
+                _ => self.parts.push((part, r)),
             }
         }
-        if let [(None, _)] = &parts[..] {
+        if let [(None, _)] = &self.parts[..] {
             return self.found[from].3;
         }
-        let start = self.places.len() as u32;
+        self.scratch.clear();
         let mut at = 0;
         let piece = |o: &mut Vec<u8>, n: u64| {
             o.push(0x93);
             uleb(o, n);
         };
-        for (part, e) in parts {
+        for &(part, r) in &self.parts {
             let Some((a, b)) = part.filter(|p| p.0 >= at) else {
-                self.places.truncate(start as usize);
                 return (0, 0);
             };
             if a > at {
-                piece(&mut self.places, a - at);
+                piece(&mut self.scratch, a - at);
             }
-            self.places.extend_from_slice(&e);
-            piece(&mut self.places, b - a);
+            self.scratch.extend_from_slice(&self.places[r.0 as usize..r.1 as usize]);
+            piece(&mut self.scratch, b - a);
             at = b;
         }
+        let start = self.places.len() as u32;
+        self.places.extend_from_slice(&self.scratch);
         (start, self.places.len() as u32)
     }
 }
