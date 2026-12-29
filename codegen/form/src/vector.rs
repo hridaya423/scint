@@ -53,6 +53,8 @@ pub enum Needs {
     Sha,
     Avx,
     Avx2,
+    Avx512f,
+    Vpclmulqdq,
 }
 impl Needs {
     /// Its bit in `Body::needs`; none for what every x86-64 has.

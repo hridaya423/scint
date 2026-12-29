@@ -80,6 +80,12 @@ native --edition 2024 -Ctarget-feature=+avx2 -O global-avx2.rs -o global-avx2
 objdump -d -Mintel --disassemble=slide global-avx2 >global-avx2.s
 grep -q 'vpalignr.*ymm' global-avx2.s
 if grep -qw avx2 /proc/cpuinfo; then ./global-avx2; fi
+FILL_CHECK=1 native --edition 2024 -O "$cases/asm/wide.rs" -o wide
+./wide
+if native --edition 2024 -O -Ctarget-feature=+avx512f -Cembed-bitcode=no --cfg wide_abi --crate-type=lib --emit=obj "$cases/asm/wide.rs" -o wide.o 2>wide.err; then
+    exit 1
+fi
+grep -Fq 'a wide vector passed directly in registers' wide.err
 for lto in no thin fat; do
     native --edition 2024 -O -Clto="$lto" "$cases/sections/main.rs" -o sections
     ./sections

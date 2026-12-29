@@ -359,7 +359,7 @@ impl<'tcx> Cx<'tcx> {
             T::Int(65..=128) => Some([(0, T::I64), (8, T::I64)].into()),
             T::Shape(i) => match self.the_shape(i) {
                 Shape::Parts(f, _) => Some(f),
-                // Larger vectors go through several registers of 16 bytes. Functions that may use AVX are LLVM's.
+                // Internal vectors use pieces of 16 bytes, independent of the calling convention.
                 Shape::Vector(e, n) if (32..=256).contains(&(self.size(e) * n)) && e.lane_type().is_some() => {
                     let e = T::Vector(e.lane_type().unwrap());
                     Some((0..self.size(t) as u32 / 16).map(|k| (16 * k, e)).collect())
@@ -588,6 +588,13 @@ impl<'tcx> Cx<'tcx> {
     fn registers_of(&self, t: T, how: How, out: &mut Vec<Arg>) -> Result<(), &'static str> {
         if t == T::Void {
             return Ok(());
+        }
+        // The x86-64 ABI uses one YMM or ZMM register here. Splitting it into XMM arguments
+        // would read different registers and displace every subsequent vector argument.
+        if cfg!(target_arch = "x86_64") && let T::Shape(i) = t
+            && matches!(self.the_shape(i), Shape::Vector(..)) && self.size(t) > 16
+        {
+            return Err("a wide vector passed directly in registers");
         }
         let first = out.len();
         match self.fields(t) {
@@ -1270,7 +1277,7 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
             }
             return;
         }
-        if attrs.target_features.iter().any(|f| f.name.as_str().starts_with("avx") && !(crate::vectors::V256 && matches!(f.name.as_str(), "avx" | "avx2"))) {
+        if attrs.target_features.iter().any(|f| f.name.as_str().starts_with("avx") && !(crate::vectors::V256 && crate::vectors::needs(f.name.as_str()) != 0)) {
             self.avx.borrow_mut().insert(s);
         }
         let needs = attrs.target_features.iter().fold(0, |n, f| n | crate::vectors::needs(f.name.as_str()));

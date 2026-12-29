@@ -512,7 +512,8 @@ impl<'tcx> Bx<'_, 'tcx> {
     }
 }
 
-/// The bit of `Body::needs` for a target feature. Functions for AVX-512 are refused before anyone asks.
+/// The bit of `Body::needs` for a target feature. Inlining must preserve the original
+/// feature boundary even when an operation uses narrower instructions.
 pub fn needs(feature: &str) -> u32 {
     match feature {
         "ssse3" => Needs::Ssse3.bit(),
@@ -522,6 +523,8 @@ pub fn needs(feature: &str) -> u32 {
         "sha" => Needs::Sha.bit(),
         "avx" => Needs::Avx.bit(),
         "avx2" => Needs::Avx2.bit(),
+        "avx512f" if V256 => Needs::Avx512f.bit(),
+        "vpclmulqdq" if V256 => Needs::Vpclmulqdq.bit(),
         _ => 0,
     }
 }
