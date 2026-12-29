@@ -55,3 +55,11 @@ python3 scripts/native-abi/check.py stage2/standalone
 The second pass uses stage one's Cargo and compiler. Each pass copies the seed's
 linker. The package still requires a system C toolchain and the native libraries
 that Cargo links against. Check dynamic dependencies with `ldd -r` on the intended host.
+
+For a faster stage one compiler, run `bash "$dist/get-bolt.sh" bolt` and add
+`--bolt bolt` to the stage one build command. This profiles the driver on
+mini-redis, Serde and heapless, then reorders it before Cargo is built. Use a
+machine with at least 24 GiB of RAM and set `TMPDIR` to a volume with room for
+the profiles. BOLT is a build tool. The installed compiler runs without it.
+The self-hosted stage embeds jump tables in its functions, which BOLT 22
+cannot reliably disassemble. The builder rejects `--self-host --bolt`.

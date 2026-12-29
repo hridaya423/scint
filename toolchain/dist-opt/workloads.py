@@ -106,13 +106,15 @@ if __name__ == "__main__":
     parser.add_argument("training", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("jobs", type=int)
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--projects", nargs="+", default=[])
     args = parser.parse_args()
     train(
         args.compiler.resolve(),
         args.cargo.resolve(),
         args.training.resolve(),
         args.work.resolve(),
-        [],
+        args.projects,
         args.jobs,
-        offline=False,
+        offline=args.offline,
     )

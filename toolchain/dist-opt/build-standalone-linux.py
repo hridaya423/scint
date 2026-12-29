@@ -120,7 +120,7 @@ def cargo_cmd(bootstrap):
     return [bootstrap / "bin/cargo"] if bootstrap else ["cargo", "+" + VERSION]
 
 
-def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None):
+def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None):
     flags = "--cap-lints=allow -Zunstable-options -Zbinary-dep-depinfo -Cforce-frame-pointers=no -Cprefer-dynamic=no"
     identity = hashlib.sha256(RUST.encode() + key.encode() + PATCH.read_bytes() + Path(__file__).read_bytes())
     if native_std:
@@ -129,8 +129,8 @@ def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=
         identity.update(output(bootstrap / "bin/rustc", "-vV").encode())
     if thin_lto:
         flags += " -Zdylib-lto -Clto=thin -Cembed-bitcode=yes -Zdefault-visibility=protected"
-        if not profile.startswith("-Cprofile-generate"):
-            flags += " -Clink-arg=-Wl,--emit-relocs"
+    if bolt and not profile.startswith("-Cprofile-generate"):
+        flags += " -Clink-arg=-Wl,--emit-relocs"
     env = dict(
         os.environ,
         __CARGO_DEFAULT_LIB_METADATA="scint-driver-" + identity.hexdigest(),
@@ -304,6 +304,21 @@ def train(rust, base, key, jobs, **options):
     return f"-Cprofile-use={merged}"
 
 
+def layout(work, dest, bolt, jobs):
+    stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
+    objcopy = stock / "lib/rustlib" / HOST / "bin/llvm-objcopy"
+    # Profiles and Cargo targets can each fill a small build volume. TMPDIR selects the profile volume.
+    with tempfile.TemporaryDirectory(prefix="scint-bolt-") as scratch:
+        run(
+            "bash", HERE / "layout-driver.sh", dest, scratch, objcopy,
+            bolt / "bin/llvm-bolt", bolt / "bin/merge-fdata", "libbolt_rt_instr.a",
+            "python3", HERE / "workloads.py", dest / "bin/rustc", stock / "bin/cargo",
+            work / "training", work, str(jobs), "--offline", "--projects", *TRAIN,
+        )
+    for name in ("rustc", "rustdoc"):
+        check_linkage(dest / "bin" / name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Disposable clean workspace from prepare-sources.sh")
@@ -314,10 +329,19 @@ def main():
     parser.add_argument("--native-std", action="store_true", help="Build the standard library with Scint")
     parser.add_argument("--self-host", action="store_true", help="Use a standalone Scint package to rebuild all Rust tools and std")
     parser.add_argument("--thin-lto", action="store_true", help="Optimize across compiler crates at link time")
-    parser.add_argument("-j", "--jobs", type=int, default=len(os.sched_getaffinity(0)))
+    parser.add_argument("--bolt", type=Path, metavar="DIR", help="Profile and reorder the driver with a BOLT installation")
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    parser.add_argument("-j", "--jobs", type=int, default=cpus)
     args = parser.parse_args()
     if args.self_host and (args.thin_lto or args.pgo):
         parser.error("PGO and compiler dylib LTO require a stock bootstrap compiler")
+    if args.self_host and args.bolt:
+        parser.error("BOLT cannot safely rewrite Scint's inline jump tables. Use --bolt only for stock bootstrap.")
+    if args.bolt:
+        args.bolt = args.bolt.resolve()
+        for file in ("bin/llvm-bolt", "bin/merge-fdata", "lib/libbolt_rt_instr.a"):
+            if not (args.bolt / file).is_file():
+                parser.error(f"Missing BOLT component {args.bolt / file}")
     work, base = args.work.resolve(), args.base.resolve()
     bootstrap = base if args.self_host else None
     rust, dest = work / "rust", work / "standalone"
@@ -345,7 +369,7 @@ def main():
     key = generator(rust)
     run("git", "-C", rust, "apply", PATCH)
     native_std = args.native_std or args.self_host
-    options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap)
+    options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap, bolt=args.bolt)
     profile = train(rust, base, key, args.jobs, **options) if args.pgo else ""
     build = compiler(rust, work / "build-driver", key, args.jobs, profile, **options)
     with tempfile.TemporaryDirectory(dir=work) as probe:
@@ -368,6 +392,8 @@ def main():
     link = dest / "lib/rustlib" / HOST / "bin/wild-ld"
     link.mkdir(parents=True)
     shutil.copy2(bin_dir / "wild-ld", link / "ld.bfd")
+    if args.bolt:
+        layout(work, dest, args.bolt, args.jobs)
     target = work / "build-cargo"
     env = dict(
         os.environ,

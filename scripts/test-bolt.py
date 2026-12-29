@@ -44,4 +44,26 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="bolt profiles ") as dir
     truncated = subprocess.run([*command, "pass"], capture_output=True, timeout=10)
     assert truncated.returncode and b"Malformed" in truncated.stderr
     assert not result.exists() and (root / "merged.fdata.partial").exists()
+
+if "LLVM_BOLT" in os.environ:
+    with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="layout test ") as directory:
+        root = Path(directory)
+        lib = root / "lib"
+        lib.mkdir()
+        driver = lib / "librustc_driver-test.so"
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", "-Wl,--emit-relocs", "-xc", "-", "-o", driver],
+            input=b"int f(int n) { return n ? n + 1 : -1; }", check=True,
+        )
+        original = driver.read_bytes()
+        failed = subprocess.run(
+            [
+                "bash", runner.with_name("layout-driver.sh"), root, root, "objcopy",
+                os.environ["LLVM_BOLT"], merge, "libbolt_rt_instr.a",
+                sys.executable, "-c", "raise SystemExit('forced training failure')",
+            ],
+            capture_output=True, timeout=30,
+        )
+        assert failed.returncode and b"forced training failure" in failed.stderr, failed.stderr
+        assert list(lib.iterdir()) == [driver] and driver.read_bytes() == original
 print("BOLT profile merge, corruption, empty input and interrupted training passed")

@@ -93,19 +93,8 @@ bash "$here/check-llvm.sh" "$dist/lib" "$stock"
 # A build script may ask for -fuse-ld=lld, which stock finds in gcc-ld.
 install -m755 "$dist/$bin/gcc-ld/ld.lld" "$dist/$bin/wild-ld/ld.lld"
 install -m755 "$wild" "$dist/bin/wild-ld"
-drivers=("$dist"/lib/librustc_driver*.so)
-[[ ${#drivers[@]} == 1 && -f ${drivers[0]} ]]
-driver=${drivers[0]}
-# BOLT stops on the .cold symbols of libstdc++'s static copy unless they are renamed and given a file symbol.
-readelf -sW "$driver" | awk '$8 ~ /\.cold(\.[0-9]+)?$/ {n=$8; m=n; gsub(/\.cold/,"_coldpart",m); print n, m}' | sort -u >"$work/cold.txt"
-"$llvm/bin/llvm-objcopy" --redefine-syms="$work/cold.txt" --add-symbol scint.c=0,local,file "$driver" "$work/original.so"
-mkdir "$work/fdata" "$work/parts"
-"$bolt" "$work/original.so" -instrument --runtime-instrumentation-lib="$runtime" \
-    -instrumentation-file="$work/fdata/profile" -instrumentation-file-append-pid -o "$driver"
-python3 "$here/merge-bolt.py" "$work" "$merge" bash "$here/train-linux.sh" "$dist/bin/rustc" "$work" "$stock" "$jobs"
-rmdir "$work/fdata" "$work/parts"
-"$bolt" "$work/original.so" -data="$work/merged.fdata" -reorder-blocks=ext-tsp -reorder-functions=cdsort \
-    -split-functions -split-all-cold -split-strategy=cdsplit -jump-tables=move -icf=all -dyno-stats -o "$driver"
+bash "$here/layout-driver.sh" "$dist" "$work" "$llvm/bin/llvm-objcopy" "$bolt" "$merge" "$runtime" \
+    bash "$here/train-linux.sh" "$dist/bin/rustc" "$work" "$stock" "$jobs"
 for tool in cargo-fmt rustfmt cargo-clippy clippy-driver; do test -x "$dist/bin/$tool"; done
 for tool in rustc cargo rustdoc; do "$dist/bin/$tool" --version; done
 test "$("$dist/bin/rustc" --print sysroot)" = "$dist"
