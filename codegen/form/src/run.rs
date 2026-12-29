@@ -24,6 +24,8 @@ pub struct Memory {
     pub promises: u8,
     /// Stops when a value is not what its `RANGE` or `NOT_NULL` says.
     pub facts: bool,
+    /// After `dead` a slot has no bytes until the next `live`.
+    pub strict: bool,
     /// How many pairs of accesses were promised to be apart, and were.
     pub kept: u64,
 }
@@ -481,7 +483,8 @@ pub fn run_in(b: &Body, args: &[u64], m: &mut Memory, around: &mut dyn Around, s
                     old
                 }
                 Op::Live | Op::Dead => {
-                    m.pieces[slots + i.c as usize].fill(None);
+                    let n = if m.strict && i.op == Op::Dead { 0 } else { bits(b.slots[i.c as usize].size)? as usize };
+                    m.pieces[slots + i.c as usize] = vec![None; n];
                     0
                 }
                 Op::Fence | Op::Pause | Op::Watch => 0,

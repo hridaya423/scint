@@ -54,7 +54,7 @@ impl Around for World {
             }
             _ => {
                 if let Some((p, _)) = self.kept
-                    && m.at(p, 8)?.iter().all(|x| x.is_none())
+                    && m.at(p, 8).map_or(true, |p| p.iter().all(|x| x.is_none()))
                 {
                     self.kept = None;
                 }
@@ -101,6 +101,15 @@ impl Make<'_> {
     fn place(&mut self) -> (Ref, i64) {
         self.places[self.r.next(self.places.len())]
     }
+    /// An address that leads to one of two places. It can be older than the marks of both.
+    fn either(&mut self) {
+        let ((p, x), (q, y)) = (self.place(), self.place());
+        let c = self.int();
+        let c = self.push(Op::And, Ty::I64, 0, c, int(1), 0);
+        let c = self.push(Op::Cmp, Ty::I64, Cond::Eq as u16, c, int(0), 0);
+        let p = self.push(Op::Select, Ty::Ptr, 0, c, p, q.0);
+        self.places.push((p, x.min(y)));
+    }
     fn access(&mut self, write: bool) {
         let (p, n) = self.place();
         let at = 8 * self.r.next(n as usize / 8) as i64;
@@ -123,7 +132,7 @@ impl Make<'_> {
     }
     /// A value goes from one place to another, as one copy or by words.
     fn moves(&mut self) {
-        let ((p, x), (q, y)) = (self.place(), self.place());
+        let [(p, x), (q, y)] = [0; 2].map(|_| self.places[self.r.next(SLOTS + 2)]);
         if p == q {
             return;
         }
@@ -214,6 +223,9 @@ impl Make<'_> {
     }
     fn some(&mut self, deep: u32) {
         for _ in 0..1 + self.r.next(6) {
+            if self.r.next(12) == 0 {
+                self.either();
+            }
             if self.r.next(40) == 0 {
                 // Two places are never the same.
                 let (p, q) = (self.place().0, self.place().0);
@@ -233,7 +245,7 @@ impl Make<'_> {
                     let c = self.push(Op::Cmp, Ty::I64, Cond::Eq as u16, c, int(0), 0);
                     let end = self.b.insts.len();
                     self.end(Op::Branch, c, &[0, 0, 0, 0]);
-                    let more = self.ints.len();
+                    let (more, places) = (self.ints.len(), self.places.len());
                     let mut ends = vec![];
                     for k in 0..2 {
                         let new = self.b.begin(false, false);
@@ -241,6 +253,7 @@ impl Make<'_> {
                         self.b.lists[l + 2 * k] = new;
                         self.some(deep - 1);
                         self.ints.truncate(more);
+                        self.places.truncate(places);
                         if k == 0 && self.r.next(6) == 0 {
                             let x = self.int();
                             self.end(Op::Return, NONE, &[x.0]);
@@ -257,18 +270,22 @@ impl Make<'_> {
                 }
                 _ => {
                     let head = self.b.blocks.len() as u32;
-                    self.end(Op::Jump, NONE, &[head, 2, int(0).0, int(9).0]);
+                    let ((p, x), (q, y)) = (self.place(), self.place());
+                    self.end(Op::Jump, NONE, &[head, 3, int(0).0, int(9).0, p.0]);
                     self.b.begin(false, false);
                     let n = self.push(Op::Param, Ty::I64, 0, NONE, NONE, 0);
                     let s = self.push(Op::Param, Ty::I64, 0, NONE, NONE, 1);
-                    let more = self.ints.len();
+                    let p = self.push(Op::Param, Ty::Ptr, 0, NONE, NONE, 2);
+                    let (more, places) = (self.ints.len(), self.places.len());
                     self.ints.push(s);
+                    self.places.push((p, x.min(y)));
                     self.some(deep - 1);
+                    self.places.truncate(places);
                     let s = *self.ints.last().unwrap();
                     let n = self.push(Op::Add, Ty::I64, 0, n, int(1), 0);
                     let c = self.push(Op::Cmp, Ty::I64, Cond::ULt as u16, n, int(3), 0);
                     let next = self.b.blocks.len() as u32;
-                    self.end(Op::Branch, c, &[head, 2, n.0, s.0, next, 0]);
+                    self.end(Op::Branch, c, &[head, 3, n.0, s.0, q.0, next, 0]);
                     self.b.begin(false, false);
                     self.ints.truncate(more);
                     self.ints.push(n);
@@ -334,8 +351,9 @@ fn body(r: &mut Rng) -> Body {
 
 type Seen = (End, Vec<Option<u8>>);
 /// The other passes may copy bytes by words that were never written.
-fn observe(b: &Body, x: u64, garbage: bool) -> Result<Seen, String> {
+fn observe(b: &Body, x: u64, garbage: bool, strict: bool) -> Result<Seen, String> {
     let mut m = if garbage { Memory::with_garbage(0xa5) } else { Memory::default() };
+    m.strict = strict;
     let size = |k: usize| b.sig_args(&b.sigs[0])[k].size as usize;
     let out = m.add(vec![None; size(0)]);
     let given = m.add((0..size(1)).map(|k| Some(200 - k as u8)).collect());
@@ -379,9 +397,9 @@ fn seeds(from: u64, n: u64, whole: bool) -> (Option<String>, u64, u64) {
             return (Some(format!("seed {s}: writes to an argument that was only read")), ran, joined);
         }
         for x in 0..6 {
-            let Ok(before) = observe(&b, x, false) else { continue };
+            let Ok(before) = observe(&b, x, false, true) else { continue };
             ran += 1;
-            let after = observe(&now, x, whole);
+            let after = observe(&now, x, whole, false);
             if !same(&before, &after) {
                 return (Some(format!("seed {s}, {x}: {before:?}\nnow {after:?}\n{}\n=====\n{}", write(&b), write(&now))), ran, joined);
             }
@@ -404,7 +422,7 @@ fn joined_slots_do_the_same() {
     }
     assert!(ran > count / 10 && joined > count / 10, "{ran} {joined}");
     #[cfg(feature = "plant")]
-    for k in [45, 46, 47, 48, 49, 65] {
+    for k in [45, 46, 47, 48, 49, 65, 200] {
         opt::tidy::PLANT.store(k, std::sync::atomic::Ordering::Relaxed);
         let (wrong, ran, _) = seeds(1, 100_000, false);
         println!("planted mistake {k}: {}", if wrong.is_some() { format!("found after {ran} runs") } else { "SURVIVES".into() });

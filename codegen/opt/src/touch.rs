@@ -55,14 +55,15 @@ pub struct Touch {
     given: Vec<(u32, Root, u8)>,
     /// By parameter of a block: what the ways in so far agree on.
     joins: Vec<Option<Root>>,
-    /// What is passed to a parameter of a block: value, parameter.
-    passed: Vec<(u32, u32)>,
+    /// What is passed to a parameter of a block: value, parameter, and the end of the block that does it.
+    passed: Vec<(u32, u32, u32)>,
     /// Parameters of loops that did not keep what the way in had promised.
     broken: Vec<bool>,
     own: u32,
-    /// Where a slot's address gets to somebody whom this scan does not follow: slot, instruction.
-    pub leaks: Vec<(u32, u32)>,
+    /// Where a slot's address gets to somebody whom this scan does not follow: slot, the instruction that has it, and the one that does it.
+    pub leaks: Vec<(u32, u32, u32)>,
     here: u32,
+    at: u32,
     /// By slot: no instruction in front of this one runs after the address got out.
     known_from: Vec<u32>,
     /// The instruction that a question is about, or 0 for any.
@@ -85,7 +86,7 @@ impl Touch {
         self.now = 0;
         self.known_from.clear();
         self.known_from.resize(b.slots.len(), u32::MAX);
-        for &(s, v) in &self.leaks {
+        for &(s, v, _) in &self.leaks {
             let first = &mut self.known_from[s as usize];
             *first = (*first).min(v);
         }
@@ -134,7 +135,7 @@ impl Touch {
                     let r = match Ref(a).kind() {
                         Kind::Value(v) => {
                             if !matches!(self.root[v as usize], Root::Nothing | Root::Sym(_) | Root::Unknown(_)) {
-                                self.passed.push((v, p));
+                                self.passed.push((v, p, q.end - 1));
                             }
                             self.root[v as usize]
                         }
@@ -157,9 +158,9 @@ impl Touch {
             return false;
         }
         for k in 0..self.passed.len() {
-            let (v, p) = self.passed[k];
+            let (v, p, end) = self.passed[k];
             if self.root[p as usize] != self.root[v as usize] && !plant(32) {
-                self.here = v;
+                (self.here, self.at) = (v, end);
                 self.keep(Ref::value(v), BOTH);
             }
         }
@@ -167,7 +168,7 @@ impl Touch {
     }
     fn inst(&mut self, b: &Body, v: u32) {
         let i = &b.insts[v as usize];
-        self.here = v;
+        (self.here, self.at) = (v, v);
         let (mut root, mut near) = (Root::Unknown(v), (v, 0));
         let mut keep = [true; 3];
         match i.op {
@@ -258,7 +259,7 @@ impl Touch {
             match self.root[v as usize] {
                 Root::Slot(s) if how != 0 => {
                     self.slot_out[s as usize] |= how;
-                    self.leaks.push((s, self.here));
+                    self.leaks.push((s, self.here, self.at));
                 }
                 Root::Fresh(v) | Root::Alone(v) | Root::Param(v) => self.out[v as usize] |= how,
                 _ => {}

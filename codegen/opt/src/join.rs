@@ -19,6 +19,11 @@ const MAY_READ: u8 = 16;
 const MAY_WRITE: u8 = 64;
 /// From here on the address is out.
 const LEAK: u8 = 32;
+/// The same, by a value that has the address: it can be older than a mark and still be used behind it, while a store or a call has to
+/// come again.
+const HELD: u8 = 128;
+/// Besides `MARK`: from here to the next `live` nobody may use the slot.
+const DEAD: u8 = 8;
 
 /// Slot `part` could stand in slot `whole` at `at`, because `bytes` are copied between the two at this distance.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -79,15 +84,17 @@ impl Event {
 struct State {
     bytes: [u128; 2],
     out: [bool; 2],
+    held: [bool; 2],
     rest: bool,
 }
 impl State {
     /// Returns whether anything is new.
     fn add(&mut self, x: &State) -> bool {
-        let new = (0..2).any(|k| x.bytes[k] & !self.bytes[k] != 0 || x.out[k] && !self.out[k]) || x.rest && !self.rest;
+        let new = (0..2).any(|k| x.bytes[k] & !self.bytes[k] != 0 || x.out[k] && !self.out[k] || x.held[k] && !self.held[k]) || x.rest && !self.rest;
         for k in 0..2 {
             self.bytes[k] |= x.bytes[k];
             self.out[k] |= x.out[k];
+            self.held[k] |= x.held[k];
         }
         self.rest |= x.rest;
         new
@@ -289,8 +296,10 @@ impl Join {
             let filled = if b.sig_args(&b.sigs[0])[v as usize].how == How::Address { WRITE } else { 0 };
             add((own + k) as u32, v, filled | if self.out[own + k] != 0 { LEAK } else { 0 }, 0, i64::MAX);
         }
-        for &(s, v) in &self.touch.leaks {
-            add(s, v, LEAK, 0, i64::MAX);
+        for &(s, v, at) in &self.touch.leaks {
+            let again = v == at && matches!(b.insts[v as usize].op, Op::Store | Op::Rmw | Op::CmpXchg | Op::Call | Op::Invoke | Op::Return);
+            let (at, does) = if plant(200) { (v, LEAK) } else { (at, if again { LEAK } else { LEAK | HELD }) };
+            add(s, at, does, 0, i64::MAX);
         }
         for (v, i) in b.insts.iter().enumerate() {
             let v = v as u32;
@@ -306,7 +315,7 @@ impl Join {
                 }
             });
             match i.op {
-                Op::Live | Op::Dead => add(i.c, v, MARK, 0, i64::MAX),
+                Op::Live | Op::Dead => add(i.c, v, if i.op == Op::Dead { MARK | DEAD } else { MARK }, 0, i64::MAX),
                 Op::Call | Op::Invoke | Op::Fence | Op::Rmw | Op::CmpXchg => {
                     self.strays.push((v, READ | WRITE));
                     if matches!(i.op, Op::Call | Op::Invoke) {
@@ -390,7 +399,7 @@ impl Join {
             for (_, a) in self.of(s) {
                 let mut e = Event { v: a.v, ..Event::default() };
                 let (from, to) = (a.from.saturating_sub(start), a.to.saturating_sub(start));
-                e.does[k] = a.does & (MARK | LEAK);
+                e.does[k] = a.does & (MARK | DEAD | LEAK | HELD);
                 if a.does & READ != 0 {
                     e.read[k] = some(from, to);
                 }
@@ -483,11 +492,12 @@ impl Join {
         let step = |mut x: State, e: &Event| {
             for k in 0..2 {
                 if e.does[k] & MARK != 0 {
-                    (x.bytes[k], x.out[k]) = (0, false);
+                    (x.bytes[k], x.out[k]) = (0, x.held[k] && e.does[k] & DEAD == 0);
                     x.rest &= k == 0;
                 }
                 x.bytes[k] |= e.write[k] | e.moved[k];
                 x.out[k] |= e.does[k] & LEAK != 0;
+                x.held[k] |= e.does[k] & HELD != 0;
             }
             x.rest |= e.rest & WRITE != 0;
             x
