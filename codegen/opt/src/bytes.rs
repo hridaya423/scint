@@ -574,8 +574,16 @@ impl Bytes {
 fn turned(b: &Body, o: &[Byte; 8], n: usize) -> Option<(u32, u32)> {
     let (w, at) = (o[0] >> 3, o[0] & 7);
     let all = n > 1 && o[0] & KNOWN == 0 && at as usize >= n - 1 && (0..n).all(|k| o[k] == o[0].wrapping_sub(k as u32));
-    (all && b.insts[w as usize].result().is_int()).then_some((w, at + 1 - n as u32))
+    (all && b.insts[w as usize].result().is_int()).then(|| (w, at + 1 - n as u32))
 }
+
+#[test]
+fn short_prefix_cannot_be_a_reversed_integer() {
+    for n in [2, 4, 8] {
+        assert_eq!(turned(&Body::default(), &[ZERO; 8], n), None);
+    }
+}
+
 /// `x` without its lowest `at` bytes, as `ty`, which is not longer than what is left.
 fn shifted(b: &Body, o: &mut Out, ty: Ty, x: Ref, at: u32, get: &dyn Fn(Ref) -> Ref) -> Ref {
     let from = b.insts[x.0 as usize].result();
