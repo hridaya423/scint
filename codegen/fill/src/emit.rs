@@ -296,23 +296,25 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     let show = form::switch("FILL_SHOW").ok();
     let step: u32 = form::switch("OPT").ok().and_then(|v| v.parse().ok()).unwrap_or(if optimize { 2 } else { 0 });
     let mut opt = opt::Opt::default();
-    let data = std::sync::Arc::make_mut(&mut opt.walk.data);
-    for (k, n) in unit.symbols.iter().enumerate() {
-        if let Some(d) = &n.data
-            && !d.mutable
-            && matches!(n.kind, Kind::Data)
-            && n.linkage.is_some_and(|l| matches!(l.0, Linkage::Internal | Linkage::External))
-        {
-            data.add(k as u32, &d.bytes, &d.places, d.align);
-        }
-        if n.weak {
-            data.weak(k as u32);
-        }
-        if matches!(n.name.as_str(), "memcmp" | "bcmp") && n.linkage.is_none() {
-            data.compares(k as u32);
-        }
-        if let Some(w) = opt::round::Way::of(&n.name).filter(|_| n.linkage.is_none()) {
-            data.rounds(k as u32, w);
+    if step >= 2 {
+        let data = std::sync::Arc::make_mut(&mut opt.walk.data);
+        for (k, n) in unit.symbols.iter().enumerate() {
+            if let Some(d) = &n.data
+                && !d.mutable
+                && matches!(n.kind, Kind::Data)
+                && n.linkage.is_some_and(|l| matches!(l.0, Linkage::Internal | Linkage::External))
+            {
+                data.add(k as u32, &d.bytes, &d.places, d.align);
+            }
+            if n.weak {
+                data.weak(k as u32);
+            }
+            if matches!(n.name.as_str(), "memcmp" | "bcmp") && n.linkage.is_none() {
+                data.compares(k as u32);
+            }
+            if let Some(w) = opt::round::Way::of(&n.name).filter(|_| n.linkage.is_none()) {
+                data.rounds(k as u32, w);
+            }
         }
     }
     let mut spent = [std::time::Duration::ZERO; 3];
@@ -385,7 +387,9 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     let t = std::time::Instant::now();
     let mut jobs: Vec<usize> = (0..funcs.len()).filter(|&k| alive[k]).collect();
     // Large ones first, so that no thread is left with one at the end.
-    jobs.sort_by_key(|&k| std::cmp::Reverse(funcs[k].body.insts.len()));
+    if crew.parallel() {
+        jobs.sort_by_key(|&k| std::cmp::Reverse(funcs[k].body.insts.len()));
+    }
     let bodies: Vec<std::sync::Mutex<Body>> = funcs.iter_mut().map(|f| std::sync::Mutex::new(std::mem::take(&mut f.body))).collect();
     drop(funcs);
     let codes: Vec<std::sync::OnceLock<Result<Code<B::Reloc>, String>>> = unit.functions.iter().map(|_| Default::default()).collect();

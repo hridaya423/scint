@@ -158,7 +158,7 @@ fn changed(o: &Options) -> Option<&'static str> {
     macro_rules! look {
         ($now:expr, $stock:expr, $($name:ident)*) => {{
             let (now, stock) = ($now, $stock);
-            $(if format!("{:?}", now.$name) != format!("{:?}", stock.$name) {
+            $(if now.$name != stock.$name {
                 return Some(concat!("whole crate: the option ", stringify!($name)));
             })*
         }};

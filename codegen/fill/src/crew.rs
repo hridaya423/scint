@@ -9,7 +9,7 @@ type Free = Arc<Mutex<Option<Vec<Acquired>>>>;
 pub struct Crew {
     free: Free,
     /// Waits for tokens on a thread of its own.
-    _helper: Option<Box<dyn Any>>,
+    helper: Option<Box<dyn Any>>,
     fixed: Option<opt::team::Fixed>,
 }
 impl Crew {
@@ -17,7 +17,10 @@ impl Crew {
     pub fn new(insts: usize) -> Crew {
         let free: Free = Arc::new(Mutex::new(Some(vec![])));
         if let Some(n) = form::switch("FILL_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
-            return Crew { free, _helper: None, fixed: Some(opt::team::Fixed::new(n.max(1) - 1)) };
+            return Crew { free, helper: None, fixed: Some(opt::team::Fixed::new(n.max(1) - 1)) };
+        }
+        if insts < 2_000 {
+            return Crew { free, helper: None, fixed: None };
         }
         let want = (insts / 2_000).min(std::thread::available_parallelism().map_or(1, |n| n.get()) - 1);
         let to = free.clone();
@@ -32,7 +35,10 @@ impl Crew {
             (0..want).for_each(|_| h.request_token());
             Box::new(h) as Box<dyn Any>
         });
-        Crew { free, _helper: helper, fixed: None }
+        Crew { free, helper, fixed: None }
+    }
+    pub fn parallel(&self) -> bool {
+        self.helper.is_some() || self.fixed.is_some()
     }
 }
 impl Drop for Crew {
@@ -53,6 +59,7 @@ impl opt::team::Crew for Crew {
         if let Some(f) = &mut self.fixed {
             return f.more();
         }
+        self.helper.as_ref()?;
         let t = self.free.lock().unwrap().as_mut()?.pop()?;
         Some(Box::new(Leave(Some(t), self.free.clone())))
     }
