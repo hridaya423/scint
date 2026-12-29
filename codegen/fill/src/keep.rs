@@ -6,7 +6,6 @@ use form::{Body, Sym};
 use opt::inline::Wish;
 use rustc_hir::attrs::Linkage;
 use rustc_middle::mono::Visibility;
-use rustc_span::Symbol;
 
 use crate::Unit;
 use crate::cx::{self, Function, Kind, Named, Raw};
@@ -65,7 +64,7 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
             }
             w.body(k as u32, &b);
         } else if let Some(d) = &n.data {
-            w.data(k as u32, &Data { bytes: d.bytes.clone(), places: d.places.clone(), section: d.section.map_or(String::new(), |s| s.to_string()) });
+            w.data(k as u32, &Data { bytes: d.bytes.clone(), places: d.places.clone(), section: d.section.as_deref().unwrap_or_default().into() });
         }
     }
     // Such a function is only bytes. The sizes of its frame stand where data has its section.
@@ -114,7 +113,7 @@ pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
         } else if s.home == Home::Form {
             let mut d = p.data(id)?;
             d.places.iter_mut().for_each(|x| x.1 = new[x.1 as usize]);
-            n.data = Some(cx::Data { bytes: d.bytes, places: d.places, align: s.align as u64, mutable: has(store::MUTABLE), section: (!d.section.is_empty()).then(|| Symbol::intern(&d.section)), kept: has(store::USED) });
+            n.data = Some(cx::Data { bytes: d.bytes, places: d.places, align: s.align as u64, mutable: has(store::MUTABLE), section: (!d.section.is_empty()).then(|| d.section.into_boxed_str()), kept: has(store::USED) });
         }
         u.symbols.push(n);
     }

@@ -668,9 +668,9 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
             _ if rels_buf.is_empty() => Where::ReadOnly,
             _ => Where::ReadOnlyAfterLoad,
         };
-        let at = match d.section {
+        let at = match d.section.as_deref() {
             Some(_) if n.kind == Kind::Thread => return Err("a thread-local variable in a section of its own".into()),
-            Some(t) => o.data_in(sym, name, t.as_str(), d.mutable || !rels_buf.is_empty(), align, &d.bytes, &rels_buf)?,
+            Some(t) => o.data_in(sym, name, t, d.mutable || !rels_buf.is_empty(), align, &d.bytes, &rels_buf)?,
             None => o.data(sym, name, to, align, &d.bytes, d.bytes.len() as u64, &rels_buf)?,
         };
         if d.kept {

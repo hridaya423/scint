@@ -58,6 +58,16 @@ for o in 0 3; do
     FILL_CHECK=1 native --edition 2024 -Copt-level="$o" -Ccodegen-units=8 simd.rs -o simd
     ./simd
 done
+cat >section.rs <<'RS'
+#[used]
+#[unsafe(link_section=".scint.mark")]
+static PROBE: [u8; 8] = *b"SCNT_OK!";
+fn main() { assert_eq!(std::hint::black_box(&PROBE), b"SCNT_OK!"); }
+RS
+native --edition 2024 -Ccodegen-units=8 -Cdebuginfo=2 section.rs -o section
+./section
+objcopy --dump-section .scint.mark=actual section
+printf 'SCNT_OK!' | cmp - actual
 echo 'fn main() {}' >unsupported.rs
 for flag in --emit=llvm-ir -Copt-level=z -Clto=fat -Ctarget-cpu=native; do
     if native "$flag" unsupported.rs >out 2>diagnostics; then

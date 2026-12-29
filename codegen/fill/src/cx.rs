@@ -57,7 +57,7 @@ pub struct Data {
     pub places: Vec<(u32, u32, i64)>,
     pub align: u64,
     pub mutable: bool,
-    pub section: Option<Symbol>,
+    pub section: Option<Box<str>>,
     /// The linker must keep it. (`#[used(compiler)]` needs nothing here, because we drop no variables.)
     pub kept: bool,
 }
@@ -447,7 +447,7 @@ impl<'tcx> Cx<'tcx> {
         if let Some(linkage) = attrs.import_linkage {
             // The static then holds the address of the symbol, or null if a weak one does not exist.
             self.symbols.borrow_mut()[s as usize].weak = linkage == Linkage::ExternalWeak;
-            s = self.private_data(Data { bytes: vec![0; 8], places: vec![(0, s, 0)], align: 8, mutable: false, section: attrs.link_section, kept: false });
+            s = self.private_data(Data { bytes: vec![0; 8], places: vec![(0, s, 0)], align: 8, mutable: false, section: attrs.link_section.map(|s| s.as_str().into()), kept: false });
         }
         self.statics.borrow_mut().insert(def, s);
         s
@@ -1173,7 +1173,7 @@ impl<'tcx> StaticCodegenMethods for Cx<'tcx> {
         let Ok(a) = self.tcx.eval_static_initializer(def) else { return };
         let attrs = self.tcx.codegen_fn_attrs(def);
         let mut d = self.data_of(a);
-        d.section = attrs.link_section;
+        d.section = attrs.link_section.map(|s| s.as_str().into());
         d.kept = attrs.flags.contains(CodegenFnAttrFlags::USED_LINKER);
         let s = self.static_symbol(def);
         self.symbols.borrow_mut()[s as usize].data = Some(d);
