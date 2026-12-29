@@ -1,0 +1,108 @@
+//! Linux global and naked assembly. Relocatable linking keeps both halves in one codegen unit,
+//! including when rustc saves an object for incremental compilation or --emit=obj.
+use crate::cx::{Assembly, Cx};
+use rustc_ast::{InlineAsmOptions, InlineAsmTemplatePiece};
+use rustc_codegen_ssa::back::symbol_export::escape_symbol_name;
+use rustc_codegen_ssa::common::asm_const_to_str;
+use rustc_codegen_ssa::traits::GlobalAsmOperandRef;
+use rustc_fs_util::TempDirBuilder;
+use rustc_hir::attrs::Linkage;
+use rustc_middle::mir::interpret::{GlobalAlloc, PointerArithmetic, Scalar};
+use rustc_middle::mono::Visibility;
+use rustc_middle::ty::Instance;
+use rustc_middle::ty::layout::LayoutOf;
+use std::fmt::Write;
+use std::fs;
+use std::io;
+use std::process::Command;
+
+impl<'tcx> Cx<'tcx> {
+    pub fn append_assembly(&mut self, template: &[InlineAsmTemplatePiece], operands: &[GlobalAsmOperandRef<'tcx>], options: InlineAsmOptions) {
+        let tcx = self.tcx;
+        let mut text = String::new();
+        for part in template {
+            let (operand_idx, span) = match *part {
+                InlineAsmTemplatePiece::String(ref s) => {
+                    text.push_str(s);
+                    continue;
+                }
+                InlineAsmTemplatePiece::Placeholder { operand_idx, span, .. } => (operand_idx, span),
+            };
+            let (instance, add) = match operands[operand_idx] {
+                GlobalAsmOperandRef::Const { value: Scalar::Int(n), ty } => {
+                    text.push_str(&asm_const_to_str(tcx, span, n, self.layout_of(ty)));
+                    continue;
+                }
+                GlobalAsmOperandRef::Const { value: Scalar::Ptr(p, _), .. } => {
+                    let (prov, offset) = p.prov_and_relative_offset();
+                    let instance = match tcx.global_alloc(prov.alloc_id()) {
+                        GlobalAlloc::Function { instance, .. } => instance,
+                        GlobalAlloc::Static(id) => Instance::mono(tcx, id),
+                        _ => tcx.dcx().span_fatal(span, "unsupported pointer in global assembly"),
+                    };
+                    (instance, tcx.sign_extend_to_target_isize(offset.bytes()))
+                }
+                GlobalAsmOperandRef::SymThreadLocalStatic { def_id } => (Instance::mono(tcx, def_id), 0),
+            };
+            let name = tcx.symbol_name(instance).name;
+            let spelling = name.strip_prefix('\u{1}').unwrap_or(name);
+            // A local Rust definition must be visible to the assembler's object only until ld -r.
+            if let Some(&id) = self.by_name.borrow().get(name) {
+                let symbol = &mut self.symbols.borrow_mut()[id as usize];
+                if matches!(symbol.linkage, Some((Linkage::Internal, _))) {
+                    symbol.linkage = Some((Linkage::External, Visibility::Hidden));
+                    self.assembly.local.push(spelling.to_owned());
+                }
+            }
+            text.push_str(&escape_symbol_name(tcx, spelling, span));
+            if add != 0 {
+                write!(text, "{add:+}").unwrap();
+            }
+        }
+        let source = &mut self.assembly.source;
+        source.push_str(if options.contains(InlineAsmOptions::ATT_SYNTAX) { "\n.att_syntax\n" } else { "\n.intel_syntax noprefix\n" });
+        // GNU as expects # comments. Keep literal slashes in quoted names, data and paths.
+        for line in text.lines() {
+            let mut quoted = false;
+            let mut chars = line.char_indices().peekable();
+            let mut end = line.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '\\' if quoted => { chars.next(); }
+                    '"' => quoted = !quoted,
+                    '#' if !quoted => break,
+                    '/' if !quoted && chars.peek().is_some_and(|x| x.1 == '/') => { end = i; break; }
+                    _ => {}
+                }
+            }
+            source.push_str(&line[..end]);
+            source.push('\n');
+        }
+        source.push_str(".att_syntax\n");
+    }
+}
+
+fn run(command: &mut Command) -> io::Result<()> {
+    let tool = command.get_program().to_string_lossy().into_owned();
+    let output = command.output().map_err(|e| io::Error::new(e.kind(), format!("cannot launch {tool}: {e}")))?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("{tool} exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
+    }
+    Ok(())
+}
+
+impl Assembly {
+    pub fn combine(self, code: &[u8]) -> io::Result<Vec<u8>> {
+        let scratch = TempDirBuilder::new().prefix("scint-asm-").tempdir_in(std::env::temp_dir())?;
+        let dir = scratch.path();
+        let (source, asm, rust, out) = (dir.join("global.s"), dir.join("global.o"), dir.join("rust.o"), dir.join("unit.o"));
+        fs::write(&source, self.source)?;
+        fs::write(&rust, code)?;
+        run(Command::new("as").args(["--64", "--fatal-warnings", "--noexecstack", "-o"]).arg(&asm).arg(source))?;
+        run(Command::new("ld").args(["-r", "-o"]).arg(&out).arg(&rust).arg(&asm))?;
+        if !self.local.is_empty() {
+            run(Command::new("objcopy").args(self.local.into_iter().map(|s| format!("--localize-symbol={s}"))).arg(&out))?;
+        }
+        fs::read(out)
+    }
+}

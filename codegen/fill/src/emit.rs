@@ -207,6 +207,13 @@ pub(crate) enum Checks {
 /// `OPT=0` leaves the optimizer out, 2 runs it; without the variable `optimize` decides, as a debugger wants every variable where it was put.
 /// `alone`: LLVM cannot take over any more, so a function that the code generator refuses gets the simple one.
 pub fn object(unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "native-only")]
+    if unit.assembly.count != 0 {
+        let mut unit = unit;
+        let assembly = std::mem::take(&mut unit.assembly);
+        let code = object_with::<crate::x86_64::X86>(unit, hidden, optimize, merge, alone, cost)?;
+        return assembly.combine(&code).map_err(|e| format!("global assembly: {e}"));
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let result = crate::arm64_macho::object(unit, hidden, optimize, merge, alone, cost);
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -218,7 +225,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     if let Some(why) = &unit.refused {
         return Err(why.clone());
     }
-    if unit.assembly > 0 {
+    if unit.assembly.count > 0 {
         return Err("assembly outside of functions".into());
     }
     #[cfg(target_os = "windows")]

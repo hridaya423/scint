@@ -10,6 +10,8 @@ extern crate rustc_codegen_ssa;
 extern crate rustc_data_structures;
 extern crate rustc_driver;
 extern crate rustc_errors;
+#[cfg(feature = "native-only")]
+extern crate rustc_fs_util;
 extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_metadata;
@@ -29,6 +31,8 @@ mod cost;
 mod crew;
 mod cx;
 mod emit;
+#[cfg(feature = "native-only")]
+mod global;
 mod intrinsic;
 mod inform;
 mod keep;
@@ -90,7 +94,7 @@ pub struct Unit {
     pub raw: Vec<cx::Raw>,
     pub symbols: Vec<Named>,
     pub places: Vec<Place>,
-    pub assembly: u32,
+    pub assembly: cx::Assembly,
     pub scopes: Vec<cx::Scope>,
     /// For the debugger: what `Op::Watch` refers to, types, namespaces, static variables with their symbols, scripts.
     pub variables: Vec<cx::Variable<object::Name>>,
@@ -526,7 +530,7 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
         functions: cx.done.take(),
         symbols: cx.symbols.take(),
         places: cx.places.take(),
-        assembly: cx.assembly.get(),
+        assembly: cx.assembly,
         scopes: cx.scopes.take(),
         variables,
         watched: cx.watched.take(),
@@ -790,7 +794,7 @@ fn dump(to: &std::path::Path, name: &str, u: &Unit) {
             }
         }
     }
-    writeln!(lines, "sum\tfunctions {good} refused {refused} wrong {wrong} instructions {insts} blocks {blocks} assembly {} microseconds {}", u.assembly, u.nanoseconds / 1000).unwrap();
+    writeln!(lines, "sum\tfunctions {good} refused {refused} wrong {wrong} instructions {insts} blocks {blocks} assembly {} microseconds {}", u.assembly.count, u.nanoseconds / 1000).unwrap();
     std::fs::create_dir_all(to).unwrap();
     std::fs::write(to.join(format!("{name}.form")), all).unwrap();
     std::fs::write(to.join(format!("{name}.txt")), lines).unwrap();

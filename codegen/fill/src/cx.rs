@@ -139,6 +139,15 @@ pub struct Raw {
     pub frame: Vec<(u32, u32)>,
 }
 
+#[derive(Default)]
+pub struct Assembly {
+    pub count: u32,
+    #[cfg(feature = "native-only")]
+    pub source: String,
+    #[cfg(feature = "native-only")]
+    pub local: Vec<String>,
+}
+
 pub struct Cx<'tcx> {
     pub raw: RefCell<Vec<Raw>>,
     pub tcx: TyCtxt<'tcx>,
@@ -181,8 +190,7 @@ pub struct Cx<'tcx> {
     pub scripts: RefCell<Vec<u8>>,
     /// The file of the last position.
     pub last_file: RefCell<Option<std::sync::Arc<rustc_span::SourceFile>>>,
-    /// Assembly outside of functions, which only LLVM can do.
-    pub assembly: Cell<u32>,
+    pub assembly: Assembly,
     /// Functions that the source wants at a multiple of more than 16 bytes.
     pub aligned: RefCell<FxHashMap<u32, u32>>,
     /// Functions that may use AVX.
@@ -266,7 +274,7 @@ impl<'tcx> Cx<'tcx> {
             scripts: Default::default(),
             last_file: Default::default(),
             variables: Default::default(),
-            assembly: Cell::new(0),
+            assembly: Assembly::default(),
             aligned: Default::default(),
             wish: Default::default(),
             avx: Default::default(),
@@ -1279,8 +1287,12 @@ impl<'tcx> DebugInfoCodegenMethods<'tcx> for Cx<'tcx> {
 }
 
 impl<'tcx> AsmCodegenMethods<'tcx> for Cx<'tcx> {
-    fn codegen_global_asm(&mut self, _: &[InlineAsmTemplatePiece], _: &[GlobalAsmOperandRef<'tcx>], _: InlineAsmOptions, _: &[Span], _: &[String]) {
-        self.assembly.set(self.assembly.get() + 1);
+    fn codegen_global_asm(&mut self, template: &[InlineAsmTemplatePiece], operands: &[GlobalAsmOperandRef<'tcx>], options: InlineAsmOptions, _: &[Span], _: &[String]) {
+        self.assembly.count += 1;
+        #[cfg(feature = "native-only")]
+        self.append_assembly(template, operands, options);
+        #[cfg(not(feature = "native-only"))]
+        let _ = (template, operands, options);
     }
     fn mangled_name(&self, instance: Instance<'tcx>) -> String {
         self.tcx.symbol_name(instance).name.to_string()

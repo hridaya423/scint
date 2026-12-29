@@ -15,7 +15,7 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
     let mut w = Writer::new(stamp, options);
     let mut of = vec![None; unit.symbols.len()];
     unit.functions.iter().for_each(|f| of[f.sym as usize] = Some(f));
-    if unit.assembly > 0 {
+    if unit.assembly.count > 0 {
         return Err("assembly in a form for LTO".into());
     }
     let debug = crate::inform::write(unit)?;
@@ -83,7 +83,7 @@ pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
     ids.iter().enumerate().for_each(|(k, id)| new[*id as usize] = k as u32);
     let mut open = vec![false; p.len()];
     roots.iter().for_each(|r| open[*r as usize] = true);
-    let mut u = Unit { functions: vec![], raw: vec![], symbols: Vec::with_capacity(ids.len()), places: vec![], assembly: 0, scopes: vec![], variables: vec![], watched: vec![], types: vec![], spaces: vec![], globals: vec![], scripts: vec![], debug: None, #[cfg(windows)] checksums: Default::default(), refused: None, nanoseconds: 0 };
+    let mut u = Unit { functions: vec![], raw: vec![], symbols: Vec::with_capacity(ids.len()), places: vec![], assembly: Default::default(), scopes: vec![], variables: vec![], watched: vec![], types: vec![], spaces: vec![], globals: vec![], scripts: vec![], debug: None, #[cfg(windows)] checksums: Default::default(), refused: None, nanoseconds: 0 };
     let told = crate::inform::read(&p.units.iter().map(|r| r.debug).collect::<Vec<_>>(), &mut u)?;
     for (k, &id) in ids.iter().enumerate() {
         let s = p.symbol(id)?;

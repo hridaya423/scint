@@ -2,7 +2,7 @@ diff --git a/Cargo.lock b/Cargo.lock
 index 3c0d3a3f4..af08cc287 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1433,6 +1433,31 @@ dependencies = [
+@@ -1433,6 +1433,32 @@ dependencies = [
   "libredox",
  ]
 
@@ -20,6 +20,7 @@ index 3c0d3a3f4..af08cc287 100644
 + "rustc_codegen_ssa",
 + "rustc_data_structures",
 + "rustc_errors",
++ "rustc_fs_util",
 + "rustc_hir",
 + "rustc_index",
 + "rustc_metadata",
@@ -34,7 +35,7 @@ index 3c0d3a3f4..af08cc287 100644
  [[package]]
  name = "find-msvc-tools"
  version = "0.1.11"
-@@ -1503,6 +1528,10 @@ version = "0.2.0"
+@@ -1503,6 +1529,10 @@ version = "0.2.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
@@ -45,7 +46,7 @@ index 3c0d3a3f4..af08cc287 100644
  [[package]]
  name = "form_urlencoded"
  version = "1.2.2"
-@@ -2430,6 +2459,13 @@ dependencies = [
+@@ -2430,6 +2460,13 @@ dependencies = [
   "pkg-config",
  ]
 
@@ -59,7 +60,7 @@ index 3c0d3a3f4..af08cc287 100644
  [[package]]
  name = "markup5ever"
  version = "0.39.0"
-@@ -2762,6 +2798,13 @@ dependencies = [
+@@ -2762,6 +2799,13 @@ dependencies = [
   "objc2-core-foundation",
  ]
 
@@ -73,7 +74,7 @@ index 3c0d3a3f4..af08cc287 100644
  [[package]]
  name = "object"
  version = "0.36.7"
-@@ -2836,6 +2879,13 @@ dependencies = [
+@@ -2836,6 +2880,13 @@ dependencies = [
   "vcpkg",
  ]
 
@@ -87,7 +88,7 @@ index 3c0d3a3f4..af08cc287 100644
  [[package]]
  name = "opt-dist"
  version = "0.1.0"
-@@ -3047,6 +3097,14 @@ version = "0.3.32"
+@@ -3047,6 +3098,14 @@ version = "0.3.32"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "7edddbd0b52d732b21ad9a5fab5c704c14cd949e5e9a1ec5929a24fded1b904c"
 
@@ -102,7 +103,7 @@ index 3c0d3a3f4..af08cc287 100644
  [[package]]
  name = "polonius-engine"
  version = "0.13.0"
-@@ -4262,6 +4320,7 @@ dependencies = [
+@@ -4262,6 +4321,7 @@ dependencies = [
  name = "rustc_interface"
  version = "0.0.0"
  dependencies = [
@@ -110,7 +111,7 @@ index 3c0d3a3f4..af08cc287 100644
   "rand 0.9.3",
   "rustc_abi",
   "rustc_ast",
-@@ -5068,6 +5127,36 @@ dependencies = [
+@@ -5068,6 +5128,36 @@ dependencies = [
   "proc-macro2",
   "pulldown-cmark-escape",
   "regex",
@@ -147,7 +148,7 @@ index 3c0d3a3f4..af08cc287 100644
   "rustdoc-json-types",
   "serde",
   "serde_json",
-@@ -5112,7 +5201,9 @@ version = "0.1.0"
+@@ -5112,7 +5202,9 @@ version = "0.1.0"
  name = "rustdoc-tool"
  version = "0.0.0"
  dependencies = [

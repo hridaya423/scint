@@ -104,11 +104,34 @@ for flag in --emit=llvm-ir -Copt-level=z -Clinker-plugin-lto -Ctarget-cpu=native
 done
 test ! -f unsupported.ll
 test ! -f unsupported
-printf 'core::arch::global_asm!("nop"); fn main() {}\n' >global.rs
-if native global.rs >out 2>diagnostics; then
-    echo "Unexpected success with global assembly" >&2
-    exit 1
-fi
-grep -q 'native-only Scint cannot emit .*assembly outside of functions' diagnostics
-if grep -Eq 'internal compiler error|panicked' diagnostics; then exit 1; fi
-test ! -f global
+cp "$cases/global/main.rs" global.rs
+rustc --edition 2024 global.rs -o reference
+./reference >expected
+for units in 1 8; do
+    for o in 0 3; do
+        FILL_CHECK=1 native --edition 2024 -Copt-level="$o" -Ccodegen-units="$units" global.rs -o global
+        ./global | cmp expected -
+    done
+done
+native --edition 2024 --emit=obj -Ccodegen-units=1 global.rs -o global.o
+nm global.o >symbols
+grep -q ' T from_asm$' symbols
+grep -q ' T negate$' symbols
+grep -q ' R label$' symbols
+for k in 9 4 9; do
+    printf 'core::arch::global_asm!(".globl value", "value:", "mov eax, %d", "ret"); unsafe extern "C" {fn value() -> i32;} fn main(){println!("{}",unsafe {value()});}\n' "$k" >value.rs
+    native --edition 2024 -Cincremental=cache value.rs -o value
+    test "$(./value)" = "$k"
+done
+rm global
+for bad in invalid_scint_instruction '.byte 300'; do
+    printf 'core::arch::global_asm!("%s"); fn main() {}\n' "$bad" >global.rs
+    if native global.rs >out 2>diagnostics; then
+        echo "Unexpected success with invalid global assembly" >&2
+        exit 1
+    fi
+    grep -q 'global assembly.*as exited' diagnostics
+    if grep -Eq 'internal compiler error|panicked' diagnostics; then exit 1; fi
+    test ! -f global
+done
+echo "global and naked assembly matched"
