@@ -52,7 +52,8 @@ pub struct Touch {
     out: Vec<u8>,
     slot_value: Vec<u32>,
     /// What a call may do to an object that it gets, by number of the call.
-    given: Vec<(u32, Root, u8)>,
+    given: Vec<(Root, u8)>,
+    ends: Vec<usize>,
     /// By parameter of a block: what the ways in so far agree on.
     joins: Vec<Option<Root>>,
     /// What is passed to a parameter of a block: value, parameter, and the end of the block that does it.
@@ -123,6 +124,9 @@ impl Touch {
         self.near.clear();
         self.near.reserve(n);
         self.given.clear();
+        self.ends.clear();
+        self.ends.reserve(n + 1);
+        self.ends.push(0);
         self.leaks.clear();
         self.passed.clear();
         self.out.clear();
@@ -245,7 +249,7 @@ impl Touch {
                     let (now, later) = args.get(k).filter(|_| args.len() == l.len()).map_or((BOTH, BOTH), does);
                     let Kind::Value(a) = Ref(r).kind() else { continue };
                     if now != 0 {
-                        self.given.push((v, self.root[a as usize], now));
+                        self.given.push((self.root[a as usize], now));
                     }
                     if !plant(33) {
                         self.keep(Ref(r), later);
@@ -255,6 +259,7 @@ impl Touch {
             Op::Return => b.list(i.c).iter().for_each(|&r| self.keep(Ref(r), BOTH)),
             _ => {}
         }
+        self.ends.push(self.given.len());
     }
     fn from(&self, r: Ref, or: u32) -> Root {
         match r.kind() {
@@ -304,9 +309,13 @@ impl Touch {
     pub fn object(&self, r: Ref) -> Option<Object> {
         object(self.from(r, u32::MAX))
     }
+    fn effects(&self, v: u32) -> &[(Root, u8)] {
+        let Some(&[start, end, ..]) = self.ends.get(v as usize..) else { return &[] };
+        &self.given[start..end]
+    }
     /// The same as `given`, for every `Object`.
     pub fn gets(&self, v: u32) -> impl Iterator<Item = (Object, u8)> {
-        self.given[self.given.partition_point(|g| g.0 < v)..].iter().take_while(move |g| g.0 == v).filter_map(|g| Some((object(g.1)?, g.2)))
+        self.effects(v).iter().filter_map(|&(root, flags)| Some((object(root)?, flags)))
     }
     /// The same as `out`, for whatever `r` leads to.
     pub fn stray(&self, r: Ref) -> u8 {
@@ -318,7 +327,7 @@ impl Touch {
     }
     /// The slots that call `v` gets, with what it may do to each.
     pub fn given(&self, v: u32) -> impl Iterator<Item = (u32, u8)> {
-        self.given[self.given.partition_point(|g| g.0 < v)..].iter().take_while(move |g| g.0 == v).filter_map(|g| if let Root::Slot(s) = g.1 { Some((s, g.2)) } else { None })
+        self.effects(v).iter().filter_map(|&(root, flags)| if let Root::Slot(s) = root { Some((s, flags)) } else { None })
     }
     /// The instruction `v` has become `r` and `by`.
     pub fn offset(&mut self, v: u32, r: Ref, by: i64) {
@@ -370,8 +379,7 @@ impl Touch {
         if self.unseen(r) & WRITE != 0 {
             return true;
         }
-        let from = self.given.partition_point(|g| g.0 < v);
-        self.given[from..].iter().take_while(|g| g.0 == v).any(|g| g.1 == r && g.2 & WRITE != 0 && !plant(35))
+        self.effects(v).iter().any(|&(root, flags)| root == r && flags & WRITE != 0 && !plant(35))
     }
 
     /// What this body, scanned last, promises about the memory behind each of its parameters, as in `Arg::flags`.
@@ -395,7 +403,7 @@ impl Touch {
                 }
             });
         }
-        self.given.iter().filter(|g| g.2 & WRITE != 0).for_each(|g| wrote(g.1));
+        self.given.iter().filter(|g| g.1 & WRITE != 0).for_each(|g| wrote(g.0));
         for f in out {
             let kept = match *f & BOTH {
                 0 => NOT_KEPT | KEPT_TO_READ,
