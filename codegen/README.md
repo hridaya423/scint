@@ -29,3 +29,29 @@ python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-*
 
 Add `--require-backend` to fail if LLVM compiled every function.
 Use `--no-debug-info` to test dependency builds. The release build uses LLVM as a control.
+
+## Standalone Linux compiler
+
+The experimental x86-64 Linux package links the Scint backend into the compiler.
+It can compile optimized code and rebuild rustc, rustdoc, the standard library and
+Cargo. Unsupported features stop the build. Keep the regular package available for
+other targets, LLVM bitcode, sanitizers and optimized builds with full debug info.
+
+Use a matching Scint 1.100.0 package with Wild 0.11.0 as the seed. Prepare a fresh
+source directory for each build. The first pass uses stock Rust 1.100.0 and its
+`llvm-tools` component. Profile training requires the pinned projects and their
+locked dependencies to be available offline.
+
+```sh
+dist=toolchain/dist-opt
+bash "$dist/prepare-sources.sh" stage1
+python3 "$dist/build-standalone-linux.py" stage1 "$SCINT_SEED" --native-std --pgo --thin-lto
+bash "$dist/prepare-sources.sh" stage2
+python3 "$dist/build-standalone-linux.py" stage2 stage1/standalone --self-host
+stage2/standalone/bin/rustc -vV
+python3 scripts/native-abi/check.py stage2/standalone
+```
+
+The second pass uses stage one's Cargo and compiler. Each pass copies the seed's
+linker. The package still requires a system C toolchain and the native libraries
+that Cargo links against. Check dynamic dependencies with `ldd -r` on the intended host.
