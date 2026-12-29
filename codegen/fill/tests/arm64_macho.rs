@@ -334,8 +334,8 @@ fn packed_small_stack_args_with_llvm_mix() {
     let temp = Temp::new("stack_args");
     let built = compile(&temp.0, "stack_args", "stack_args.rs", &[], true);
     assert!(
-        built.log.contains("target features on arm64-darwin"),
-        "expected target-feature functions to stay on LLVM, log:\n{}",
+        built.log.contains("\t3\ta changing frame on arm64-darwin"),
+        "expected the three stack argument helpers to stay on LLVM, log:\n{}",
         built.log
     );
     assert!(emitted_ours(&built.log) > 0, "expected a Scint codegen unit, log:\n{}", built.log);
@@ -478,4 +478,40 @@ fn split_debuginfo_unpacked_debug_objects_and_lldb() {
     let zero_out = run(&zero.out);
     assert!(zero_out.status.success(), "dev_unpacked_zero failed: {}", stderr(&zero_out));
     assert_eq!(stdout(&zero_out), include_str!("fixtures/dev.out"), "log:\n{}", zero.log);
+}
+
+#[test]
+fn baseline_scalar_features_stay_on_arm64() {
+    let temp = Temp::new("features");
+    let built = compile(&temp.0, "features", "target_feature_baseline.rs", &[], true);
+    assert!(emitted_ours(&built.log) > 0, "{}", built.log);
+    assert!(built.log.lines().all(|l| l.ends_with("\tours")), "{}", built.log);
+    let output = run(&built.out);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "baseline 121");
+}
+
+#[test]
+fn extra_arm64_feature_stays_on_llvm() {
+    let temp = Temp::new("nonbaseline");
+    let flags = ["--crate-type=rlib".into(), "-Cembed-bitcode=no".into()];
+    let built = compile(&temp.0, "nonbaseline", "target_feature_nonbaseline.rs", &flags, true);
+    assert!(built.log.contains("target features on arm64-darwin"), "{}", built.log);
+}
+
+#[test]
+fn target_feature_intrinsic_falls_back() {
+    let temp = Temp::new("target_feature_intrinsic");
+    let built = compile(&temp.0, "target_feature_intrinsic", "target_feature_intrinsic.rs", &[], true);
+    assert!(
+        built.log.contains("llvm.aarch64.neon.tbl1"),
+        "expected the NEON intrinsic function to stay on LLVM, log:\n{}",
+        built.log
+    );
+    let output = run(&built.out);
+    assert!(output.status.success(), "target_feature_intrinsic failed: {}", stderr(&output));
+    let stock = compile(&temp.0, "target_feature_intrinsic_stock", "target_feature_intrinsic.rs", &[], false);
+    let stock_output = run(&stock.out);
+    assert!(stock_output.status.success(), "stock target_feature_intrinsic failed: {}", stderr(&stock_output));
+    assert_eq!(stdout(&output), stdout(&stock_output), "log:\n{}", built.log);
 }
