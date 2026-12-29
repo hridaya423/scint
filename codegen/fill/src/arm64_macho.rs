@@ -64,7 +64,7 @@ impl Backend for Arm64 {
 pub(crate) struct MachWriter {
     o: MachO,
     next: u32,
-    reaches: HashMap<u32, Reach>,
+    reaches: Vec<Reach>,
 }
 
 impl MachWriter {
@@ -75,11 +75,11 @@ impl MachWriter {
             return Err("too many symbols in a Mach-O object".into());
         }
         self.next = next;
-        self.reaches.insert(k, reach);
+        self.reaches.push(reach);
         Ok(k)
     }
     fn reach(&self, k: u32) -> Result<Reach, String> {
-        self.reaches.get(&k).copied().ok_or_else(|| format!("unknown symbol key {k}"))
+        self.reaches.get(k as usize).copied().ok_or_else(|| format!("unknown symbol key {k}"))
     }
 }
 
@@ -93,7 +93,7 @@ impl Writer for MachWriter {
         if let Some((version, [producer, name, directory])) = debug {
             o.set_debug(version, producer, name, directory)?;
         }
-        Ok(MachWriter { o, next: 0, reaches: HashMap::new() })
+        Ok(MachWriter { o, next: 0, reaches: Vec::new() })
     }
 
     fn set_personality(&mut self, _sym: Self::Sym, name: &str) -> Result<(), String> {
