@@ -4276,7 +4276,9 @@ impl Compiler {
                 };
                 self.lines.iter_mut().for_each(|l| out(&mut l.0));
                 self.pads.iter_mut().for_each(|p| (out(&mut p.0), out(&mut p.1)).1);
-                debug_assert!(self.frame.iter().all(|f| crate::x64::cut_at(cuts, f.0).is_none()));
+                // The prologue or a full epilogue can end exactly where the removed bytes start.
+                // Its unwind rule still begins there, at the next surviving instruction.
+                debug_assert!(self.frame.iter().all(|&(at, _)| crate::x64::cut_at(cuts, at).is_none_or(|c| at == c.from)));
             }
         }
         let mut shifts = std::mem::take(&mut self.shifts);
@@ -4313,6 +4315,37 @@ impl Compiler {
         self.asm.behind(relocs, &self.pool, &self.tables);
         Ok(begin)
     }
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+#[test]
+fn restore_at_the_start_of_a_merged_tail() {
+    let mut c = Compiler::default();
+    c.tight = true;
+    c.used_kept = KEPT;
+    c.frame_end = 256;
+    c.asm.nop(PROLOGUE);
+    c.asm.track = true;
+    c.hot.push((0, false));
+    let target = c.asm.label();
+    c.asm.mov_ri(Reg(0), 42);
+    c.asm.jmp(target);
+    c.epilogues.push(c.asm.len());
+    c.asm.room(EPILOGUE);
+    let after_return = c.asm.len();
+    c.asm.mov_ri(Reg(0), 42);
+    c.asm.jmp(target);
+    let next = c.asm.label();
+    c.asm.place(next);
+    c.asm.plain(Plain::Ret);
+    c.asm.place(target);
+    c.asm.plain(Plain::Ret);
+    let begin = c.end(0, 0).unwrap();
+    assert_eq!(c.cuts[0].from, after_return);
+    let &(at, change) = c.frame.last().unwrap();
+    assert_eq!(change, Frame::Restore);
+    assert_eq!(c.asm.code[(begin + at - 1) as usize], 0xc3);
+    assert_eq!(begin + at, c.asm.at(next));
 }
 
 impl Asm {
