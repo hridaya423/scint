@@ -22,7 +22,23 @@ unsafe fn masks(input: &[u8; 64], key: u8) -> (i32, i32) {
         (mask(read(0)), mask(read(32)))
     }
 }
+#[inline(never)]
+fn select(flag: u8, mut a: u64, b: u64) -> u64 {
+    unsafe {
+        core::arch::asm!("test {0}, {0}", "cmovnz {1:r}, {2:r}", in(reg_byte) flag,
+            inlateout(reg) a, in(reg) b, options(pure, nomem, nostack));
+    }
+    a
+}
 fn main() {
+    if std::hint::black_box(false) {
+        unsafe { core::arch::asm!("ud2", options(noreturn)); }
+    }
+    for flag in 0..=255u8 {
+        let a = u64::MAX - u64::from(flag);
+        let b = 1_u64 << (flag & 63);
+        assert_eq!(select(flag, a, b), if flag == 0 { a } else { b });
+    }
     if is_x86_feature_detected!("avx2") {
         for start in 0..256 {
             let bytes = std::array::from_fn(|i| ((i * 13 + start) % 19) as u8);

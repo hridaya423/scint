@@ -40,6 +40,7 @@ jobs:
             native=( "$PWD"/native/libscint_native-*.so )
             SO="${native[0]}" bash codegen/cases/native-only.sh
             SO="${native[0]}" bash codegen/cases/held.sh
+            SO="${native[0]}" bash codegen/cases/asm.sh
             python3 scripts/native-abi/check.py "$tc" --backend "${native[0]}" --native-only
           fi
           if [[ "$RUNNER_OS" == macOS ]]; then

@@ -1,6 +1,6 @@
 //! Inline assembly and instructions that Rust calls by their LLVM name. Each text becomes a function of its own whose only argument
-//! points to the operands, 16 bytes apart: it loads the registers, runs the instructions and stores the results. With optimization only
-//! for instructions beside which the call costs little. Text that the assembler does not know is refused, and LLVM makes the function.
+//! points to the operands, 16 bytes apart: it loads the registers, runs the instructions and stores the results. When LLVM is available,
+//! prefer it for optimized code if the call would cost more than the instructions.
 use rustc_ast::{InlineAsmOptions, InlineAsmTemplatePiece};
 use rustc_codegen_ssa::MemFlags;
 use rustc_codegen_ssa::common::IntPredicate;
@@ -185,7 +185,7 @@ impl<'tcx> Bx<'_, 'tcx> {
             // It only stands in the optimizer's way, and there is none.
             return true;
         }
-        if !self.plain() && !code.is_empty() && !["syscall", "cpuid", "xgetbv", "lock ", "xchg qword ptr", "xchg dword ptr"].iter().any(|slow| text.contains(slow)) {
+        if !cfg!(feature = "native-only") && !self.plain() && !code.is_empty() && !["syscall", "cpuid", "xgetbv", "lock ", "xchg qword ptr", "xchg dword ptr"].iter().any(|slow| text.contains(slow)) {
             return false;
         }
         let room = self.room(operands.len());

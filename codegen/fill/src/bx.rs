@@ -1629,8 +1629,9 @@ impl<'tcx> AsmBuilderMethods<'tcx> for Bx<'_, 'tcx> {
             let text: String = template.iter().map(|p| p.to_string()).collect();
             self.refuse(format!("assembly {:?}", text.chars().take(80).collect::<String>()));
         }
+        // Without an explicit successor, rustc_codegen_ssa emits the terminator itself.
         match dest {
-            _ if options.contains(InlineAsmOptions::NORETURN) => self.unreachable(),
+            Some(_) if options.contains(InlineAsmOptions::NORETURN) => self.unreachable(),
             Some(to) => self.br(to),
             None => {}
         }

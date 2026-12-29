@@ -126,7 +126,8 @@ fn vex(o: &mut Vec<u8>, prefix: u8, map: u8, op: u8, wide: bool, reg: u8, third:
     operands(o, reg, rm);
 }
 
-pub const PLAIN: [(&str, &[u8]); 21] = [
+pub const PLAIN: [(&str, &[u8]); 23] = [
+    ("lahf", &[0x9f]), ("sahf", &[0x9e]),
     ("syscall", &[0x0f, 0x05]), ("cpuid", &[0x0f, 0xa2]), ("nop", &[0x90]), ("pause", &[0xf3, 0x90]), ("mfence", &[0x0f, 0xae, 0xf0]),
     ("lfence", &[0x0f, 0xae, 0xe8]), ("sfence", &[0x0f, 0xae, 0xf8]), ("rdtsc", &[0x0f, 0x31]), ("rdtscp", &[0x0f, 0x01, 0xf9]),
     ("xgetbv", &[0x0f, 0x01, 0xd0]), ("ud2", &[0x0f, 0x0b]), ("int3", &[0xcc]), ("cld", &[0xfc]), ("std", &[0xfd]), ("emms", &[0x0f, 0x77]),
