@@ -182,6 +182,10 @@ pub struct Cx<'tcx> {
     pub scripts: RefCell<Vec<u8>>,
     /// The file of the last position.
     pub last_file: RefCell<Option<std::sync::Arc<rustc_span::SourceFile>>>,
+    /// File start and line index of the last line looked up.
+    pub last_line: Cell<(u32, u32)>,
+    /// The last type that this unit described.
+    pub last_described: Cell<Option<(Ty<'tcx>, u32)>>,
     /// Assembly outside of functions, which only LLVM can do.
     pub assembly: Cell<u32>,
     /// Functions that the source wants at a multiple of more than 16 bytes.
@@ -233,6 +237,9 @@ fn unwinding_cleanups_are_trivial(b: &Body) -> bool {
 
 impl<'tcx> Cx<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Self {
+        let items = unit.items().len();
+        let debug = tcx.sess.opts.debuginfo != rustc_session::config::DebugInfo::None;
+        let full = tcx.sess.opts.debuginfo == rustc_session::config::DebugInfo::Full;
         Cx {
             tcx,
             unit,
@@ -251,11 +258,15 @@ impl<'tcx> Cx<'tcx> {
             fields_of: Default::default(),
             flat: Default::default(),
             words: Default::default(),
-            places: RefCell::new(vec![Place { scope: u32::MAX, inlined_at: 0, line: 0, column: 0 }]),
+            places: {
+                let mut v = Vec::with_capacity(if debug { (1 + 48 * items).min(1 << 20) } else { 1 });
+                v.push(Place { scope: u32::MAX, inlined_at: 0, line: 0, column: 0 });
+                RefCell::new(v)
+            },
             calls: Default::default(),
             last_call: Cell::new((0, 0)),
             last_place: Cell::new((u32::MAX, 0, 0, 0)),
-            scopes: Default::default(),
+            scopes: if debug { RefCell::new(Vec::with_capacity((2 * items).min(1 << 18))) } else { Default::default() },
             #[cfg(windows)]
             checksums: Default::default(),
             files: Default::default(),
@@ -263,10 +274,12 @@ impl<'tcx> Cx<'tcx> {
             used: Default::default(),
             used_spaces: Default::default(),
             globals: Default::default(),
-            watched: Default::default(),
+            watched: if full { RefCell::new(Vec::with_capacity((8 * items).min(1 << 19))) } else { Default::default() },
             scripts: Default::default(),
             last_file: Default::default(),
-            variables: Default::default(),
+            last_line: Cell::new((u32::MAX, 0)),
+            last_described: Cell::new(None),
+            variables: if full { RefCell::new(FxIndexSet::with_capacity_and_hasher((8 * items).min(1 << 19), Default::default())) } else { Default::default() },
             assembly: Cell::new(0),
             aligned: Default::default(),
             wish: Default::default(),
