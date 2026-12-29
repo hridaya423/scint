@@ -118,8 +118,13 @@ impl<'tcx> Cx<'tcx> {
     }
     /// The number of a type that this unit uses.
     pub fn described(&self, t: Ty<'tcx>) -> u32 {
+        let t = if let ty::Pat(base, _) = *t.kind() { base } else { t };
+        if let Some((last, n)) = self.last_described.get() && last == t {
+            return n;
+        }
         let n = self.number_of(t);
         self.root(n);
+        self.last_described.set(Some((t, n)));
         n
     }
     fn root(&self, n: u32) {
@@ -165,6 +170,7 @@ impl<'tcx> Cx<'tcx> {
             self.world.borrow_mut().own = None;
         }
         self.used.replace(used);
+        self.last_described.set(None);
         self.world.replace(World::take(self.tcx)).put();
     }
     fn describe_all(&self) {

@@ -742,10 +742,22 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
             *last = Some(self.tcx.sess.source_map().lookup_source_file(at));
         }
         let f = last.as_ref().unwrap();
-        match f.lookup_line(f.relative_position(at)) {
-            Some(l) => (l as u32 + 1, (f.relative_position(at) - f.lines()[l]).to_u32() + 1),
-            None => (0, 0),
-        }
+        let rel = f.relative_position(at);
+        let lines = f.lines();
+        let (file, cached) = self.cx.last_line.get();
+        let (same, cached) = (file == f.start_pos.0, cached as usize);
+        let l = if same && cached < lines.len() && rel >= lines[cached] && (cached + 1 == lines.len() || rel < lines[cached + 1]) {
+            cached
+        } else if same && cached > 0 && cached < lines.len() && rel >= lines[cached - 1] && rel < lines[cached] {
+            cached - 1
+        } else {
+            match f.lookup_line(rel) {
+                Some(l) => l,
+                None => return (0, 0),
+            }
+        };
+        self.cx.last_line.set((f.start_pos.0, l as u32));
+        (l as u32 + 1, (rel - lines[l]).to_u32() + 1)
     }
     fn scope(&self, s: Scope) -> u32 {
         let mut all = self.cx.scopes.borrow_mut();
