@@ -905,7 +905,7 @@ impl<'a> Debug<'a> {
                 let Some(&n) = self.node_of.get(&(v.scope, w.inlined_at)) else { continue };
                 n
             };
-            if v.name == rustc_span::sym::empty && v.argument == 0 {
+            if v.name.text.is_empty() && v.argument == 0 {
                 continue;
             }
             self.file(o, v.scope);
@@ -983,11 +983,7 @@ impl<'a> Debug<'a> {
             let next = k + self.found[k..to].iter().take_while(|f| f.1 == n).count();
             let v = &self.unit.variables[n as usize];
             let place = self.place(k, next);
-            #[cfg(feature = "native-only")]
-            let name = self.unit.variable_names[n as usize];
-            #[cfg(not(feature = "native-only"))]
-            let name = v.name.as_str().into();
-            out.push(Variable { name, ty: v.ty, argument: v.argument != 0, file: self.files[v.scope as usize].unwrap_or(0), line: v.line, place, block });
+            out.push(Variable { name: v.name, ty: v.ty, argument: v.argument != 0, file: self.files[v.scope as usize].unwrap_or(0), line: v.line, place, block });
             k = next;
         }
     }

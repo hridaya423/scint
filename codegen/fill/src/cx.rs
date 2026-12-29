@@ -108,9 +108,8 @@ pub enum Scope {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Variable {
-    /// Looked up when the object is written.
-    pub name: Symbol,
+pub struct Variable<N = Symbol> {
+    pub name: N,
     /// Its place in `Unit::types`.
     pub ty: u32,
     pub scope: u32,

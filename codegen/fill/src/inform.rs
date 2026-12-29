@@ -8,7 +8,6 @@ use rustc_data_structures::fx::FxHashMap;
 use crate::Unit;
 use crate::cx::{Place, Scope, Variable, Watched};
 use form::{Body, Op};
-use rustc_span::Symbol;
 
 #[derive(Default)]
 struct Out<'a> {
@@ -122,7 +121,6 @@ pub fn write(unit: &Unit) -> Result<Vec<u8>, String> {
     if !directory.starts_with('/') {
         return Err("lines with a relative directory in a form for LTO".into());
     }
-    let names: FxHashMap<Symbol, String> = unit.variables.iter().map(|v| (v.name, v.name.as_str().to_string())).collect();
     let scripts = std::str::from_utf8(&unit.scripts).map_err(|_| "a script for the debugger that is no text")?;
     let mut o = Out::default();
     o.number(*version as u64);
@@ -177,7 +175,7 @@ pub fn write(unit: &Unit) -> Result<Vec<u8>, String> {
     }
     o.count(unit.variables.len());
     for v in &unit.variables {
-        o.text(names.get(&v.name).unwrap());
+        o.text(v.name.text);
         [v.ty, v.scope, v.argument, v.line].iter().for_each(|n| o.number(*n as u64));
     }
     o.count(unit.watched.len());
@@ -455,7 +453,7 @@ pub fn read(units: &[&[u8]], u: &mut Unit) -> Result<Vec<Told>, String> {
         let mut scopes = i.many(|i| Ok((i.word()?, i.one_of(count)? + first)))?;
         scopes.sort_unstable();
         let own_variables = u.variables.len() as u32;
-        let new = i.many(|i| Ok(Variable { name: Symbol::intern(i.text()?), ty: ty(i.word()?)?, scope: i.one_of(count)? + first, argument: i.word()?, line: i.word()? }))?;
+        let new = i.many(|i| Ok(Variable { name: Name::from(i.text()?), ty: ty(i.word()?)?, scope: i.one_of(count)? + first, argument: i.word()?, line: i.word()? }))?;
         let variables = new.len();
         u.variables.extend(new);
         let start = u.watched.len() as u32;

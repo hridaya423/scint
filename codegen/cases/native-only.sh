@@ -2,6 +2,7 @@
 # Run with SO set to the shared library built by build-backend.py --native-only.
 set -euo pipefail
 so=$(realpath "$SO")
+cases=$(cd "$(dirname "$0")" && pwd)
 export RUSTUP_TOOLCHAIN=1.100.0 RUSTC_BOOTSTRAP=1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -68,8 +69,28 @@ native --edition 2024 -Ccodegen-units=8 -Cdebuginfo=2 section.rs -o section
 ./section
 objcopy --dump-section .scint.mark=actual section
 printf 'SCNT_OK!' | cmp - actual
+native --edition 2024 --crate-type rlib --crate-name l -O -Clinker-plugin-lto -Cdebuginfo=1 "$cases/shipped/lib.rs" -o libl.rlib
+objdump -h libl.rlib >sections
+grep -q '[.]scint[.]form' sections
+for mode in fat thin; do
+    native --edition 2024 -O -Clto="$mode" -Cdebuginfo=1 --extern l=libl.rlib "$cases/shipped/main.rs" -o joined 2>diagnostics
+    test ! -s diagnostics
+    test "$(./joined)" = "42 [1, 4, 9]"
+    native --edition 2024 -O -Clto="$mode" section.rs -o section
+    ./section
+    rm -f actual
+    objcopy --dump-section .scint.mark=actual section
+    printf 'SCNT_OK!' | cmp - actual
+done
+rustc --edition 2024 --crate-type rlib --crate-name l -O -Clinker-plugin-lto "$cases/shipped/lib.rs" -o libforeign.rlib
+if native --edition 2024 -O -Clto=fat --extern l=libforeign.rlib "$cases/shipped/main.rs" -o mixed >out 2>diagnostics; then
+    echo "Unexpected success with a bitcode-only dependency" >&2
+    exit 1
+fi
+grep -q 'cannot read LLVM bitcode' diagnostics
+test ! -f mixed
 echo 'fn main() {}' >unsupported.rs
-for flag in --emit=llvm-ir -Copt-level=z -Clto=fat -Ctarget-cpu=native; do
+for flag in --emit=llvm-ir -Copt-level=z -Clinker-plugin-lto -Ctarget-cpu=native; do
     if native "$flag" unsupported.rs >out 2>diagnostics; then
         echo "Unexpected success with $flag" >&2
         exit 1

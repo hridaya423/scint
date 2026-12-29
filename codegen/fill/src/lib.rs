@@ -30,12 +30,9 @@ mod crew;
 mod cx;
 mod emit;
 mod intrinsic;
-#[cfg(not(feature = "native-only"))]
 mod inform;
-#[cfg(not(feature = "native-only"))]
 mod keep;
 mod lanes;
-#[cfg(not(feature = "native-only"))]
 mod lto;
 #[cfg(feature = "native-only")]
 mod native;
@@ -50,7 +47,6 @@ mod x86_64;
 use std::any::Any;
 use std::fmt::Write;
 use std::path::PathBuf;
-#[cfg(not(feature = "native-only"))]
 use std::sync::Mutex;
 #[cfg(not(feature = "native-only"))]
 use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
@@ -59,13 +55,9 @@ use std::time::Instant;
 use rustc_ast::expand::allocator::AllocatorMethod;
 #[cfg(not(feature = "native-only"))]
 use rustc_codegen_llvm::{LlvmCodegenBackend, ModuleLlvm};
-#[cfg(not(feature = "native-only"))]
 use rustc_codegen_ssa::back::archive::ArArchiveBuilderBuilder;
-#[cfg(not(feature = "native-only"))]
 use rustc_codegen_ssa::back::link::link_binary;
-use rustc_codegen_ssa::back::lto::ThinModule;
-#[cfg(not(feature = "native-only"))]
-use rustc_codegen_ssa::back::lto::{SerializedModule, ThinShared};
+use rustc_codegen_ssa::back::lto::{SerializedModule, ThinModule, ThinShared};
 use rustc_codegen_ssa::back::write::{CodegenContext, EmitObj, FatLtoInput, ModuleConfig, OngoingCodegen, SharedEmitter, TargetMachineFactoryFn, ThinLtoInput};
 use rustc_codegen_ssa::base::{codegen_crate, maybe_create_entry_wrapper};
 use rustc_codegen_ssa::mono_item::MonoItemExt;
@@ -74,7 +66,6 @@ use rustc_codegen_ssa::{CompiledModule, CompiledModules, CrateInfo, ModuleCodege
 use rustc_data_structures::profiling::SelfProfilerRef;
 use rustc_errors::{DiagCtxt, DiagCtxtHandle};
 use rustc_hir::def_id::LOCAL_CRATE;
-#[cfg(not(feature = "native-only"))]
 use rustc_metadata::EncodedMetadata;
 #[cfg(not(feature = "native-only"))]
 use rustc_middle::dep_graph::DepKind;
@@ -102,9 +93,7 @@ pub struct Unit {
     pub assembly: u32,
     pub scopes: Vec<cx::Scope>,
     /// For the debugger: what `Op::Watch` refers to, types, namespaces, static variables with their symbols, scripts.
-    pub variables: Vec<cx::Variable>,
-    #[cfg(feature = "native-only")]
-    variable_names: Vec<object::Name>,
+    pub variables: Vec<cx::Variable<object::Name>>,
     pub watched: Vec<cx::Watched>,
     pub types: Vec<(u32, std::sync::Arc<object::Type>)>,
     pub spaces: Vec<(u32, std::sync::Arc<object::Space>)>,
@@ -125,7 +114,6 @@ pub enum Module {
     Native { unit: Unit, hidden: bool, items: usize },
     /// Finished.
     Object(Vec<u8>),
-    #[cfg(not(feature = "native-only"))]
     /// For the program's step of LTO.
     Form(Vec<u8>),
     #[cfg(not(feature = "native-only"))]
@@ -156,10 +144,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
     let c = &o.cg;
     let z = &o.unstable_opts;
     let formats = |t: &OutputType| matches!(t, OutputType::Assembly | OutputType::Bitcode | OutputType::LlvmAssembly | OutputType::ThinLinkBitcode);
-    #[cfg(not(feature = "native-only"))]
     let lto = lto::wanted(o, types);
-    #[cfg(feature = "native-only")]
-    let lto = false;
     let reasons = [
         (!lto && (!matches!(c.lto, LtoCli::Unspecified | LtoCli::No) || c.linker_plugin_lto.enabled()), "whole crate: LTO"),
         (!lto && c.embed_bitcode && types.contains(&CrateType::Rlib), "whole crate: a library with bitcode"),
@@ -256,8 +241,11 @@ fn partition(p: &mut Providers) {
     };
 }
 
-#[derive(Clone)]
-struct Fill;
+#[derive(Clone, Default)]
+struct Fill {
+    #[cfg(feature = "native-only")]
+    allocator: std::sync::Arc<Mutex<Option<CompiledModule>>>,
+}
 
 #[cfg(not(feature = "native-only"))]
 impl CodegenBackend for Fill {
@@ -490,7 +478,10 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
         std::fs::write(std::path::Path::new(&d).join(format!("{}.form", whole.name())), form).map_err(|e| e.to_string())?;
     }
     #[cfg(not(feature = "native-only"))]
-    if lto::part() != lto::Part::None && whole.name().as_str() != "trial" {
+    let save = lto::part() != lto::Part::None;
+    #[cfg(feature = "native-only")]
+    let save = lto::wanted(&tcx.sess.opts, tcx.crate_types());
+    if save && whole.name().as_str() != "trial" {
         if let Some(why) = &unit.refused {
             return Err(why.clone());
         }
@@ -526,7 +517,10 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
     cx.finish();
     cx.finish_types();
     let used = cx.used.take();
-    let variables: Vec<_> = cx.variables.take().into_iter().collect();
+    // Resolve rustc symbols before moving the unit to a worker without session globals.
+    let variables = cx.variables.take().into_iter().map(|cx::Variable { name, ty, scope, argument, line }| {
+        cx::Variable { name: name.as_str().into(), ty, scope, argument, line }
+    }).collect();
     Unit {
         refused: cx.llvm.get().map(String::from),
         functions: cx.done.take(),
@@ -534,9 +528,6 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
         places: cx.places.take(),
         assembly: cx.assembly.get(),
         scopes: cx.scopes.take(),
-        // Workers do not have rustc's session globals. Intern debug names with the type names.
-        #[cfg(feature = "native-only")]
-        variable_names: variables.iter().map(|v| v.name.as_str().into()).collect(),
         variables,
         watched: cx.watched.take(),
         types: used.types,
@@ -563,24 +554,24 @@ static SESSION: AtomicPtr<Session> = AtomicPtr::new(std::ptr::null_mut());
 #[cfg(not(feature = "native-only"))]
 /// rustc sets them for its own threads only, and names of sections are in them.
 static GLOBALS: AtomicPtr<rustc_span::SessionGlobals> = AtomicPtr::new(std::ptr::null_mut());
-#[cfg(not(feature = "native-only"))]
 /// The program's step of thin LTO, until a thread takes it.
 pub struct Pending {
     modules: Mutex<Vec<FatLtoInput<Fill>>>,
     exported: Vec<String>,
     rlibs: Vec<PathBuf>,
+    #[cfg(not(feature = "native-only"))]
     files: Vec<PathBuf>,
 }
-#[cfg(not(feature = "native-only"))]
 pub enum Buffer {
+    #[cfg(not(feature = "native-only"))]
     Llvm(<L as WriteBackendMethods>::ModuleBuffer),
     /// A form or an object.
     Ours(bool, Vec<u8>),
 }
-#[cfg(not(feature = "native-only"))]
 impl ModuleBufferMethods for Buffer {
     fn data(&self) -> &[u8] {
         match self {
+            #[cfg(not(feature = "native-only"))]
             Buffer::Llvm(b) => b.data(),
             Buffer::Ours(_, b) => b,
         }
@@ -633,24 +624,8 @@ impl WriteBackendMethods for Fill {
         write_object(cgcx, &name, &object).unwrap_or_else(|e| fatal(e));
         ModuleCodegen::<Module>::new_regular(name, Module::Gone).into_compiled_module(true, false, false, false, false, &cgcx.output_filenames)
     }
-    /// The same step as for fat LTO: the whole program at once costs us less than stock's summaries save. `optimize_and_codegen_thin` takes it.
     fn run_thin_lto(cgcx: &CodegenContext, _: &SelfProfilerRef, dcx: DiagCtxtHandle<'_>, exported: &[String], rlibs: &[PathBuf], modules: Vec<ThinLtoInput<Self>>) -> (Vec<ThinModule<Self>>, Vec<WorkProduct>) {
-        let mut files = vec![];
-        let modules = modules.into_iter().map(|m| {
-            let ThinLtoInput::Red { name, buffer: SerializedModule::Local(b) } = m else { dcx.fatal("LTO: a module of an incremental build") };
-            match b {
-                Buffer::Ours(form, b) => FatLtoInput::InMemory(ModuleCodegen::new_regular(name, if b.is_empty() { Module::Gone } else if form { Module::Form(b) } else { Module::Object(b) })),
-                Buffer::Llvm(b) => {
-                    let bitcode_path = cgcx.output_filenames.temp_path_for_cgu(OutputType::Bitcode, &name);
-                    std::fs::write(&bitcode_path, b.data()).unwrap_or_else(|e| dcx.fatal(format!("LTO: could not write {}: {e}", bitcode_path.display())));
-                    files.push(bitcode_path.clone());
-                    FatLtoInput::Serialized { name, bitcode_path }
-                }
-            }
-        }).collect();
-        let data = Pending { modules: Mutex::new(modules), exported: exported.to_vec(), rlibs: rlibs.to_vec(), files };
-        let shared = ThinShared { data, modules: vec![SerializedModule::FromRlib(vec![])], module_names: vec![c"program".into()] };
-        (vec![ThinModule { shared: shared.into(), idx: 0 }], vec![])
+        thin_work(cgcx, dcx, exported, rlibs, modules)
     }
     fn optimize(cgcx: &CodegenContext, prof: &SelfProfilerRef, emitter: &SharedEmitter, module: &mut ModuleCodegen<Module>, config: &ModuleConfig) {
         if let Some(mut m) = as_llvm(module) {
@@ -695,6 +670,30 @@ impl WriteBackendMethods for Fill {
     }
 }
 
+/// The same step as for fat LTO: the whole program at once costs us less than stock's summaries save. `optimize_and_codegen_thin` takes it.
+fn thin_work(_cgcx: &CodegenContext, dcx: DiagCtxtHandle<'_>, exported: &[String], rlibs: &[PathBuf], modules: Vec<ThinLtoInput<Fill>>) -> (Vec<ThinModule<Fill>>, Vec<WorkProduct>) {
+    #[cfg(not(feature = "native-only"))]
+    let mut files = vec![];
+    let modules = modules.into_iter().map(|m| {
+        let ThinLtoInput::Red { name, buffer: SerializedModule::Local(b) } = m else { dcx.fatal("LTO: a module of an incremental build") };
+        match b {
+            #[cfg(not(feature = "native-only"))]
+            Buffer::Ours(_, b) if b.is_empty() => FatLtoInput::InMemory(ModuleCodegen::new_regular(name, Module::Gone)),
+            Buffer::Ours(form, b) => FatLtoInput::InMemory(ModuleCodegen::new_regular(name, if form { Module::Form(b) } else { Module::Object(b) })),
+            #[cfg(not(feature = "native-only"))]
+            Buffer::Llvm(b) => {
+                let bitcode_path = _cgcx.output_filenames.temp_path_for_cgu(OutputType::Bitcode, &name);
+                std::fs::write(&bitcode_path, b.data()).unwrap_or_else(|e| dcx.fatal(format!("LTO: could not write {}: {e}", bitcode_path.display())));
+                files.push(bitcode_path.clone());
+                FatLtoInput::Serialized { name, bitcode_path }
+            }
+        }
+    }).collect();
+    let data = Pending { modules: Mutex::new(modules), exported: exported.to_vec(), rlibs: rlibs.to_vec(), #[cfg(not(feature = "native-only"))] files };
+    let shared = ThinShared { data, modules: vec![SerializedModule::FromRlib(vec![])], module_names: vec![c"program".into()] };
+    (vec![ThinModule { shared: shared.into(), idx: 0 }], vec![])
+}
+
 fn write_object(cgcx: &CodegenContext, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let out = cgcx.output_filenames.temp_path_for_cgu(OutputType::Object, name);
     // The old file may be a hard link into the incremental directory.
@@ -718,7 +717,6 @@ fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: Modu
             log(&module.name, items, "ours");
             object
         }
-        #[cfg(not(feature = "native-only"))]
         Module::Form(f) => lto::wrap(&f),
         #[cfg(not(feature = "native-only"))]
         _ => unreachable!(),
@@ -800,5 +798,5 @@ fn dump(to: &std::path::Path, name: &str, u: &Unit) {
 
 #[unsafe(no_mangle)]
 pub fn __rustc_codegen_backend() -> Box<dyn CodegenBackend> {
-    Box::new(Fill)
+    Box::new(Fill::default())
 }

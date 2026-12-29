@@ -1,24 +1,22 @@
-//! The program's step of LTO, see `LTO-rustc.md`. Libraries hold forms in `.scint.form`; what LLVM made of them is ordinary machine code,
-//! goes to the linker as it is, and keeps the functions alive that it names. Only with `FILL_LTO=1`.
-//! A library that LLVM makes as a whole keeps stock's bitcode. A program without any form is stock's LTO, unchanged; beside forms the
-//! libraries with bitcode go through stock's fat LTO together and become one more object.
-use std::mem::ManuallyDrop;
+//! Scint LTO reads forms from libraries and joins them before emitting one program object.
+//! The hybrid backend can also ask LLVM to compile bitcode-only inputs.
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 
 use form::store::{Program, Reader};
-use form::{Arg, Body, Cond, Conv, FRESH, Fact, How, Inst, Kind as Operand, NO_UNWIND, Op, Ref, Sym, Ty};
-use opt::inline::Wish;
-use rustc_codegen_ssa::CompiledModule;
-use rustc_codegen_ssa::back::write::{BitcodeSection, CodegenContext, EmitObj, ModuleConfig};
-use rustc_hir::attrs::Linkage;
-use rustc_middle::mono::Visibility;
-use rustc_middle::ty::TyCtxt;
-use rustc_session::config::{Lto, LtoCli, Options};
+use rustc_session::config::{LtoCli, Options};
 use rustc_structures::CrateType;
 
-use crate::cx::{Function, Kind, Named};
-use crate::Unit;
+#[cfg(not(feature = "native-only"))]
+use {
+    crate::{Unit, cx::{Function, Kind, Named}},
+    form::{Arg, Body, Cond, Conv, FRESH, Fact, How, Inst, Kind as Operand, NO_UNWIND, Op, Ref, Sym, Ty},
+    opt::inline::Wish,
+    rustc_codegen_ssa::{CompiledModule, back::write::{BitcodeSection, CodegenContext, EmitObj, ModuleConfig}},
+    rustc_hir::attrs::Linkage,
+    rustc_middle::{mono::Visibility, ty::TyCtxt},
+    rustc_session::config::Lto,
+    std::{mem::ManuallyDrop, sync::{Mutex, OnceLock}},
+};
 
 pub const SECTION: &str = ".scint.form";
 
@@ -28,9 +26,16 @@ pub fn wanted(o: &Options, types: &[CrateType]) -> bool {
         return false;
     }
     let library = matches!(types, [CrateType::Rlib]);
+    #[cfg(feature = "native-only")]
+    if matches!(o.cg.linker_plugin_lto, rustc_session::config::LinkerPluginLto::LinkerPlugin(_))
+        || (!library && o.cg.linker_plugin_lto.enabled())
+    {
+        return false;
+    }
     let whole = matches!(o.cg.lto, LtoCli::Yes | LtoCli::NoParam | LtoCli::Fat | LtoCli::Thin);
     (form::SHIPPED || form::switch("FILL_LTO").as_deref() == Ok("1")) && o.incremental.is_none() && if library { o.cg.linker_plugin_lto.enabled() } else { whole }
 }
+#[cfg(not(feature = "native-only"))]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
     None,
@@ -38,12 +43,15 @@ pub enum Part {
     /// `llvm`: the program's own crate is LLVM's.
     Program { llvm: bool },
 }
+#[cfg(not(feature = "native-only"))]
 static PART: OnceLock<Part> = OnceLock::new();
 /// What `choose` found for this compile.
+#[cfg(not(feature = "native-only"))]
 pub fn part() -> Part {
     PART.get().copied().unwrap_or(Part::None)
 }
 /// Called once, before any code is made.
+#[cfg(not(feature = "native-only"))]
 pub fn choose(tcx: TyCtxt<'_>) -> Part {
     let (o, types) = (&tcx.sess.opts, tcx.crate_types());
     let llvm = crate::all_llvm(o, types).is_some();
@@ -60,6 +68,7 @@ pub fn choose(tcx: TyCtxt<'_>) -> Part {
 }
 
 /// The same, but fat LTO, which thin LTO becomes here.
+#[cfg(not(feature = "native-only"))]
 pub fn fat<R>(cgcx: &CodegenContext, f: impl FnOnce(&CodegenContext) -> R) -> R {
     // SAFETY: as in `alone`.
     let mut c = unsafe { ManuallyDrop::new(std::ptr::read(cgcx)) };
@@ -67,6 +76,7 @@ pub fn fat<R>(cgcx: &CodegenContext, f: impl FnOnce(&CodegenContext) -> R) -> R 
     f(&c)
 }
 /// LLVM's part as if there were no LTO: optimized to the end, machine code and no bitcode.
+#[cfg(not(feature = "native-only"))]
 pub fn alone<R>(cgcx: &CodegenContext, config: &ModuleConfig, f: impl FnOnce(&CodegenContext, &ModuleConfig) -> R) -> R {
     // SAFETY: neither has a public way to be copied. The copies are only lent, and never dropped; the fields that change own nothing.
     let (mut c, mut m) = unsafe { (ManuallyDrop::new(std::ptr::read(cgcx)), ManuallyDrop::new(std::ptr::read(config))) };
@@ -160,15 +170,19 @@ fn members(all: &[u8]) -> Result<Vec<&[u8]>, String> {
 }
 
 /// Objects beside the program's own, for the linker.
+#[cfg(not(feature = "native-only"))]
 pub static BESIDE: Mutex<Vec<CompiledModule>> = Mutex::new(vec![]);
 /// Libraries whose code went through stock's LTO, so the linker must not see their bitcode.
+#[cfg(not(feature = "native-only"))]
 pub static READ: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 
 /// The names of the allocator's functions with those that they call, if this target's std uses malloc for them.
+#[cfg(not(feature = "native-only"))]
 pub static ALLOCATOR: Mutex<Vec<(String, Option<String>)>> = Mutex::new(vec![]);
 
 /// The functions between a program and std's default allocator, as forms, so that they go into their callers. As `sys/alloc/unix.rs` has
 /// them: malloc keeps an alignment of 16, but not for sizes below the alignment; everything else is left to std's own function.
+#[cfg(not(feature = "native-only"))]
 fn allocator(u: &mut Unit) {
     let named = std::mem::take(&mut *ALLOCATOR.lock().unwrap());
     for (name, to) in named {
@@ -181,7 +195,7 @@ fn allocator(u: &mut Unit) {
         };
         let mut b = Body::default();
         let arg = |ty| Arg { ty, how: How::Plain, align: 0, size: 0, flags: 0 };
-        let mut put = |b: &mut Body, op, ty, aux, x, y, c| b.push(Inst { op, ty, aux, a: x, b: y, c }, 0);
+        let put = |b: &mut Body, op, ty, aux, x, y, c| b.push(Inst { op, ty, aux, a: x, b: y, c }, 0);
         let (int, ptr) = (Ty::I64, Ty::Ptr);
         let which = to.as_deref().map(|t| ["alloc", "dealloc", "realloc", "alloc_zeroed"].iter().position(|w| t.ends_with(&format!("__rdl_{w}"))));
         let args: &[Ty] = match which {
@@ -243,7 +257,7 @@ fn allocator(u: &mut Unit) {
 
 /// The program's object. `own`: forms of the crate itself; `beside`: machine code of LLVM's part and the allocator's functions.
 /// `stock` makes one object of the libraries with bitcode and keeps the names that it is given.
-pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], optimize: bool, merge: bool, stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
+pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], optimize: bool, merge: bool, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
     let start = std::time::Instant::now();
     let files = rlibs.iter().map(|p| std::fs::read(p).map(|b| (p, b)).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
     let (mut forms, mut names, mut read_by_stock) = (vec![], vec!["main"], vec![]);
@@ -271,33 +285,47 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
     for f in own {
         forms.push(Reader::new(f, stamp)?);
     }
+    #[cfg(feature = "native-only")]
+    if let Some(file) = read_by_stock.first() {
+        return Err(format!("cannot read LLVM bitcode from {}", file.display()));
+    }
     let count = forms.len();
     let p = Program::new(forms)?;
-    let mut kept: Vec<String> = exported.to_vec();
-    kept.extend(names.iter().map(|n| n.to_string()));
-    for id in 0..p.len() as u32 {
-        let s = p.symbol(id)?;
-        if s.home != form::store::Home::Form {
-            kept.push(s.name.into());
+    #[cfg(not(feature = "native-only"))]
+    let more = {
+        let mut kept: Vec<String> = exported.to_vec();
+        kept.extend(names.iter().map(|n| n.to_string()));
+        for id in 0..p.len() as u32 {
+            let s = p.symbol(id)?;
+            if s.home != form::store::Home::Form {
+                kept.push(s.name.into());
+            }
         }
-    }
-    kept.sort_unstable();
-    kept.dedup();
-    let more = stock(&read_by_stock, &kept)?;
+        kept.sort_unstable();
+        kept.dedup();
+        let more = stock(&read_by_stock, &kept)?;
+        READ.lock().unwrap().extend(read_by_stock);
+        more
+    };
+    #[cfg(not(feature = "native-only"))]
     if let Some(Found::Code(open)) = more.as_deref().map(|o| object(o).ok_or("a damaged object of stock's LTO")).transpose()? {
         names.extend(open);
     }
-    READ.lock().unwrap().extend(read_by_stock);
     let mut roots: Vec<u32> = names.into_iter().filter_map(|n| p.find(n)).filter(|&id| p.symbol(id).is_ok_and(|s| s.home == form::store::Home::Form)).collect();
     roots.sort_unstable();
     roots.dedup();
-    let mut unit = crate::keep::join(&p, &roots)?;
-    allocator(&mut unit);
+    let unit = crate::keep::join(&p, &roots)?;
+    #[cfg(not(feature = "native-only"))]
+    let unit = {
+        let mut unit = unit;
+        allocator(&mut unit);
+        unit
+    };
     crate::log("lto", unit.functions.len(), "ours");
     let (functions, read) = (unit.functions.len(), start.elapsed());
     let object = match crate::emit::object(unit, false, optimize, merge, true, None) {
         // Each body as its library stored it, which is what the trials of that library accepted.
-        Err(why) if optimize => {
+        Err(why) if optimize && !cfg!(feature = "native-only") => {
             crate::log("lto", functions, &format!("not optimized: {why}"));
             crate::emit::object(crate::keep::join(&p, &roots)?, false, false, false, true, None)?
         }
