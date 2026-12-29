@@ -25,7 +25,7 @@ impl Sink for ElfSink<'_> {
 
 /// Names come from the compiler, not from outside, so a fast hash is enough: multiply and rotate, eight bytes at a time.
 #[derive(Default)]
-struct Quick(u64);
+pub(crate) struct Quick(u64);
 impl Hasher for Quick {
     fn write(&mut self, b: &[u8]) {
         let mut take = |n: u64| self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -43,7 +43,8 @@ impl Hasher for Quick {
         self.0 ^ self.0 >> 32
     }
 }
-type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
+pub(crate) type QuickMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
+type HashMap<K, V> = QuickMap<K, V>;
 
 /// A name for the debugger, stored once per thread and kept until the program ends. Equal names of one thread have equal numbers.
 #[derive(Clone, Copy, Debug)]

@@ -1,7 +1,7 @@
 //! Writes an ARM64 Mach-O object for Apple silicon from finished functions and data:
 //! AArch64 relocations, `__LD,__compact_unwind`, `__TEXT,__gcc_except_tab` exception
 //! tables, and `__thread_vars`/TLS data. Uses the `object` crate for the container.
-use crate::debug::{Sink, Tables};
+use crate::debug::{QuickMap, Sink, Tables};
 use crate::unwind::exceptions;
 use crate::{Block, Call, Global, Line, Place, Reach, Rel, Routine, Space, Sym, Type, Variable};
 use object_writer::macho::PLATFORM_MACOS;
@@ -10,7 +10,6 @@ use object_writer::write::{
     MachOBuildVersion, Mangling, Object as WObject, Relocation, RelocationFlags, Symbol as WSymbol, SymbolId,
     SymbolKind, SymbolScope, SymbolSection,
 };
-use std::collections::HashMap;
 
 /// ARM64 Mach-O relocation kinds used by the code generator.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,8 +109,9 @@ struct Data {
 pub struct MachO {
     funcs: Vec<Function>,
     data: Vec<Data>,
-    externs: HashMap<u32, Extern>,
-    keys: HashMap<u32, String>,
+    externs: QuickMap<u32, Extern>,
+    /// Defined symbol keys, with their function index for code symbols.
+    defined: QuickMap<u32, Option<usize>>,
     personality: String,
     debug: Option<Tables>,
 }
@@ -124,7 +124,7 @@ impl Default for MachO {
 
 impl MachO {
     pub fn new() -> Self {
-        MachO { funcs: vec![], data: vec![], externs: HashMap::new(), keys: HashMap::new(), personality: "rust_eh_personality".into(), debug: None }
+        MachO { funcs: vec![], data: vec![], externs: QuickMap::default(), defined: QuickMap::default(), personality: "rust_eh_personality".into(), debug: None }
     }
 
     /// Symbol that `__compact_unwind` names for functions with an exception table.
@@ -167,33 +167,33 @@ impl MachO {
         self.externs.insert(key, Extern { name: name.to_string(), kind });
     }
 
-    fn claim(&mut self, key: u32, name: &str) -> Result<(), String> {
+    fn claim(&mut self, key: u32, function: Option<usize>) -> Result<(), String> {
         if key >= LIB {
             return Err(format!("symbol key {key:#x} is in the library range"));
         }
-        if self.externs.contains_key(&key) || self.keys.contains_key(&key) {
+        if self.externs.contains_key(&key) || self.defined.contains_key(&key) {
             return Err(format!("symbol key {key} is defined twice"));
         }
-        self.keys.insert(key, name.to_string());
+        self.defined.insert(key, function);
         Ok(())
     }
 
     pub fn function(&mut self, key: u32, name: &str, reach: Reach, align: u32, code: &[u8], relocs: &[Reloc], calls: &[Call]) -> Result<(), String> {
-        self.claim(key, name)?;
+        self.claim(key, Some(self.funcs.len()))?;
         self.funcs.push(Function { key, name: name.to_string(), reach, align, code: code.to_vec(), relocs: relocs.to_vec(), calls: calls.to_vec(), debug: None });
         Ok(())
     }
 
     /// Attaches DWARF data to a function already added with [`MachO::function`].
     pub fn set_function_debug(&mut self, key: u32, debug: FunctionDebug) -> Result<(), String> {
-        let f = self.funcs.iter_mut().find(|f| f.key == key).ok_or_else(|| format!("unknown function key {key}"))?;
-        f.debug = Some(debug);
+        let index = self.defined.get(&key).and_then(|&i| i).ok_or_else(|| format!("unknown function key {key}"))?;
+        self.funcs[index].debug = Some(debug);
         Ok(())
     }
 
     /// A data symbol. For zero places `bytes` may be empty and `size` is its size.
     pub fn data(&mut self, key: u32, name: &str, reach: Reach, place: Place, align: u32, bytes: &[u8], size: u64, relocs: &[Reloc]) -> Result<(), String> {
-        self.claim(key, name)?;
+        self.claim(key, None)?;
         let size = if matches!(place, Place::Zero | Place::ThreadLocalZero) { size } else { bytes.len() as u64 };
         self.data.push(Data { key, name: name.to_string(), reach, place, align, bytes: bytes.to_vec(), size, relocs: relocs.to_vec() });
         Ok(())
@@ -205,6 +205,7 @@ impl MachO {
 
     /// Writes the object, including DWARF debug info when [`MachO::set_debug`] was called.
     pub fn finish_with(mut self, types: &[(u32, Arc<Type>)], spaces: &[(u32, Arc<Space>)]) -> Result<Vec<u8>, String> {
+        let debug = self.debug.take();
         let mut o = WObject::new(object_writer::BinaryFormat::MachO, object_writer::Architecture::Aarch64, object_writer::Endianness::Little);
         o.set_mangling(Mangling::MachO);
         let mut version = MachOBuildVersion::default();
@@ -223,14 +224,17 @@ impl MachO {
         };
         let has_text = !self.funcs.is_empty();
         let has_lsda = self.funcs.iter().any(|f| f.calls.iter().any(|c| c.pad != crate::Pad::None));
-        let need = |p: object_writer::write::StandardSection| self.data.iter().any(|d| data_section(d) == p);
-        let need_ro = self.data.iter().any(|d| matches!(d.place, Place::ReadOnly) && d.relocs.is_empty());
-        let need_ro_rel = self.data.iter().any(|d| matches!(d.place, Place::ReadOnly) && !d.relocs.is_empty() || d.place == Place::ReadOnlyAfterLoad);
-        let need_data = need(object_writer::write::StandardSection::Data);
-        let need_zero = need(object_writer::write::StandardSection::UninitializedData);
-        let need_tls = need(object_writer::write::StandardSection::Tls);
-        let need_tls_zero = need(object_writer::write::StandardSection::UninitializedTls);
-        let _ = need;
+        let (mut need_ro, mut need_ro_rel, mut need_data, mut need_zero, mut need_tls, mut need_tls_zero) = (false, false, false, false, false, false);
+        for d in &self.data {
+            match d.place {
+                Place::ReadOnly if d.relocs.is_empty() => need_ro = true,
+                Place::ReadOnly | Place::ReadOnlyAfterLoad => need_ro_rel = true,
+                Place::Writable => need_data = true,
+                Place::Zero => need_zero = true,
+                Place::ThreadLocal => need_tls = true,
+                Place::ThreadLocalZero => need_tls_zero = true,
+            }
+        }
         // Create sections in Mach-O segment order before symbols, because a TLS helper creates `__thread_vars` on demand.
         let text_id = has_text.then(|| o.section_id(object_writer::write::StandardSection::Text));
         if need_ro {
@@ -264,32 +268,15 @@ impl MachO {
         };
         let weak = |r: Reach| matches!(r, Reach::Weak | Reach::WeakHidden | Reach::WeakProtected);
 
-        let mut ids: HashMap<u32, SymbolId> = HashMap::new();
-        let mut by_name: HashMap<String, SymbolId> = HashMap::new();
-        let mut add_undefined = |o: &mut WObject, name: &str, kind: SymKind| -> SymbolId {
-            if let Some(&id) = by_name.get(name) {
-                return id;
-            }
-            let id = o.add_symbol(WSymbol {
-                name: name.as_bytes().to_vec(),
-                value: 0,
-                size: 0,
-                kind: match kind { SymKind::Function => SymbolKind::Text, SymKind::Data => SymbolKind::Data, SymKind::Tls => SymbolKind::Tls },
-                scope: SymbolScope::Dynamic,
-                weak: false,
-                section: SymbolSection::Undefined,
-                flags: object_writer::write::SymbolFlags::None,
-            });
-            by_name.insert(name.to_string(), id);
-            id
-        };
+        let symbols = self.defined.len() + self.externs.len();
+        let mut ids = QuickMap::with_capacity_and_hasher(symbols, Default::default());
+        let mut by_name = QuickMap::with_capacity_and_hasher(symbols + LIBS.len(), Default::default());
         for (&key, e) in &self.externs {
-            let id = add_undefined(&mut o, &e.name, e.kind);
-            ids.insert(key, id);
+            ids.insert(key, add_undefined(&mut o, &mut by_name, &e.name, e.kind));
         }
         // Create defined symbols and append their section data.
         let mut func_offsets = Vec::with_capacity(self.funcs.len());
-        let mut defined: HashMap<u32, (object_writer::write::SectionId, u64)> = HashMap::new();
+        let mut defined = QuickMap::with_capacity_and_hasher(self.defined.len(), Default::default());
         for f in &self.funcs {
             let sym = o.add_symbol(WSymbol {
                 name: f.name.as_bytes().to_vec(),
@@ -310,7 +297,7 @@ impl MachO {
                 s.size = f.code.len() as u64;
             }
             ids.insert(f.key, sym);
-            by_name.insert(f.name.clone(), sym);
+            by_name.insert(f.name.as_str(), sym);
             defined.insert(f.key, (text, off));
             func_offsets.push(off);
         }
@@ -331,39 +318,13 @@ impl MachO {
             let off = if matches!(d.place, Place::Zero | Place::ThreadLocalZero) {
                 o.add_symbol_bss(sym, sec, d.size, d.align.max(1) as u64)
             } else {
-                let mut bytes = d.bytes.clone();
-                if bytes.len() < d.size as usize {
-                    bytes.resize(d.size as usize, 0);
-                }
-                o.add_symbol_data(sym, sec, &bytes, d.align.max(1) as u64)
+                o.add_symbol_data(sym, sec, &d.bytes, d.align.max(1) as u64)
             };
             ids.insert(d.key, sym);
-            by_name.insert(d.name.clone(), sym);
+            by_name.insert(d.name.as_str(), sym);
             defined.insert(d.key, (sec, off));
             data_offsets.push(off);
         }
-        let resolve = |key: u32, ids: &HashMap<u32, SymbolId>, o: &mut WObject, by_name: &mut HashMap<String, SymbolId>| -> Result<SymbolId, String> {
-            if key >= LIB {
-                let i = (key - LIB) as usize;
-                let name = *LIBS.get(i).ok_or_else(|| format!("library index {i}"))?;
-                if let Some(&id) = by_name.get(name) {
-                    return Ok(id);
-                }
-                let id = o.add_symbol(WSymbol {
-                    name: name.as_bytes().to_vec(),
-                    value: 0,
-                    size: 0,
-                    kind: SymbolKind::Text,
-                    scope: SymbolScope::Dynamic,
-                    weak: false,
-                    section: SymbolSection::Undefined,
-                    flags: object_writer::write::SymbolFlags::None,
-                });
-                by_name.insert(name.to_string(), id);
-                return Ok(id);
-            }
-            ids.get(&key).copied().ok_or_else(|| format!("unknown symbol key {key}"))
-        };
         // Function relocations.
         for (f, &off) in self.funcs.iter().zip(&func_offsets) {
             let text = text_id.unwrap();
@@ -388,10 +349,10 @@ impl MachO {
         let mut spans = vec![None; self.funcs.len()];
         if let Some(gcc) = gcc_id {
             let mut table = Vec::new();
+            let mut one = Vec::new();
             for (k, f) in self.funcs.iter().enumerate() {
                 let has = f.calls.iter().any(|c| c.pad != crate::Pad::None);
                 if has {
-                    let mut one = Vec::new();
                     exceptions(&f.calls, &mut one);
                     let at = table.len() as u64;
                     table.extend_from_slice(&one);
@@ -428,7 +389,7 @@ impl MachO {
                 }).collect(),
                 None => vec![None; self.funcs.len()],
             };
-            let pers = spans.iter().any(Option::is_some).then(|| match by_name.get(&self.personality).copied() {
+            let pers = spans.iter().any(Option::is_some).then(|| match by_name.get(self.personality.as_str()).copied() {
                 Some(id) => id,
                 None => {
                     let id = o.add_symbol(WSymbol {
@@ -441,7 +402,7 @@ impl MachO {
                         section: SymbolSection::Undefined,
                         flags: object_writer::write::SymbolFlags::None,
                     });
-                    by_name.insert(self.personality.clone(), id);
+                    by_name.insert(self.personality.as_str(), id);
                     id
                 }
             });
@@ -470,9 +431,10 @@ impl MachO {
                 }
             }
         }
-        if let Some(mut d) = self.debug.take() {
+        if let Some(mut d) = debug {
+            let empty = FunctionDebug::default();
             for f in &self.funcs {
-                let fd = f.debug.clone().unwrap_or_default();
+                let fd = f.debug.as_ref().unwrap_or(&empty);
                 let fun = crate::Function {
                     sym: Sym::from_raw(f.key),
                     name: &f.name,
@@ -492,12 +454,15 @@ impl MachO {
             }
             let mut sink = RawSink::default();
             d.finish_into(&mut sink, types, spaces);
-            let RawSink { mut sections, ids: raw_ids } = sink;
+            let RawSink { mut sections } = sink;
+            let raw_count = sections.len() as u32;
             let mut debug_ids = Vec::with_capacity(sections.len());
             for s in &mut sections {
-                let mut rels = Vec::with_capacity(s.rels.len());
-                for r in &s.rels {
-                    if raw_ids.contains_key(&r.sym.raw()) {
+                let mut rels = std::mem::take(&mut s.rels);
+                let mut keep = 0;
+                for i in 0..rels.len() {
+                    let r = rels[i];
+                    if u32::MAX - r.sym.raw() < raw_count {
                         match r.kind {
                             crate::Kind::Abs32 => {
                                 let at = r.at as usize;
@@ -512,16 +477,18 @@ impl MachO {
                         if r.kind != crate::Kind::Abs64 {
                             return Err(format!("unsupported debug relocation {:?} in {}", r.kind, s.name));
                         }
-                        rels.push(*r);
+                        rels[keep] = r;
+                        keep += 1;
                     }
                 }
+                rels.truncate(keep);
                 s.rels = rels;
                 let name = format!("__{}", s.name.trim_start_matches('.'));
                 if name.len() > 16 {
                     return Err(format!("Mach-O debug section name too long: {name}"));
                 }
                 let sec = o.add_section(b"__DWARF".to_vec(), name.into_bytes(), object_writer::write::SectionKind::Debug);
-                o.append_section_data(sec, &s.data, 1);
+                o.set_section_data(sec, std::mem::take(&mut s.data), 1);
                 debug_ids.push(sec);
             }
             for (s, sec) in sections.iter().zip(debug_ids) {
@@ -529,8 +496,8 @@ impl MachO {
                     // Debug info addresses are section offsets with a relocation against the
                     // section symbol, as clang emits; dsymutil maps addresses through the debug
                     // map and misplaces direct symbol relocations inside DWARF.
-                    let (symbol, addend) = match defined.get(&r.sym.raw()) {
-                        Some(&(ref_id, off)) => (o.section_symbol(ref_id), off as i64 + r.add),
+                    let (symbol, addend) = match defined.get(&r.sym.raw()).copied() {
+                        Some((ref_id, off)) => (o.section_symbol(ref_id), off as i64 + r.add),
                         None => (resolve(r.sym.raw(), &ids, &mut o, &mut by_name)?, r.add),
                     };
                     o.add_relocation(sec, Relocation { offset: r.at as u64, symbol, addend, flags: Fix::Abs64.flags() }).map_err(|e| e.to_string())?;
@@ -544,7 +511,6 @@ impl MachO {
 #[derive(Default)]
 struct RawSink {
     sections: Vec<RawSection>,
-    ids: HashMap<u32, usize>,
 }
 
 struct RawSection {
@@ -557,10 +523,37 @@ impl Sink for RawSink {
     fn section(&mut self, name: &'static str, data: &[u8], rels: &[Rel]) -> Sym {
         let idx = self.sections.len();
         let raw = u32::MAX - idx as u32;
-        self.ids.insert(raw, idx);
         self.sections.push(RawSection { name, data: data.to_vec(), rels: rels.to_vec() });
         Sym::from_raw(raw)
     }
+}
+
+fn add_undefined<'a>(o: &mut WObject, by_name: &mut QuickMap<&'a str, SymbolId>, name: &'a str, kind: SymKind) -> SymbolId {
+    if let Some(&id) = by_name.get(name) {
+        return id;
+    }
+    let id = o.add_symbol(WSymbol {
+        name: name.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: match kind { SymKind::Function => SymbolKind::Text, SymKind::Data => SymbolKind::Data, SymKind::Tls => SymbolKind::Tls },
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: object_writer::write::SymbolFlags::None,
+    });
+    by_name.insert(name, id);
+    id
+}
+
+#[inline]
+fn resolve<'a>(key: u32, ids: &QuickMap<u32, SymbolId>, o: &mut WObject, by_name: &mut QuickMap<&'a str, SymbolId>) -> Result<SymbolId, String> {
+    if key >= LIB {
+        let i = (key - LIB) as usize;
+        let name = *LIBS.get(i).ok_or_else(|| format!("library index {i}"))?;
+        return Ok(add_undefined(o, by_name, name, SymKind::Function));
+    }
+    ids.get(&key).copied().ok_or_else(|| format!("unknown symbol key {key}"))
 }
 
 fn symbols_start_reloc(offset: u64) -> i64 {

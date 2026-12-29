@@ -2203,3 +2203,18 @@ fn compact_unwind_without_exception_table() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn sparse_macho_keys_cover_functions_data_and_externals() {
+    let mut object = MachO::new();
+    let key = object::macho::LIB - 1;
+    object.extern_symbol(key - 2, "external", SymKind::Data);
+    object.function(key, "f", Reach::Global, 4, &[0xc0, 0x03, 0x5f, 0xd6], &[], &[]).unwrap();
+    object.set_function_debug(key, FunctionDebug::default()).unwrap();
+    let rels = [key, key - 2].map(|sym| Reloc { at: if sym == key { 0 } else { 8 }, sym, add: 0, fix: Fix::Abs64 });
+    object.data(key - 1, "d", Reach::Global, Place::Writable, 8, &[0; 16], 16, &rels).unwrap();
+    assert!(object.set_function_debug(key - 1, FunctionDebug::default()).is_err());
+    assert!(object.function(key, "dup", Reach::Global, 4, &[], &[], &[]).is_err());
+    assert!(object.function(key - 2, "dup", Reach::Global, 4, &[], &[], &[]).is_err());
+    object.finish_with(&[], &[]).unwrap();
+}
