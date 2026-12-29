@@ -1218,16 +1218,17 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
         if attrs.patchable_function_entry.is_some() || attrs.instrument_fn.is_some() {
             self.llvm.set(Some("a function with a prepared entry"));
         }
+        if let Some(a) = attrs.alignment.filter(|a| a.bytes() > 16) {
+            self.aligned.borrow_mut().insert(s, a.bytes() as u32);
+        }
         if self.arm64_darwin() {
-            if !attrs.target_features.is_empty() {
+            if attrs.target_features.iter().any(|f| !self.tcx.sess.internal_target_features.contains(&f.name)) {
                 self.llvm.set(Some("target features on arm64-darwin"));
             }
             if attrs.flags.contains(CodegenFnAttrFlags::NAKED) {
                 self.llvm.set(Some("a naked function on arm64-darwin"));
             }
-        }
-        if let Some(a) = attrs.alignment.filter(|a| a.bytes() > 16) {
-            self.aligned.borrow_mut().insert(s, a.bytes() as u32);
+            return;
         }
         if attrs.target_features.iter().any(|f| f.name.as_str().starts_with("avx") && !(crate::vectors::V256 && matches!(f.name.as_str(), "avx" | "avx2"))) {
             self.avx.borrow_mut().insert(s);
