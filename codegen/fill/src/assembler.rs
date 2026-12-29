@@ -126,7 +126,8 @@ fn vex(o: &mut Vec<u8>, prefix: u8, map: u8, op: u8, wide: bool, reg: u8, third:
     operands(o, reg, rm);
 }
 
-pub const PLAIN: [(&str, &[u8]); 23] = [
+pub const PLAIN: [(&str, &[u8]); 24] = [
+    ("rdpmc", &[0x0f, 0x33]),
     ("lahf", &[0x9f]), ("sahf", &[0x9e]),
     ("syscall", &[0x0f, 0x05]), ("cpuid", &[0x0f, 0xa2]), ("nop", &[0x90]), ("pause", &[0xf3, 0x90]), ("mfence", &[0x0f, 0xae, 0xf0]),
     ("lfence", &[0x0f, 0xae, 0xe8]), ("sfence", &[0x0f, 0xae, 0xf8]), ("rdtsc", &[0x0f, 0x31]), ("rdtscp", &[0x0f, 0x01, 0xf9]),
@@ -258,6 +259,34 @@ pub fn assemble(text: &str) -> Option<Vec<u8>> {
         one(&line, &mut o)?;
     }
     open.is_empty().then_some(o)
+}
+
+/// AT&T register operands put the destination last. Check explicit size suffixes before dropping them.
+pub fn assemble_att(text: &str) -> Option<Vec<u8>> {
+    let mut code = Vec::new();
+    for line in text.split(['\n', ';']) {
+        let line = line.split('#').next()?.trim().to_ascii_lowercase();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((mnemonic, args)) = line.split_once(char::is_whitespace) else {
+            one(&line, &mut code)?;
+            continue;
+        };
+        let (src, dst) = args.split_once(',')?;
+        let (src, dst) = (src.trim().strip_prefix('%')?, dst.trim().strip_prefix('%')?);
+        let (Arg::Reg(0..16, w), Arg::Reg(0..16, other)) = (argument(src)?, argument(dst)?) else { return None };
+        if w != other {
+            return None;
+        }
+        let valid = |name: &str| TWO.contains(&name) || matches!(name, "mov" | "xchg" | "test");
+        let name = if valid(mnemonic) { mnemonic } else { mnemonic.strip_suffix(['b', 'w', 'l', 'q'][w as usize])? };
+        if !valid(name) {
+            return None;
+        }
+        one(&format!("{name} {dst},{src}"), &mut code)?;
+    }
+    Some(code)
 }
 
 fn one(line: &str, o: &mut Vec<u8>) -> Option<()> {

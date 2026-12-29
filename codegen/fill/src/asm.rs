@@ -101,7 +101,8 @@ impl<'tcx> Bx<'_, 'tcx> {
     /// Runs assembly. Says no, without having made anything that matters, if a part of it is not known here.
     pub fn assembly(&mut self, template: &[InlineAsmTemplatePiece], operands: &[InlineAsmOperandRef<'tcx, Self>], options: InlineAsmOptions) -> bool {
         use InlineAsmOperandRef as Op;
-        if options.intersects(InlineAsmOptions::ATT_SYNTAX | InlineAsmOptions::MAY_UNWIND) {
+        let att = options.contains(InlineAsmOptions::ATT_SYNTAX);
+        if options.contains(InlineAsmOptions::MAY_UNWIND) || att && !cfg!(feature = "native-only") {
             return false;
         }
         // Registers that are named come first, then each class takes what is left.
@@ -148,6 +149,9 @@ impl<'tcx> Bx<'_, 'tcx> {
                     (Op::Const { value: Scalar::Int(n), ty }, _) => text.push_str(&rustc_codegen_ssa::common::asm_const_to_str(self.tcx, *span, *n, self.layout_of(*ty))),
                     (_, Some(r)) if r >= 16 && matches!(modifier, None | Some('x')) => text.push_str(&format!("xmm{}", r - 16)),
                     (op, Some(r)) if r < 16 => {
+                        if att {
+                            text.push('%');
+                        }
                         let byte = matches!(op, Op::In { reg, .. } | Op::Out { reg, .. } | Op::InOut { reg, .. } if reg.reg_class() == InlineAsmRegClass::X86(Class::reg_byte));
                         text.push_str(GENERAL[r as usize][match modifier {
                             None if byte => 0,
@@ -162,7 +166,8 @@ impl<'tcx> Bx<'_, 'tcx> {
                 },
             }
         }
-        let Some(code) = assemble(&text) else { return false };
+        let code = if att { crate::assembler::assemble_att(&text) } else { assemble(&text) };
+        let Some(code) = code else { return false };
         // Whole registers only: a value of up to 8 bytes, or of 16 in xmm.
         let fits = |repr: &BackendRepr, size: Size, r: R| matches!(repr, BackendRepr::Scalar(_) | BackendRepr::SimdVector { .. }) && size.bytes() <= if r < 16 { 8 } else { 16 };
         let (mut ins, mut outs) = (vec![], vec![]);

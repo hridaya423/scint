@@ -59,6 +59,10 @@ for o in 0 3 s z; do
     FILL_CHECK=1 native --edition 2024 -Copt-level="$o" -Ccodegen-units=8 simd.rs -o simd
     ./simd
 done
+for o in 0 3; do
+    FILL_CHECK=1 native --edition 2024 -Copt-level="$o" "$cases/asm/att.rs" -o att
+    ./att
+done
 cat >align.rs <<'RS'
 #![feature(fn_align)]
 #[inline(never)]
