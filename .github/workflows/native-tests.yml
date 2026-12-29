@@ -36,6 +36,11 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             backend=( "$PWD"/backend/libhostcodegen-*.so )
             SO="${backend[0]}" bash codegen/cases/held.sh
+            python3 toolchain/dist-opt/build-backend.py "$tc" "$cargo" native --release --native-only
+            native=( "$PWD"/native/libscint_native-*.so )
+            SO="${native[0]}" bash codegen/cases/native-only.sh
+            SO="${native[0]}" bash codegen/cases/held.sh
+            python3 scripts/native-abi/check.py "$tc" --backend "${native[0]}" --native-only
           fi
           if [[ "$RUNNER_OS" == macOS ]]; then
             python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-* --embedded-debug --require-backend

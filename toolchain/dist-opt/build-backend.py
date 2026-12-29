@@ -13,10 +13,12 @@ def version(rustc):
     return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
 
 
-def build(sysroot, cargo, output, release):
+def build(sysroot, cargo, output, release, native_only=False):
     rustc = sysroot / "bin" / ("rustc.exe" if os.name == "nt" else "rustc")
     info = version(rustc)
     host = info["host"]
+    if native_only and host != "x86_64-unknown-linux-gnu":
+        raise ValueError("The native-only backend supports x86_64-unknown-linux-gnu")
     prefix, suffix = {
         "x86_64-unknown-linux-gnu": ("lib", ".so"),
         "aarch64-apple-darwin": ("lib", ".dylib"),
@@ -51,7 +53,7 @@ def build(sysroot, cargo, output, release):
         "build",
         "--frozen",
         "--features",
-        pins["codegen-features"],
+        "native-only" if native_only else pins["codegen-features"],
         "--manifest-path",
         "fill/Cargo.toml",
     ]
@@ -68,7 +70,8 @@ def build(sysroot, cargo, output, release):
     subprocess.run(command, cwd=output / "src", env=env, check=True)
     binary = output / "target" / ("release" if release else "debug") / f"{prefix}fill{suffix}"
     stamp = hashlib.sha256(binary.read_bytes()).hexdigest()[:16]
-    name = f"{prefix}hostcodegen-{info['commit-hash'][:12]}-{stamp}{suffix}"
+    backend = "scint_native" if native_only else "hostcodegen"
+    name = f"{prefix}{backend}-{info['commit-hash'][:12]}-{stamp}{suffix}"
     destination = output / name
     shutil.copyfile(binary, destination)
     print(destination)
@@ -80,5 +83,6 @@ if __name__ == "__main__":
     parser.add_argument("cargo", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--release", action="store_true")
+    parser.add_argument("--native-only", action="store_true", help="experimental Linux backend without LLVM fallback")
     args = parser.parse_args()
-    build(args.sysroot.resolve(), args.cargo.resolve(), args.output.resolve(), args.release)
+    build(args.sysroot.resolve(), args.cargo.resolve(), args.output.resolve(), args.release, args.native_only)

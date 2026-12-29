@@ -12,10 +12,9 @@ use opt::inline::Wish;
 use rustc_codegen_ssa::CompiledModule;
 use rustc_codegen_ssa::back::write::{BitcodeSection, CodegenContext, EmitObj, ModuleConfig};
 use rustc_hir::attrs::Linkage;
-use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_middle::mono::Visibility;
 use rustc_middle::ty::TyCtxt;
-use rustc_session::config::{Lto, LtoCli, Options, OutputType};
+use rustc_session::config::{Lto, LtoCli, Options};
 use rustc_structures::CrateType;
 
 use crate::cx::{Function, Kind, Named};
@@ -309,12 +308,4 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
         eprintln!("LTO: {count} units, {} symbols, {} roots, {functions} functions; read {read:?}, made in {:?}", p.len(), roots.len(), start.elapsed() - read);
     }
     Ok(object)
-}
-
-pub fn write(cgcx: &CodegenContext, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let out = cgcx.output_filenames.temp_path_for_cgu(OutputType::Object, name);
-    // The old file may be a hard link into the incremental directory.
-    let _ = std::fs::remove_file(&out);
-    std::fs::write(&out, bytes).map_err(|e| format!("could not write {}: {e}", out.display()))?;
-    Ok(out)
 }

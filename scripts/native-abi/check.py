@@ -48,9 +48,12 @@ def main():
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--backend", type=Path, help="Load an experimental dev backend from this file")
     parser.add_argument("--require-backend", action="store_true")
+    parser.add_argument("--native-only", action="store_true", help="Require native output in both profiles and reject fallback")
     parser.add_argument("--no-debug-info", action="store_true", help="Probe dependency builds without debug information")
     parser.add_argument("--embedded-debug", action="store_true", help="Keep debug information in the binary")
     args = parser.parse_args()
+    if args.native_only and not args.backend:
+        parser.error("--native-only needs --backend")
     bindir = args.sysroot.resolve() / "bin"
     cargo = bindir / ("cargo.exe" if WIN else "cargo")
     with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="abi probe ") as work:
@@ -87,7 +90,7 @@ debug = false
                 settings.append("-Cdebuginfo=0")
             if profile == "debug" and args.embedded_debug:
                 settings.append("-Csplit-debuginfo=off")
-            if profile == "debug" and args.backend:
+            if (profile == "debug" or args.native_only) and args.backend:
                 settings.append(f"-Zcodegen-backend={args.backend.resolve(strict=True)}")
                 env["RUSTC_BOOTSTRAP"] = "1"
             else:
@@ -105,6 +108,8 @@ debug = false
                 if why == "ours"
             )
             print(f"{profile} Scint functions emitted {emitted}")
+            if args.native_only and (not emitted or any(line.split("\t", 2)[2] != "ours" for line in lines)):
+                raise RuntimeError(f"Expected only native output for {profile}. Log sample {lines[:5]}")
             if WIN and emitted and profile == "debug" and not args.no_debug_info:
                 checksum = hashlib.sha256((root / "src/main.rs").read_bytes()).digest()
                 if checksum not in exe.with_suffix(".pdb").read_bytes():

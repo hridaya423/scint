@@ -304,13 +304,18 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         IntrinsicResult::Operand(OperandValue::Immediate(v))
     }
     fn codegen_llvm_intrinsic_call(&mut self, instance: Instance<'tcx>, args: &[OperandRef<'tcx, Val>], _: bool) -> Val {
-        if self.tcx.symbol_name(instance).name == "llvm.x86.sse2.pause" {
+        let name = self.tcx.symbol_name(instance).name;
+        // A prefetch is a hint in both debug and optimized code.
+        if name == "llvm.prefetch.p0" {
+            return Val::undef(T::Void);
+        }
+        if name == "llvm.x86.sse2.pause" {
             self.emit(Op::Pause, form::Ty::None, 0, form::Ref::NONE, form::Ref::NONE, 0);
             return Val::undef(T::Void);
         }
         let ret = self.tcx.fn_sig(instance.def_id()).instantiate(self.tcx, instance.args).skip_norm_wip().skip_binder().output();
         let l = self.layout_of(ret);
-        let (name, t) = (self.tcx.symbol_name(instance).name, self.immediate_backend_type(l));
+        let t = self.immediate_backend_type(l);
         // Beside these a call costs little.
         let slow = matches!(name.strip_prefix("llvm.x86."), Some("xgetbv" | "rdtsc" | "rdtscp")) || name.starts_with("llvm.x86.rdrand.") || name.starts_with("llvm.x86.rdseed.");
         let slow = slow || crate::vectors::READY && matches!(name, "llvm.x86.sse3.ldu.dq" | "llvm.x86.avx.ldu.dq.256" | "llvm.x86.avx.vzeroupper" | "llvm.x86.avx.vzeroall");

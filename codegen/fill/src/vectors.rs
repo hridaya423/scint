@@ -14,8 +14,8 @@ use crate::value::{T, Val};
 
 /// Whether the machine part has `Op::Vec`. Until then nothing here is used: a unit that has one goes to LLVM as a whole.
 pub const READY: bool = true;
-/// Whether functions with AVX or AVX2 are ours. Off until searching text with them is as fast as LLVM's (bench/search).
-pub const V256: bool = false;
+/// Keep AVX and AVX2 off in the default build until text search performance is verified.
+pub const V256: bool = cfg!(feature = "native-only");
 const ZERO: u128 = 0;
 const N: form::Ref = form::Ref::NONE;
 

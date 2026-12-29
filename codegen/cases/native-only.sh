@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Run with SO set to the shared library built by build-backend.py --native-only.
+set -euo pipefail
+so=$(realpath "$SO")
+export RUSTUP_TOOLCHAIN=1.100.0 RUSTC_BOOTSTRAP=1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+native() { rustc -Zcodegen-backend="$so" "$@"; }
+rustc --print cfg >stock.cfg
+native --print cfg >native.cfg 2>diagnostics
+diff -u stock.cfg native.cfg
+test ! -s diagnostics
+cat >simd.rs <<'RS'
+use std::arch::x86_64::*;
+#[target_feature(enable = "avx2")]
+unsafe fn masks(input: &[u8; 64], key: u8) -> (i32, i32) {
+    unsafe {
+        let q = _mm256_set1_epi8(key as i8);
+        let read = |i| _mm256_loadu_si256(input.as_ptr().add(i).cast());
+        let mask = |x| _mm256_movemask_epi8(_mm256_cmpeq_epi8(x, q));
+        (mask(read(0)), mask(read(32)))
+    }
+}
+fn main() {
+    if is_x86_feature_detected!("avx2") {
+        for start in 0..256 {
+            let bytes = std::array::from_fn(|i| ((i * 13 + start) % 19) as u8);
+            for key in 0..20 {
+                let expected = bytes.iter().enumerate().fold(0u64, |b, (i, &x)| b | (u64::from(x == key) << i));
+                let (lo, hi) = unsafe { masks(&bytes, key) };
+                assert_eq!((lo as u32 as u64) | ((hi as u64) << 32), expected);
+            }
+        }
+        println!("AVX2 masks matched");
+    } else {
+        println!("AVX2 compiled, execution skipped on this CPU");
+    }
+}
+RS
+for o in 0 3; do
+    FILL_CHECK=1 native --edition 2024 -Copt-level="$o" -Ccodegen-units=8 simd.rs -o simd
+    ./simd
+done
+echo 'fn main() {}' >unsupported.rs
+for flag in --emit=llvm-ir -Copt-level=z -Clto=fat -Ctarget-cpu=native; do
+    if native "$flag" unsupported.rs >out 2>diagnostics; then
+        echo "Unexpected success with $flag" >&2
+        exit 1
+    fi
+    grep -q 'native-only Scint' diagnostics
+    if grep -Eq 'internal compiler error|panicked' diagnostics; then exit 1; fi
+done
+test ! -f unsupported.ll
+test ! -f unsupported
