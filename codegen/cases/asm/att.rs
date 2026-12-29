@@ -19,5 +19,14 @@ fn main() {
         let mut value = 24_u32;
         asm!("subl {rhs:e}, {lhs:e}", lhs = inout(reg) value, rhs = in(reg) 7_u32, options(att_syntax));
         assert_eq!(value, 17);
+        let mut counter = 13_u64;
+        let mut amount = 9_u64;
+        asm!(
+            "lock xadd {amount}, ({counter})",
+            amount = inout(reg) amount,
+            counter = in(reg) &mut counter,
+            options(att_syntax),
+        );
+        assert_eq!((amount, counter), (13, 22));
     }
 }

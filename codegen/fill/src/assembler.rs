@@ -273,18 +273,33 @@ pub fn assemble_att(text: &str) -> Option<Vec<u8>> {
             one(&line, &mut code)?;
             continue;
         };
+        let (prefix, mnemonic, args) = if mnemonic == "lock" {
+            let (name, rest) = args.trim().split_once(char::is_whitespace)?;
+            ("lock ", name, rest)
+        } else {
+            ("", mnemonic, args)
+        };
         let (src, dst) = args.split_once(',')?;
-        let (src, dst) = (src.trim().strip_prefix('%')?, dst.trim().strip_prefix('%')?);
-        let (Arg::Reg(0..16, w), Arg::Reg(0..16, other)) = (argument(src)?, argument(dst)?) else { return None };
-        if w != other {
-            return None;
-        }
-        let valid = |name: &str| TWO.contains(&name) || matches!(name, "mov" | "xchg" | "test");
+        let src = src.trim().strip_prefix('%')?;
+        let Arg::Reg(0..16, w) = argument(src)? else { return None };
+        let valid = |name: &str| TWO.contains(&name) || matches!(name, "mov" | "xchg" | "test" | "xadd" | "cmpxchg");
         let name = if valid(mnemonic) { mnemonic } else { mnemonic.strip_suffix(['b', 'w', 'l', 'q'][w as usize])? };
         if !valid(name) {
             return None;
         }
-        one(&format!("{name} {dst},{src}"), &mut code)?;
+        let dst = dst.trim();
+        if let Some(base) = dst.strip_prefix("(%").and_then(|s| s.strip_suffix(')')) {
+            if !matches!(argument(base)?, Arg::Reg(0..16, 3)) {
+                return None;
+            }
+            one(&format!("{prefix}{name} [{base}],{src}"), &mut code)?;
+        } else {
+            let dst = dst.strip_prefix('%')?;
+            if !matches!(argument(dst)?, Arg::Reg(0..16, width) if width == w) {
+                return None;
+            }
+            one(&format!("{prefix}{name} {dst},{src}"), &mut code)?;
+        }
     }
     Some(code)
 }
