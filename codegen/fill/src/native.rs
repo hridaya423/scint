@@ -112,8 +112,7 @@ fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFacto
         }
     }
     let level = cgcx.opt_level;
-    let merge = matches!(level, OptLevel::More | OptLevel::Aggressive);
-    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level != OptLevel::No, merge).unwrap_or_else(|e| fatal(e));
+    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level).unwrap_or_else(|e| fatal(e));
     write_object(cgcx, &target.name, &bytes).unwrap_or_else(|e| fatal(e));
     ModuleCodegen::new_regular(target.name, Module::Object(vec![])).into_compiled_module(true, false, false, false, false, &cgcx.output_filenames)
 }

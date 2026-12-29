@@ -167,7 +167,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         // After `--remap-path-prefix` or trim-paths: stock's reader puts the directory of the unit that inlined a file before that of the file,
         // and the one unit of a joined program cannot say both.
         (lto && o.debuginfo != rustc_session::config::DebugInfo::None && !o.working_dir.path(rustc_span::RemapPathScopeComponents::DEBUGINFO).is_absolute(), "whole crate: lines with a relative directory, for LTO"),
-        // Such crates want small code first, which our optimizer does not know how to weigh.
+        #[cfg(not(feature = "native-only"))]
         (matches!(o.optimize, OptLevel::Size | OptLevel::SizeMin), "whole crate: opt-level s or z"),
         (cfg!(target_os = "macos") && o.optimize != OptLevel::No, "whole crate: optimized code on Darwin"),
         (!supported_target(o), "whole crate: another target"),
@@ -454,8 +454,8 @@ fn breaks(filling: bool, name: &str) {
 pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> Result<Module, String> {
     let mut cost = if whole.name().as_str() == "trial" { None } else { cost::Cost::new() };
     let start = Instant::now();
-    let optimize = tcx.sess.opts.optimize != OptLevel::No;
-    let merge = matches!(tcx.sess.opts.optimize, OptLevel::More | OptLevel::Aggressive | OptLevel::Size | OptLevel::SizeMin);
+    let level = tcx.sess.opts.optimize;
+    let optimize = level != OptLevel::No;
     let mut unit = quiet("filling", || fill_unit(tcx, whole))?;
     unit.nanoseconds = start.elapsed().as_nanos() as u64;
     if let Some(c) = &mut cost {
@@ -474,7 +474,7 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
             s.elapsed().as_nanos() as u64
         };
         let again = (0..n).map(|_| time(&mut || drop(fill_unit(tcx, whole)))).min().unwrap_or(0);
-        let code = (0..5).map(|_| { let mut u = Some(fill_unit(tcx, whole)); time(&mut || drop(emit::object(u.take().unwrap(), false, optimize, merge, false, None))) }).min().unwrap_or(0);
+        let code = (0..5).map(|_| { let mut u = Some(fill_unit(tcx, whole)); time(&mut || drop(emit::object(u.take().unwrap(), false, level, false, None))) }).min().unwrap_or(0);
         let insts: usize = unit.functions.iter().filter_map(|f| f.body.as_ref().ok()).map(|b| b.insts.len()).sum();
         let mir: usize = whole.items().values().map(|d| d.size_estimate).sum();
         eprintln!("COST {} {} {mir} {insts} {} {again} {code}", tcx.crate_name(LOCAL_CRATE), whole.items().len(), unit.nanoseconds);
@@ -504,7 +504,7 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
         return Ok(Module::Native { unit, hidden: tcx.is_compiler_builtins(LOCAL_CRATE), items: whole.items().len() });
     }
     let (functions, insts) = (unit.functions.len(), if cost.is_some() { unit.functions.iter().filter_map(|f| f.body.as_ref().ok()).map(|b| b.insts.len()).sum() } else { 0 });
-    let object = emit::object(unit, tcx.is_compiler_builtins(LOCAL_CRATE), optimize, merge, false, cost.as_mut());
+    let object = emit::object(unit, tcx.is_compiler_builtins(LOCAL_CRATE), level, false, cost.as_mut());
     if let (Some(c), Ok(_)) = (&mut cost, &object) {
         c.lap(2);
         let mir = whole.items().iter().filter(|(i, _)| matches!(i, rustc_middle::mono::MonoItem::Fn(_))).map(|(_, d)| d.size_estimate).sum();
@@ -632,7 +632,7 @@ impl WriteBackendMethods for Fill {
             Ok(Some(object))
         };
         let (level, name) = (sess.opts.optimize, format!("{}.lto", sess.opts.crate_name.as_deref().unwrap_or("program")));
-        let object = lto::program(lto::stamp(sess.cfg_version), exported, rlibs, &own, &beside, level != OptLevel::No, matches!(level, OptLevel::More | OptLevel::Aggressive), stock).unwrap_or_else(|e| fatal(e));
+        let object = lto::program(lto::stamp(sess.cfg_version), exported, rlibs, &own, &beside, level, stock).unwrap_or_else(|e| fatal(e));
         write_object(cgcx, &name, &object).unwrap_or_else(|e| fatal(e));
         ModuleCodegen::<Module>::new_regular(name, Module::Gone).into_compiled_module(true, false, false, false, false, &cgcx.output_filenames)
     }
@@ -723,7 +723,7 @@ fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: Modu
         Module::Object(o) => o,
         #[cfg(feature = "native-only")]
         Module::Native { unit, hidden, items } => {
-            let object = emit::object(unit, hidden, false, false, false, None).unwrap_or_else(|why| {
+            let object = emit::object(unit, hidden, OptLevel::No, false, None).unwrap_or_else(|why| {
                 DiagCtxt::new(Box::new(emitter.clone())).handle().fatal(format!("native-only Scint cannot emit {}: {why}", module.name))
             });
             log(&module.name, items, "ours");

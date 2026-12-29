@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use form::store::{Program, Reader};
-use rustc_session::config::{LtoCli, Options};
+use rustc_session::config::{LtoCli, OptLevel, Options};
 use rustc_structures::CrateType;
 
 #[cfg(not(feature = "native-only"))]
@@ -257,7 +257,7 @@ fn allocator(u: &mut Unit) {
 
 /// The program's object. `own`: forms of the crate itself; `beside`: machine code of LLVM's part and the allocator's functions.
 /// `stock` makes one object of the libraries with bitcode and keeps the names that it is given.
-pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], optimize: bool, merge: bool, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
+pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], level: OptLevel, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
     let start = std::time::Instant::now();
     let files = rlibs.iter().map(|p| std::fs::read(p).map(|b| (p, b)).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
     let (mut forms, mut names, mut read_by_stock) = (vec![], vec!["main"], vec![]);
@@ -345,11 +345,11 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
     };
     crate::log("lto", unit.functions.len(), "ours");
     let (functions, read) = (unit.functions.len(), start.elapsed());
-    let object = match crate::emit::object(unit, false, optimize, merge, true, None) {
+    let object = match crate::emit::object(unit, false, level, true, None) {
         // Each body as its library stored it, which is what the trials of that library accepted.
-        Err(why) if optimize && !cfg!(feature = "native-only") => {
+        Err(why) if level != OptLevel::No && !cfg!(feature = "native-only") => {
             crate::log("lto", functions, &format!("not optimized: {why}"));
-            crate::emit::object(crate::keep::join(&p, &roots)?, false, false, false, true, None)?
+            crate::emit::object(crate::keep::join(&p, &roots)?, false, OptLevel::No, true, None)?
         }
         r => r?,
     };

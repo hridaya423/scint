@@ -561,7 +561,18 @@ impl<'tcx> Cx<'tcx> {
                 Ok(b)
             }
         };
-        self.done.borrow_mut().push(Function { sym, align: self.aligned.borrow().get(&sym).copied().unwrap_or(if body.as_ref().is_ok_and(|body| body.blocks.iter().enumerate().any(|(k, q)| { let mut back = false; body.edges(&body.insts[q.end as usize - 1], |to, _, _, _| back |= to as usize <= k); back })) { 64 } else { 16 }), scope: f.scope, body, wish: self.wish.borrow().get(&sym).copied().unwrap_or_default() });
+        use rustc_session::config::OptLevel;
+        let align = self.aligned.borrow().get(&sym).copied().unwrap_or_else(|| match self.tcx.sess.opts.optimize {
+            OptLevel::SizeMin => 1,
+            OptLevel::Size => 4,
+            _ if body.as_ref().is_ok_and(|b| b.blocks.iter().enumerate().any(|(k, q)| {
+                let mut back = false;
+                b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| back |= to as usize <= k);
+                back
+            })) => 64,
+            _ => 16,
+        });
+        self.done.borrow_mut().push(Function { sym, align, scope: f.scope, body, wish: self.wish.borrow().get(&sym).copied().unwrap_or_default() });
     }
 
     fn registers_of(&self, t: T, how: How, out: &mut Vec<Arg>) -> Result<(), &'static str> {
@@ -1231,7 +1242,9 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
         if attrs.patchable_function_entry.is_some() || attrs.instrument_fn.is_some() {
             self.llvm.set(Some("a function with a prepared entry"));
         }
-        if let Some(a) = attrs.alignment.filter(|a| a.bytes() > 16) {
+        use rustc_session::config::OptLevel;
+        let sized = matches!(self.tcx.sess.opts.optimize, OptLevel::Size | OptLevel::SizeMin);
+        if let Some(a) = attrs.alignment.filter(|a| sized || a.bytes() > 16) {
             self.aligned.borrow_mut().insert(s, a.bytes() as u32);
         }
         if self.arm64_darwin() {

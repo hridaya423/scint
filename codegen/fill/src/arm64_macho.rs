@@ -196,13 +196,13 @@ impl Writer for MachWriter {
 }
 
 /// Emits an ARM64 Mach-O object for a filled unit. Unsupported units return an error so the caller falls back to LLVM.
-pub(crate) fn object(unit: crate::Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+pub(crate) fn object(unit: crate::Unit, hidden: bool, level: rustc_session::config::OptLevel, merge: bool, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
     if alone {
         return Err("arm64-darwin LTO is not available".into());
     }
     // Function aliases are not implemented in the Mach-O writer; never merge equal functions on Darwin.
     let _ = merge;
-    crate::emit::object_with::<Arm64>(unit, hidden, optimize, false, false, cost)
+    crate::emit::object_with::<Arm64>(unit, hidden, level, false, false, cost)
 }
 
 /// ARM64 allocator stubs: a direct branch to the default implementation, and a `ret` for the no-op shim.

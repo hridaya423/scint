@@ -8,6 +8,7 @@ use object::{Block, Call, Change, Global, Line, Place as Where, Reach, Routine, 
 use rustc_data_structures::fx::FxHashMap;
 use rustc_hir::attrs::Linkage;
 use rustc_middle::mono::Visibility;
+use rustc_session::config::OptLevel;
 use std::sync::Arc;
 
 use crate::Unit;
@@ -203,25 +204,27 @@ pub(crate) enum Checks {
     All,
 }
 
-/// With `merge` equal functions share their code; `SAME=0` leaves that out.
-/// `OPT=0` leaves the optimizer out, 2 runs it; without the variable `optimize` decides, as a debugger wants every variable where it was put.
+/// At level 2 and above or under a size profile, equal functions share code.
+/// `OPT=0` leaves the optimizer out, 2 runs it; without the variable `level` decides, as a debugger wants every variable where it was put.
 /// `alone`: LLVM cannot take over any more, so a function that the code generator refuses gets the simple one.
-pub fn object(unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+pub fn object(unit: Unit, hidden: bool, level: OptLevel, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+    let merge = matches!(level, OptLevel::More | OptLevel::Aggressive | OptLevel::Size | OptLevel::SizeMin);
     #[cfg(feature = "native-only")]
     if unit.assembly.count != 0 {
         let mut unit = unit;
         let assembly = std::mem::take(&mut unit.assembly);
-        let code = object_with::<crate::x86_64::X86>(unit, hidden, optimize, merge, alone, cost)?;
+        let code = object_with::<crate::x86_64::X86>(unit, hidden, level, merge, alone, cost)?;
         return assembly.combine(&code).map_err(|e| format!("global assembly: {e}"));
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let result = crate::arm64_macho::object(unit, hidden, optimize, merge, alone, cost);
+    let result = crate::arm64_macho::object(unit, hidden, level, merge, alone, cost);
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    let result = object_with::<crate::x86_64::X86>(unit, hidden, optimize, merge, alone, cost);
+    let result = object_with::<crate::x86_64::X86>(unit, hidden, level, merge, alone, cost);
     result
 }
 
-pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bool, merge: bool, alone: bool, mut cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLevel, merge: bool, alone: bool, mut cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+    let optimize = level != OptLevel::No;
     if let Some(why) = &unit.refused {
         return Err(why.clone());
     }
@@ -358,7 +361,20 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
         _ => {
             let places: Vec<u32> = debug.table.places.iter().map(|p| p.inlined_at).collect();
             let watched: Vec<u32> = debug.table.watched.iter().map(|w| w.inlined_at).collect();
-            (alive, count) = opt::unit::run(&mut opt, &mut funcs, unit.symbols.len(), &pinned(), &opt::unit::Limits { start: unit.symbols.iter().position(|n| n.name == "main").map_or(u32::MAX, |k| k as u32), alone: alone && checks != Checks::None, checked: checks != Checks::None, broken, ..Default::default() }, &mut crew, opt::origin::Known { places: &places, watched: &watched });
+            let mut limits = opt::unit::Limits {
+                start: unit.symbols.iter().position(|n| n.name == "main").map_or(u32::MAX, |k| k as u32),
+                alone: alone && checks != Checks::None,
+                checked: checks != Checks::None,
+                broken,
+                ..Default::default()
+            };
+            if matches!(level, OptLevel::Size | OptLevel::SizeMin) {
+                (limits.plain, limits.hint) = if level == OptLevel::SizeMin { (0, 0) } else { (9, 15) };
+                limits.cold = 0;
+                limits.vector = 0;
+                limits.one = 0;
+            }
+            (alive, count) = opt::unit::run(&mut opt, &mut funcs, unit.symbols.len(), &pinned(), &limits, &mut crew, opt::origin::Known { places: &places, watched: &watched });
         }
     })
     .map_err(|why| format!("a panic in the optimizer: {why}"))?;
