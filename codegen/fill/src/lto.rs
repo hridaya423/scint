@@ -290,6 +290,25 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
         return Err(format!("cannot read LLVM bitcode from {}", file.display()));
     }
     let count = forms.len();
+    #[cfg(not(feature = "native-only"))]
+    if forms.iter().any(|u| !u.object.is_empty()) {
+        return Err("a native assembly object in hybrid LTO".into());
+    }
+    #[cfg(feature = "native-only")]
+    let assembly = {
+        let mut objects = vec![];
+        for bytes in forms.iter().map(|u| u.object).filter(|b| !b.is_empty()) {
+            if !bytes.starts_with(b"\x7fELF\x02\x01\x01") || bytes.get(16..20) != Some(b"\x01\x00\x3e\x00") {
+                return Err("expected an x86-64 relocatable assembly object in LTO".into());
+            }
+            let Some(Found::Code(open)) = object(bytes) else {
+                return Err("a damaged assembly object in LTO".into());
+            };
+            names.extend(open);
+            objects.push(bytes);
+        }
+        objects
+    };
     let p = Program::new(forms)?;
     #[cfg(not(feature = "native-only"))]
     let more = {
@@ -332,6 +351,19 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
         r => r?,
     };
     crate::checked("lto");
+    #[cfg(feature = "native-only")]
+    let object = if assembly.is_empty() {
+        object
+    } else {
+        let mut local = vec![];
+        for &id in &roots {
+            let symbol = p.symbol(id)?;
+            if symbol.flags & form::store::ASM_LOCAL != 0 {
+                local.push(symbol.name);
+            }
+        }
+        crate::global::combine(&object, &assembly, local.into_iter()).map_err(|e| format!("global assembly: {e}"))?
+    };
     if form::switch_os("FILL_TIMES").is_some() {
         eprintln!("LTO: {count} units, {} symbols, {} roots, {functions} functions; read {read:?}, made in {:?}", p.len(), roots.len(), start.elapsed() - read);
     }

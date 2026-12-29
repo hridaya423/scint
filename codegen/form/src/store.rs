@@ -6,7 +6,7 @@ use crate::*;
 use std::collections::HashMap;
 
 const MAGIC: u32 = u32::from_le_bytes(*b"SFU2");
-/// magic, stamp, options, symbols, start of names, length of names, start of the debug part, its length, 2 spare
+/// Magic, stamp, options, symbols, then (start, length) for names, debug data and a native object.
 const HEAD: usize = 12;
 /// name start and length, kind and home and flags, align, start and length of the content, summary
 const ENTRY: usize = 10;
@@ -46,6 +46,8 @@ pub const AS_IS: u16 = 512;
 pub const NO_BUILTINS: u16 = 1024;
 /// Of a function: its content is `Data`, finished machine code.
 pub const RAW: u16 = 2048;
+/// Referenced by this unit's assembly. Local again once the objects have been combined.
+pub const ASM_LOCAL: u16 = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Symbol<'a> {
@@ -142,19 +144,25 @@ impl Writer {
         self.content(sym, from);
     }
     /// `debug`: scopes, places, variables and types; only the maker of debug info knows its content.
-    pub fn finish(mut self, debug: &[u8]) -> Vec<u8> {
+    pub fn finish(self, debug: &[u8]) -> Vec<u8> {
+        self.finish_with_object(debug, &[])
+    }
+    pub fn finish_with_object(mut self, debug: &[u8], object: &[u8]) -> Vec<u8> {
         let base = HEAD + self.entries.len();
         self.entries.chunks_mut(ENTRY).filter(|e| e[5] != 0).for_each(|e| e[4] += base as u32);
         let names = (base + self.words.len()) * 4;
         let two = |v: u64| [v as u32, (v >> 32) as u32];
         let ([s, t], [o, p]) = (two(self.stamp), two(self.options));
         let count = (self.entries.len() / ENTRY) as u32;
-        let head = [MAGIC, s, t, o, p, count, names as u32, self.names.len() as u32, (names + self.names.len()) as u32, debug.len() as u32, 0, 0];
-        assert!(names + self.names.len() + debug.len() <= u32::MAX as usize, "a unit of more than 4 GB");
-        let mut out = Vec::with_capacity(names + self.names.len() + debug.len());
+        let at = names + self.names.len() + debug.len();
+        assert!(at + object.len() <= u32::MAX as usize, "a unit of more than 4 GB");
+        let start = if object.is_empty() { 0 } else { at as u32 };
+        let head = [MAGIC, s, t, o, p, count, names as u32, self.names.len() as u32, (names + self.names.len()) as u32, debug.len() as u32, start, object.len() as u32];
+        let mut out = Vec::with_capacity(at + object.len());
         head.iter().chain(&self.entries).chain(&self.words).for_each(|w| out.extend(w.to_le_bytes()));
         out.extend(self.names);
         out.extend(debug);
+        out.extend(object);
         out
     }
 }
@@ -191,18 +199,19 @@ pub struct Reader<'a> {
     pub len: u32,
     names: &'a str,
     pub debug: &'a [u8],
+    pub object: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
     pub fn new(all: &'a [u8], stamp: u64) -> Result<Reader<'a>, String> {
-        let [magic, s, t, o, p, len, names, n, debug, d, ..] = Words(all).some::<HEAD>()?;
+        let [magic, s, t, o, p, len, names, n, debug, d, object, size] = Words(all).some::<HEAD>()?;
         if magic != MAGIC || long(s, t) != stamp {
             return Err("a unit of another version".into());
         }
         let part = |at: u32, n: u32| all.get(at as usize..at as usize + n as usize).ok_or("a unit ends early");
         let names = std::str::from_utf8(part(names, n)?).map_err(|e| e.to_string())?;
         let _ = Words(all.get(HEAD * 4..).unwrap_or(&[])).take(len as usize * ENTRY)?;
-        Ok(Reader { all, options: long(o, p), len, names, debug: part(debug, d)? })
+        Ok(Reader { all, options: long(o, p), len, names, debug: part(debug, d)?, object: part(object, size)? })
     }
     fn entry(&self, sym: u32) -> Result<[u32; ENTRY], String> {
         if sym >= self.len {
@@ -395,6 +404,16 @@ mod tests {
     }
     fn calls(to: &[u32]) -> Body {
         Body { syms: to.iter().map(|s| Sym::Global(*s as u64)).collect(), ..Body::default() }
+    }
+
+    #[test]
+    fn embedded_object_is_bounded_and_optional() {
+        let bytes = Writer::new(9, 0).finish_with_object(b"lines", b"object");
+        let unit = Reader::new(&bytes, 9).unwrap();
+        assert_eq!(unit.debug, b"lines");
+        assert_eq!(unit.object, b"object");
+        assert!(Reader::new(&bytes[..bytes.len() - 1], 9).is_err());
+        assert!(Reader::new(&Writer::new(9, 0).finish(b"lines"), 9).unwrap().object.is_empty());
     }
 
     #[test]

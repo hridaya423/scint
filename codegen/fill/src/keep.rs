@@ -15,6 +15,7 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
     let mut w = Writer::new(stamp, options);
     let mut of = vec![None; unit.symbols.len()];
     unit.functions.iter().for_each(|f| of[f.sym as usize] = Some(f));
+    #[cfg(not(feature = "native-only"))]
     if unit.assembly.count > 0 {
         return Err("assembly in a form for LTO".into());
     }
@@ -26,6 +27,11 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
             Some(_) => store::GLOBAL | store::WEAK,
         };
         let on = |b: bool, flag: u16| if b { flag } else { 0 };
+        #[cfg(feature = "native-only")]
+        if !unit.assembly.local.is_empty() {
+            let name = n.name.strip_prefix('\u{1}').unwrap_or(&n.name);
+            flags |= on(unit.assembly.local.iter().any(|s| s == name), store::ASM_LOCAL);
+        }
         flags |= on(n.weak, store::WEAK);
         flags |= n.data.as_ref().map_or(0, |d| on(d.mutable, store::MUTABLE) | on(d.kept, store::USED));
         flags |= f.map_or(0, |f| match f.wish {
@@ -72,6 +78,12 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
         let mut frame = String::new();
         r.frame.iter().for_each(|(at, size)| write!(frame, "{at}:{size},").unwrap());
         w.data(r.sym, &Data { bytes: r.code.clone(), places: vec![], section: frame });
+    }
+    #[cfg(feature = "native-only")]
+    if unit.assembly.count != 0 {
+        // Assemble here, before the source and any .incbin inputs can go away.
+        let object = unit.assembly.object().map_err(|e| format!("global assembly: {e}"))?;
+        return Ok(w.finish_with_object(&debug, &object));
     }
     Ok(w.finish(&debug))
 }

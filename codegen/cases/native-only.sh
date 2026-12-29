@@ -118,6 +118,24 @@ nm global.o >symbols
 grep -q ' T from_asm$' symbols
 grep -q ' T negate$' symbols
 grep -q ' R label$' symbols
+sed 's/^fn main()/pub fn run()/' global.rs >with_asm.rs
+cat >>with_asm.rs <<'RS'
+global_asm!(".pushsection .rodata.mark,\"a\",@progbits", ".globl mark", "mark: .incbin \"byte.bin\"", ".popsection");
+unsafe extern "C" { static mark: u8; }
+pub fn read() -> u8 { unsafe { mark } }
+RS
+echo 'fn main() { with_asm::run(); assert_eq!(with_asm::read(), 65); }' >consumer.rs
+printf A >byte.bin
+native --edition 2024 -O --crate-type rlib -Clinker-plugin-lto with_asm.rs -o libwith_asm.rlib
+rm byte.bin
+for mode in fat thin; do
+    native --edition 2024 -O -Clto="$mode" global.rs -o global
+    ./global | cmp expected -
+    native --edition 2024 -O -Clto="$mode" --extern with_asm=libwith_asm.rlib consumer.rs -o consumer
+    ./consumer | cmp expected -
+    nm consumer >symbols
+    grep -q ' t .*5twice$' symbols
+done
 for k in 9 4 9; do
     printf 'core::arch::global_asm!(".globl value", "value:", "mov eax, %d", "ret"); unsafe extern "C" {fn value() -> i32;} fn main(){println!("{}",unsafe {value()});}\n' "$k" >value.rs
     native --edition 2024 -Cincremental=cache value.rs -o value

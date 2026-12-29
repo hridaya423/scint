@@ -92,17 +92,37 @@ fn run(command: &mut Command) -> io::Result<()> {
 }
 
 impl Assembly {
-    pub fn combine(self, code: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn object(&self) -> io::Result<Vec<u8>> {
         let scratch = TempDirBuilder::new().prefix("scint-asm-").tempdir_in(std::env::temp_dir())?;
         let dir = scratch.path();
-        let (source, asm, rust, out) = (dir.join("global.s"), dir.join("global.o"), dir.join("rust.o"), dir.join("unit.o"));
-        fs::write(&source, self.source)?;
-        fs::write(&rust, code)?;
+        let (source, asm) = (dir.join("global.s"), dir.join("global.o"));
+        fs::write(&source, &self.source)?;
         run(Command::new("as").args(["--64", "--fatal-warnings", "--noexecstack", "-o"]).arg(&asm).arg(source))?;
-        run(Command::new("ld").args(["-r", "-o"]).arg(&out).arg(&rust).arg(&asm))?;
-        if !self.local.is_empty() {
-            run(Command::new("objcopy").args(self.local.into_iter().map(|s| format!("--localize-symbol={s}"))).arg(&out))?;
-        }
-        fs::read(out)
+        fs::read(asm)
     }
+
+    pub fn combine(self, code: &[u8]) -> io::Result<Vec<u8>> {
+        let object = self.object()?;
+        combine(code, &[&object], self.local.iter().map(String::as_str))
+    }
+}
+
+pub fn combine<'a>(code: &[u8], objects: &[&[u8]], local: impl Iterator<Item = &'a str>) -> io::Result<Vec<u8>> {
+    let scratch = TempDirBuilder::new().prefix("scint-link-").tempdir_in(std::env::temp_dir())?;
+    let dir = scratch.path();
+    let (rust, out) = (dir.join("rust.o"), dir.join("unit.o"));
+    fs::write(&rust, code)?;
+    let mut link = Command::new("ld");
+    link.args(["-r", "-o"]).arg(&out).arg(rust);
+    for (i, object) in objects.iter().enumerate() {
+        let file = dir.join(format!("{i}.o"));
+        fs::write(&file, object)?;
+        link.arg(file);
+    }
+    run(&mut link)?;
+    let mut names = local.peekable();
+    if names.peek().is_some() {
+        run(Command::new("objcopy").args(names.map(|s| format!("--localize-symbol={s}"))).arg(&out))?;
+    }
+    fs::read(out)
 }
