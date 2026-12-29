@@ -103,6 +103,8 @@ pub struct Unit {
     pub scopes: Vec<cx::Scope>,
     /// For the debugger: what `Op::Watch` refers to, types, namespaces, static variables with their symbols, scripts.
     pub variables: Vec<cx::Variable>,
+    #[cfg(feature = "native-only")]
+    variable_names: Vec<object::Name>,
     pub watched: Vec<cx::Watched>,
     pub types: Vec<(u32, std::sync::Arc<object::Type>)>,
     pub spaces: Vec<(u32, std::sync::Arc<object::Space>)>,
@@ -119,6 +121,8 @@ pub struct Unit {
 pub enum Module {
     /// Only for counting and for the interpreter (`FILL_DUMP`).
     Filled(Unit),
+    #[cfg(feature = "native-only")]
+    Native { unit: Unit, hidden: bool, items: usize },
     /// Finished.
     Object(Vec<u8>),
     #[cfg(not(feature = "native-only"))]
@@ -208,8 +212,10 @@ fn changed(o: &Options) -> Option<&'static str> {
     let dwarf = o.cg.dwarf_version.or(o.unstable_opts.dwarf_version);
     dwarf.is_some_and(|v| v < 4).then_some("whole crate: an old version of DWARF")
 }
-/// Functions whose finished code went through all checks, and through the cheap ones, since the last line of the log.
-pub static CHECKED: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+thread_local! {
+    // Concurrent units report the checks done by their own workers.
+    static CHECKED: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
 /// One line in `FILL_LOG`: name, functions, "ours" or the reason for LLVM.
 fn log(name: &str, functions: usize, why: &str) {
     if let Some(to) = std::env::var_os("FILL_LOG") {
@@ -222,7 +228,7 @@ fn log(name: &str, functions: usize, why: &str) {
 /// A gate must be able to show that the checks ran: beside the log, name, functions with all checks, functions with the cheap ones.
 fn checked(name: &str) {
     if let Some(mut beside) = std::env::var_os("FILL_LOG") {
-        let [all, cheap] = [0, 1].map(|k| CHECKED[k].swap(0, std::sync::atomic::Ordering::Relaxed));
+        let [all, cheap] = CHECKED.take();
         beside.push(".checks");
         let line = format!("{name}\t{all}\t{cheap}\n");
         let _ = std::fs::OpenOptions::new().append(true).create(true).open(beside).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
@@ -490,6 +496,10 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
         }
         return quiet("the form for LTO", || keep::keep(&unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))?.map(Module::Form);
     }
+    #[cfg(feature = "native-only")]
+    if !optimize && cost.is_none() {
+        return Ok(Module::Native { unit, hidden: tcx.is_compiler_builtins(LOCAL_CRATE), items: whole.items().len() });
+    }
     let (functions, insts) = (unit.functions.len(), if cost.is_some() { unit.functions.iter().filter_map(|f| f.body.as_ref().ok()).map(|b| b.insts.len()).sum() } else { 0 });
     let object = emit::object(unit, tcx.is_compiler_builtins(LOCAL_CRATE), optimize, merge, false, cost.as_mut());
     if let (Some(c), Ok(_)) = (&mut cost, &object) {
@@ -516,6 +526,7 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
     cx.finish();
     cx.finish_types();
     let used = cx.used.take();
+    let variables: Vec<_> = cx.variables.take().into_iter().collect();
     Unit {
         refused: cx.llvm.get().map(String::from),
         functions: cx.done.take(),
@@ -523,7 +534,10 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
         places: cx.places.take(),
         assembly: cx.assembly.get(),
         scopes: cx.scopes.take(),
-        variables: cx.variables.take().into_iter().collect(),
+        // Workers do not have rustc's session globals. Intern debug names with the type names.
+        #[cfg(feature = "native-only")]
+        variable_names: variables.iter().map(|v| v.name.as_str().into()).collect(),
+        variables,
         watched: cx.watched.take(),
         types: used.types,
         spaces: used.spaces,
@@ -690,14 +704,22 @@ fn write_object(cgcx: &CodegenContext, name: &str, bytes: &[u8]) -> Result<PathB
 }
 
 fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: ModuleCodegen<Module>, config: &ModuleConfig) -> CompiledModule {
-    let bytes = match &mut module.module_llvm {
+    let bytes = match std::mem::replace(&mut module.module_llvm, Module::Object(Vec::new())) {
         Module::Filled(u) => {
-            dump(&PathBuf::from(form::switch_os("FILL_DUMP").unwrap()), &module.name, u);
+            dump(&PathBuf::from(form::switch_os("FILL_DUMP").unwrap()), &module.name, &u);
             empty_object()
         }
-        Module::Object(o) => std::mem::take(o),
+        Module::Object(o) => o,
+        #[cfg(feature = "native-only")]
+        Module::Native { unit, hidden, items } => {
+            let object = emit::object(unit, hidden, false, false, false, None).unwrap_or_else(|why| {
+                DiagCtxt::new(Box::new(emitter.clone())).handle().fatal(format!("native-only Scint cannot emit {}: {why}", module.name))
+            });
+            log(&module.name, items, "ours");
+            object
+        }
         #[cfg(not(feature = "native-only"))]
-        Module::Form(f) => lto::wrap(f),
+        Module::Form(f) => lto::wrap(&f),
         #[cfg(not(feature = "native-only"))]
         _ => unreachable!(),
     };

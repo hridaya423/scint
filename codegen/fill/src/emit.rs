@@ -393,7 +393,9 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
     let bodies: Vec<std::sync::Mutex<Body>> = funcs.iter_mut().map(|f| std::sync::Mutex::new(std::mem::take(&mut f.body))).collect();
     drop(funcs);
     let codes: Vec<std::sync::OnceLock<Result<Code<B::Reloc>, String>>> = unit.functions.iter().map(|_| Default::default()).collect();
-    opt::team::each(&mut crew, jobs.len(), |next| {
+    let _checked = opt::team::each(&mut crew, jobs.len(), |next| {
+        #[cfg(feature = "check")]
+        let mut passed = 0usize;
         let (mut lanes, mut bundle, mut sides, mut sink, mut down, mut alike) = (opt::lanes::Lanes::default(), opt::bundle::Bundle::default(), opt::sides::Sides::default(), opt::sink::Sink::default(), opt::down::Down::default(), opt::alike::Alike::default());
         let off = form::switch("OFF").unwrap_or_default();
         let on = |n: &str| !off.split(',').any(|x| x == n);
@@ -443,7 +445,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
                     let made = machine.compile(&body, &near, &unit.symbols[f.sym as usize].name);
                     #[cfg(feature = "check")]
                     if checks != Checks::None && made.is_ok() {
-                        crate::CHECKED[(checks == Checks::Cheap) as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        passed += 1;
                     }
                     made
                 }};
@@ -515,8 +517,16 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, optimize: bo
             let made = made.map(|c| Code { begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue, body, tables });
             let _ = codes[jobs[j]].set(made);
         }
+        #[cfg(feature = "check")]
+        { passed }
     });
     drop(crew);
+    #[cfg(feature = "check")]
+    if checks != Checks::None {
+        let mut counts = crate::CHECKED.get();
+        counts[(checks == Checks::Cheap) as usize] += _checked.into_iter().sum::<usize>();
+        crate::CHECKED.set(counts);
+    }
     spent[1] = t.elapsed();
     if let Some(c) = &mut cost {
         c.lap(1);
@@ -973,7 +983,11 @@ impl<'a> Debug<'a> {
             let next = k + self.found[k..to].iter().take_while(|f| f.1 == n).count();
             let v = &self.unit.variables[n as usize];
             let place = self.place(k, next);
-            out.push(Variable { name: v.name.as_str().into(), ty: v.ty, argument: v.argument != 0, file: self.files[v.scope as usize].unwrap_or(0), line: v.line, place, block });
+            #[cfg(feature = "native-only")]
+            let name = self.unit.variable_names[n as usize];
+            #[cfg(not(feature = "native-only"))]
+            let name = v.name.as_str().into();
+            out.push(Variable { name, ty: v.ty, argument: v.argument != 0, file: self.files[v.scope as usize].unwrap_or(0), line: v.line, place, block });
             k = next;
         }
     }

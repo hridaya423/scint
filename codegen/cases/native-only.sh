@@ -69,3 +69,11 @@ for flag in --emit=llvm-ir -Copt-level=z -Clto=fat -Ctarget-cpu=native; do
 done
 test ! -f unsupported.ll
 test ! -f unsupported
+printf 'core::arch::global_asm!("nop"); fn main() {}\n' >global.rs
+if native global.rs >out 2>diagnostics; then
+    echo "Unexpected success with global assembly" >&2
+    exit 1
+fi
+grep -q 'native-only Scint cannot emit .*assembly outside of functions' diagnostics
+if grep -Eq 'internal compiler error|panicked' diagnostics; then exit 1; fi
+test ! -f global

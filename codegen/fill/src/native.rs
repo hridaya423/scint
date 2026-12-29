@@ -66,7 +66,9 @@ pub(super) fn compile(tcx: TyCtxt<'_>, name: Symbol) -> (ModuleCodegen<Module>, 
     let (module, _) = tcx.dep_graph.with_task(unit.codegen_dep_node(tcx), tcx, || {
         unit_module(tcx, unit).unwrap_or_else(|why| tcx.dcx().fatal(format!("native-only Scint cannot emit {name}: {why}")))
     }, None);
-    log(name.as_str(), unit.items().len(), "ours");
+    if !matches!(module, Module::Native { .. }) {
+        log(name.as_str(), unit.items().len(), "ours");
+    }
     (ModuleCodegen::new_regular(name.to_string(), module), start.elapsed().as_nanos() as u64)
 }
 
