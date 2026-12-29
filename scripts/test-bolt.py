@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="bolt profiles ") as dir
     bad = subprocess.run([*command, "import time; time.sleep(60)"], capture_output=True, timeout=10)
     assert bad.returncode and b"Malformed" in bad.stderr, bad.stderr
     assert len(list(profiles.iterdir())) == 32 and not result.exists()
-    assert len(list(parts.iterdir())) == 1
+    assert list(parts.iterdir()) == [parts / "p.0.partial"]
     for file in parts.iterdir():
         file.unlink()
     for file in profiles.iterdir():
@@ -40,4 +40,8 @@ with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="bolt profiles ") as dir
     (profiles / "profile.9000000.fdata").write_bytes(record)
     failure = subprocess.run([*command, "raise SystemExit(7)"], capture_output=True, timeout=10)
     assert failure.returncode and not result.exists()
+    (profiles / "profile.9000000.fdata").write_bytes(b"\0" * 4096)
+    truncated = subprocess.run([*command, "pass"], capture_output=True, timeout=10)
+    assert truncated.returncode and b"Malformed" in truncated.stderr
+    assert not result.exists() and (root / "merged.fdata.partial").exists()
 print("BOLT profile merge, corruption, empty input and interrupted training passed")

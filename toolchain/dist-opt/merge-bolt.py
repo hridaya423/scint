@@ -15,11 +15,13 @@ def train(work, merge, command):
     levels = [[]]
 
     def combine(inputs, dest):
-        with dest.open("xb") as output:
+        partial = dest.with_suffix(dest.suffix + ".partial")
+        with partial.open("xb") as output:
             subprocess.run([merge, *inputs], stdout=output, check=True)
             os.fsync(output.fileno())
             if not output.tell():
                 raise ValueError(f"Empty BOLT profile {dest}")
+        partial.rename(dest)
         for file in inputs:
             file.unlink()
 
@@ -47,7 +49,8 @@ def train(work, merge, command):
                 continue
             levels[0] = files[:batch]
             level = 0
-            while len(levels[level]) == batch:
+            # Partial sums are much larger than individual profiles.
+            while len(levels[level]) == (batch if level == 0 else 5):
                 dest = parts / f"p.{index}"
                 index += 1
                 combine(levels[level], dest)
@@ -63,7 +66,11 @@ def train(work, merge, command):
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)
-            process.wait()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
 
 
 if __name__ == "__main__":
