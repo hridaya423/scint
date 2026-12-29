@@ -140,7 +140,10 @@ impl Writer for MachWriter {
         Err("a kept variable on arm64-darwin".into())
     }
 
-    fn function(&mut self, sym: Self::Sym, name: &str, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String> {
+    fn function(&mut self, sym: Self::Sym, name: &str, section: Option<&str>, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String> {
+        if section.is_some() {
+            return Err("a function in a section of its own on arm64-darwin".into());
+        }
         if !frame.is_empty() {
             return Err("a changing frame on arm64-darwin".into());
         }

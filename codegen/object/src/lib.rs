@@ -299,8 +299,16 @@ impl Object {
     }
 
     pub fn function(&mut self, f: &Function) {
-        let name = self.name(&[".rela.text.", f.name]);
-        self.share_name(f.sym, name + 11);
+        self.function_in(f, None)
+    }
+    pub fn function_in(&mut self, f: &Function, section: Option<&str>) {
+        let (name, symbol) = if let Some(section) = section {
+            (self.name(&[".rela", section]), self.name(&[f.name]))
+        } else {
+            let name = self.name(&[".rela.text.", f.name]);
+            (name, name + 11)
+        };
+        self.share_name(f.sym, symbol);
         let text = self.section(name, PROGBITS, ALLOC | EXEC, f.align as u64, f.code, f.rels);
         self.define(f.sym, 2, text, f.code.len() as u64);
         let start = self.section_symbol(text);

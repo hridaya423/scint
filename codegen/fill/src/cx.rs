@@ -75,6 +75,7 @@ pub struct Named {
 pub struct Function {
     pub sym: u32,
     pub align: u32,
+    pub section: Option<Box<str>>,
     pub scope: Option<u32>,
     pub body: Result<Body, String>,
     pub wish: opt::inline::Wish,
@@ -193,6 +194,7 @@ pub struct Cx<'tcx> {
     pub assembly: Assembly,
     /// Functions that the source wants at a multiple of more than 16 bytes.
     pub aligned: RefCell<FxHashMap<u32, u32>>,
+    pub sections: FxHashMap<u32, Box<str>>,
     /// Functions that may use AVX.
     pub wish: RefCell<FxHashMap<u32, opt::inline::Wish>>,
     pub avx: RefCell<rustc_data_structures::fx::FxHashSet<u32>>,
@@ -276,6 +278,7 @@ impl<'tcx> Cx<'tcx> {
             variables: Default::default(),
             assembly: Assembly::default(),
             aligned: Default::default(),
+            sections: Default::default(),
             wish: Default::default(),
             avx: Default::default(),
             needs: Default::default(),
@@ -572,7 +575,8 @@ impl<'tcx> Cx<'tcx> {
             })) => 64,
             _ => 16,
         });
-        self.done.borrow_mut().push(Function { sym, align, scope: f.scope, body, wish: self.wish.borrow().get(&sym).copied().unwrap_or_default() });
+        let section = self.sections.get(&sym).cloned();
+        self.done.borrow_mut().push(Function { sym, align, section, scope: f.scope, body, wish: self.wish.borrow().get(&sym).copied().unwrap_or_default() });
     }
 
     fn registers_of(&self, t: T, how: How, out: &mut Vec<Arg>) -> Result<(), &'static str> {
@@ -1233,8 +1237,12 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
             };
             self.wish.borrow_mut().insert(s, wish);
         }
-        if attrs.link_section.is_some() {
-            self.llvm.set(Some("a function in a section of its own"));
+        if let Some(section) = attrs.link_section {
+            if cfg!(all(feature = "native-only", target_os = "linux")) {
+                self.sections.insert(s, section.as_str().into());
+            } else {
+                self.llvm.set(Some("a function in a section of its own"));
+            }
         }
         if !attrs.foreign_item_symbol_aliases.is_empty() {
             self.llvm.set(Some("a function with several names"));

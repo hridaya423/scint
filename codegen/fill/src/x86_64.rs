@@ -141,12 +141,21 @@ impl Writer for Object {
         Object::keep(self, section);
         Ok(())
     }
-    fn function(&mut self, sym: Self::Sym, name: &str, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String> {
+    fn function(&mut self, sym: Self::Sym, name: &str, section: Option<&str>, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String> {
         let (routine, lines, blocks, variables, pieces, places): (Option<u32>, &[Line], &[Block], &[Variable], &[(u32, u32)], &[u8]) = match &debug {
             Some(d) => (d.routine, d.lines, d.blocks, d.variables, d.pieces, d.places),
             None => (None, &[], &[], &[], &[], &[]),
         };
-        Object::function(self, &Finished { sym, name, routine, code, align, rels, calls, frame, lines, blocks, variables, pieces, places });
+        let f = Finished { sym, name, routine, code, align, rels, calls, frame, lines, blocks, variables, pieces, places };
+        #[cfg(not(windows))]
+        Object::function_in(self, &f, section);
+        #[cfg(windows)]
+        {
+            if section.is_some() {
+                return Err("a function in a section of its own on Windows".into());
+            }
+            Object::function(self, &f);
+        }
         Ok(())
     }
     fn reloc(&self, at: u32, sym: Self::Sym, add: i64, fix: Fix, code: &[u8]) -> Result<Self::OutReloc, String> {

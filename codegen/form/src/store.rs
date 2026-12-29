@@ -5,11 +5,11 @@
 use crate::*;
 use std::collections::HashMap;
 
-const MAGIC: u32 = u32::from_le_bytes(*b"SFU2");
+const MAGIC: u32 = u32::from_le_bytes(*b"SFU3");
 /// Magic, stamp, options, symbols, then (start, length) for names, debug data and a native object.
 const HEAD: usize = 12;
-/// name start and length, kind and home and flags, align, start and length of the content, summary
-const ENTRY: usize = 10;
+/// Name start and length, kind and home and flags, alignment, content start and length, section length.
+const ENTRY: usize = 7;
 
 names! {
     What { Function = "function", Data = "data", Thread = "thread" }
@@ -57,8 +57,7 @@ pub struct Symbol<'a> {
     pub flags: u16,
     /// In bytes; 0 means the usual.
     pub align: u32,
-    /// Belongs to the inliner, which writes it when the library is compiled. The store does not look at it.
-    pub summary: [u32; 4],
+    pub section: Option<&'a str>,
 }
 
 /// The content of a static or constant.
@@ -88,8 +87,9 @@ impl Writer {
     pub fn symbol(&mut self, s: &Symbol) -> u32 {
         let at = self.names.len() as u32;
         self.names.extend_from_slice(s.name.as_bytes());
-        let [a, b, c, d] = s.summary;
-        self.entries.extend([at, s.name.len() as u32, s.what as u32 | (s.home as u32) << 8 | (s.flags as u32) << 16, s.align, 0, 0, a, b, c, d]);
+        let section = s.section.unwrap_or_default();
+        self.names.extend_from_slice(section.as_bytes());
+        self.entries.extend([at, s.name.len() as u32, s.what as u32 | (s.home as u32) << 8 | (s.flags as u32) << 16, s.align, 0, 0, section.len() as u32]);
         (self.entries.len() / ENTRY) as u32 - 1
     }
     fn content(&mut self, sym: u32, from: usize) {
@@ -220,9 +220,11 @@ impl<'a> Reader<'a> {
         Words(&self.all[(HEAD + sym as usize * ENTRY) * 4..]).some()
     }
     pub fn symbol(&self, sym: u32) -> Result<Symbol<'a>, String> {
-        let [at, n, bits, align, _, _, a, b, c, d] = self.entry(sym)?;
-        let name = self.names.get(at as usize..at as usize + n as usize).ok_or("a unit has a wrong name")?;
-        Ok(Symbol { name, what: one(What::ALL, bits & 255)?, home: one(Home::ALL, bits >> 8 & 255)?, flags: (bits >> 16) as u16, align, summary: [a, b, c, d] })
+        let [at, n, bits, align, _, _, size] = self.entry(sym)?;
+        let end = at as usize + n as usize;
+        let name = self.names.get(at as usize..end).ok_or("a unit has a wrong name")?;
+        let section = if size == 0 { None } else { Some(self.names.get(end..end + size as usize).ok_or("invalid section name")?) };
+        Ok(Symbol { name, what: one(What::ALL, bits & 255)?, home: one(Home::ALL, bits >> 8 & 255)?, flags: (bits >> 16) as u16, align, section })
     }
     fn content(&self, sym: u32) -> Result<Words<'a>, String> {
         let [_, _, _, _, at, n, ..] = self.entry(sym)?;
@@ -400,7 +402,7 @@ mod tests {
     use crate::random::{Rng, runnable};
 
     fn sym<'a>(name: &'a str, what: What, home: Home, flags: u16) -> Symbol<'a> {
-        Symbol { name, what, home, flags, align: 0, summary: [1, 2, 3, u32::MAX] }
+        Symbol { name, what, home, flags, align: 0, section: (what == What::Function).then_some(".text.test") }
     }
     fn calls(to: &[u32]) -> Body {
         Body { syms: to.iter().map(|s| Sym::Global(*s as u64)).collect(), ..Body::default() }

@@ -94,7 +94,7 @@ pub(crate) trait Writer {
     fn data(&mut self, sym: Self::Sym, name: &str, place: Where, align: u32, bytes: &[u8], size: u64, rels: &[Self::OutReloc]) -> Result<Self::Section, String>;
     fn data_in(&mut self, sym: Self::Sym, name: &str, section: &str, writable: bool, align: u32, bytes: &[u8], rels: &[Self::OutReloc]) -> Result<Self::Section, String>;
     fn keep(&mut self, section: Self::Section) -> Result<(), String>;
-    fn function(&mut self, sym: Self::Sym, name: &str, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String>;
+    fn function(&mut self, sym: Self::Sym, name: &str, section: Option<&str>, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String>;
     fn reloc(&self, at: u32, sym: Self::Sym, add: i64, fix: Fix, code: &[u8]) -> Result<Self::OutReloc, String>;
     fn file(&mut self, path: &str) -> u32;
     fn routine(&mut self, r: &Arc<Routine>) -> u32;
@@ -392,7 +392,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     if merge && form::switch("SAME").as_deref() != Ok("0") {
         let any = |f: &opt::unit::Func| matches!(unit.symbols[f.sym as usize].linkage, Some((Linkage::LinkOnceAny | Linkage::WeakAny, _)));
         let all: Vec<_> = (funcs.iter().zip(&alive).zip(&unit.functions))
-            .map(|((n, &alive), f)| crate::same::One { sym: f.sym, align: f.align, body: (alive && !any(n)).then_some(&n.body), shown: !n.hidden, name: &unit.symbols[f.sym as usize].name })
+            .map(|((n, &alive), f)| crate::same::One { sym: f.sym, align: f.align, body: (alive && f.section.is_none() && !any(n)).then_some(&n.body), shown: !n.hidden, name: &unit.symbols[f.sym as usize].name })
             .collect();
         s.same = crate::same::same(&all, unit.symbols.len());
         names_left.extend(all.iter().filter(|f| f.shown && s.same[f.sym as usize] != f.sym).map(|f| f.sym));
@@ -644,7 +644,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
             }
         }
         let debug_out = unit.debug.is_some().then(|| DebugOut { routine, lines: &debug.lines, blocks: &blocks_buf, variables: &variables_buf, pieces: &debug.pieces, places: &debug.places });
-        o.function(sym, name, f.align, code, &rels_buf, &calls_buf, &frame_buf, debug_out)?;
+        o.function(sym, name, f.section.as_deref(), f.align, code, &rels_buf, &calls_buf, &frame_buf, debug_out)?;
     }
     for sym in names_left {
         let (of, reach) = (s.get(&mut o, sym)?, s.reach(sym)?);
@@ -654,7 +654,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
         let sym = s.get(&mut o, r.sym)?;
         frame_buf.clear();
         frame_buf.extend(r.frame.iter().map(|&(at, n)| (at, Change::Size(n))));
-        o.function(sym, &unit.symbols[r.sym as usize].name, 16, &r.code, &[], &[], &frame_buf, None)?;
+        o.function(sym, &unit.symbols[r.sym as usize].name, None, 16, &r.code, &[], &[], &frame_buf, None)?;
     }
     for (sym, g) in &unit.globals {
         let sym = s.get(&mut o, *sym)?;

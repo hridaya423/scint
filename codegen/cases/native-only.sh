@@ -67,6 +67,13 @@ for o in 0 3; do
 done
 objdump -d -Mintel --disassemble=slide avx2 >slide.s
 grep -q 'vpalignr.*ymm' slide.s
+for lto in no thin fat; do
+    native --edition 2024 -O -Clto="$lto" "$cases/sections/main.rs" -o sections
+    ./sections
+    objdump -t sections >symbols
+    grep -E '\.alpha[[:space:]].* first$' symbols
+    grep -E '\.beta[[:space:]].* second$' symbols
+done
 cat >align.rs <<'RS'
 #![feature(fn_align)]
 #[inline(never)]

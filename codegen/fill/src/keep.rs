@@ -51,7 +51,8 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
             Kind::Thread => What::Thread,
         };
         let align = f.map_or(n.data.as_ref().map_or(0, |d| d.align as u32), |f| f.align);
-        w.symbol(&store::Symbol { name: n.name.strip_prefix('\u{1}').unwrap_or(&n.name), what, home, flags, align, summary: [0; 4] });
+        let section = f.and_then(|f| f.section.as_deref());
+        w.symbol(&store::Symbol { name: n.name.strip_prefix('\u{1}').unwrap_or(&n.name), what, home, flags, align, section });
     }
     let mut opt = opt::Opt::default();
     let (broken, checked) = (crate::wrecks("store", unit), std::env::var("FILL_CHECK").as_deref() != Ok("0"));
@@ -121,7 +122,7 @@ pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
             }
             let scope = told[p.unit(id) as usize].place(p.number_in_unit(id), &mut body)?;
             let wish = if has(store::ALWAYS) { Wish::Always } else if has(store::NEVER) { Wish::Never } else if has(store::INLINE) { Wish::Hint } else { Wish::None };
-            u.functions.push(Function { sym: k as u32, align: s.align, scope, body: Ok(body), wish });
+            u.functions.push(Function { sym: k as u32, align: s.align, section: s.section.map(Into::into), scope, body: Ok(body), wish });
         } else if s.home == Home::Form {
             let mut d = p.data(id)?;
             d.places.iter_mut().for_each(|x| x.1 = new[x.1 as usize]);

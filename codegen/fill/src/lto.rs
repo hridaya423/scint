@@ -251,7 +251,7 @@ fn allocator(u: &mut Unit) {
             b.fact_of.resize(b.insts.len(), 0);
         }
         u.symbols[sym].linkage = Some((Linkage::Internal, Visibility::Default));
-        u.functions.push(Function { sym: sym as u32, align: 16, scope: None, body: Ok(b), wish: Wish::None });
+        u.functions.push(Function { sym: sym as u32, align: 16, section: None, scope: None, body: Ok(b), wish: Wish::None });
     }
 }
 
