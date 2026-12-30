@@ -146,12 +146,17 @@ async function standalone(entry, html, name, controller) {
     scripts=controller?`<script type="text/plain" id="flight-engine">${code}</script>`:`<script>${code}</script>`
   }
   if(controller)scripts+=`<script>${await bundleScript(controller)}</script>`
+  if(pages && controller){
+    html=html.replace('src="launch/liftoff.mp4">','><source media="(max-width: 800px)" src="launch/intro.mp4" type="video/mp4"><source src="launch/liftoff.mp4" type="video/mp4">')
+      .replace('<head>', '<head><link rel="preload" as="image" href="/launch/mark.jpg" fetchpriority="high">')
+  }
   const page=html
     .replace(asset,(tag,attr,file)=>{
       if(!pages)return attr+'="'+embed(file)+'"'
+      if (file.endsWith('.png')) file=file.replace('.png','.webp')
       mkdirSync(dirname(output+file),{recursive:true})
       copyFileSync(file,output+file)
-      return tag
+      return attr+'="'+file+'"'
     })
     .replace('{{renderer}}',()=>`<!--${text('node_modules/three/LICENSE')}-->\n${scripts}`)
   writeFileSync(output+name,page)

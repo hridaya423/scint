@@ -36,3 +36,11 @@ for(const url of urls) {
 assert.equal(titles.size,urls.length)
 assert.ok(read('scint-vs-forge.html').includes('2.455 seconds'))
 assert.ok(read('scint-vs-forge.html').includes('<td>65.20</td>'))
+
+const home = read('index.html')
+assert.ok(home.includes('media="(max-width: 800px)" src="launch/intro.mp4"'))
+assert.ok(home.includes('src="launch/liftoff.mp4"'))
+for(const file of ['vehicle/rocket.webp','art/planet.webp','art/vapor-wide.webp']) {
+  assert.ok(home.includes(file))
+  assert.ok(read(file).startsWith('RIFF'))
+}
