@@ -88,6 +88,16 @@ impl<'tcx> Bx<'_, 'tcx> {
             (sym::simd_sub, _) => pick("psubb", "psubw", "psubd", "psubq"),
             (sym::simd_saturating_add, M::I8 | M::I16) => if signed { pick("paddsb", "paddsw", "", "") } else { pick("paddusb", "paddusw", "", "") },
             (sym::simd_saturating_sub, M::I8 | M::I16) => if signed { pick("psubsb", "psubsw", "", "") } else { pick("psubusb", "psubusw", "", "") },
+            (sym::simd_mul, M::I8) => {
+                // In each word, keep the low byte of one product and form the other already shifted by eight.
+                let mask = Val::bits(t, u128::MAX / 0xffff * 0xff);
+                let even = self.vec("pmullw", t, x, y, 0);
+                let even = self.binary(Op::And, even, mask);
+                let hi = self.vec1("psrlw", t, x, 8);
+                let odd = self.vec("pandn", t, mask, y, 0);
+                let odd = self.vec("pmullw", t, hi, odd, 0);
+                return Some(self.binary(Op::Or, even, odd));
+            }
             (sym::simd_mul, M::I16) => "pmullw",
             (sym::simd_mul, M::I32) if self.has(Needs::Sse41) => "pmulld",
             (sym::simd_mul, M::I32) => {
@@ -466,6 +476,20 @@ impl<'tcx> Bx<'_, 'tcx> {
                 Some(self.from_vectors(t, &made))
             }
             sym::simd_cast | sym::simd_as => self.cast(ty, x, t),
+            sym::simd_fabs if matches!(lane, M::F32 | M::F64) => {
+                let bits = lane.bytes() * 8;
+                let mask = Val::bits(T::Int(bits), (1 << (bits - 1)) - 1);
+                self.each(t, x, x, |b, t, x, _| {
+                    let mask = b.splat(mask, t);
+                    Some(b.binary(Op::And, x, mask))
+                })
+            }
+            sym::simd_floor | sym::simd_ceil | sym::simd_trunc | sym::simd_round_ties_even
+                if matches!(lane, M::F32 | M::F64) && self.has(Needs::Sse41) => {
+                let mode = match name { sym::simd_floor => 1, sym::simd_ceil => 2, sym::simd_trunc => 3, _ => 0 };
+                let op = if lane == M::F32 { "roundps" } else { "roundpd" };
+                self.each(t, x, x, |b, t, x, _| Some(b.vec1(op, t, x, mode | 8)))
+            }
             sym::simd_fsqrt => self.each(t, x, x, |b, t, x, _| Some(b.vec1(if lane == M::F32 { "sqrtps" } else { "sqrtpd" }, t, x, 0))),
             sym::simd_reduce_or | sym::simd_reduce_and if lane == M::I64 => {
                 let mut all = vec![];

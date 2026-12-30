@@ -269,7 +269,7 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
                         if !self.plain() && let Some(which) = self.numbers(arg(2)) && let Some(v) = self.shuffle_bytes(arg(0), arg(1), &which, to) {
                             return IntrinsicResult::Operand(OperandValue::Immediate(v));
                         }
-                        if self.plain() && let Some(v) = self.lane_by_lane(name, args, layout) {
+                        if (self.plain() || cfg!(feature = "native-only")) && let Some(v) = self.lane_by_lane(name, args, layout) {
                             return IntrinsicResult::Operand(v);
                         }
                         self.refuse("a shuffle");
@@ -305,7 +305,7 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
                 if !self.plain() && name.as_str().starts_with("simd_") && let Some(v) = self.fast(name, args, layout) {
                     return IntrinsicResult::Operand(OperandValue::Immediate(v));
                 }
-                if self.plain() && name.as_str().starts_with("simd_") && let Some(v) = self.lane_by_lane(name, args, layout) {
+                if (self.plain() || cfg!(feature = "native-only")) && name.as_str().starts_with("simd_") && let Some(v) = self.lane_by_lane(name, args, layout) {
                     return IntrinsicResult::Operand(v);
                 }
                 if self.tcx.intrinsic(instance.def_id()).is_none_or(|i| i.must_be_overridden) {

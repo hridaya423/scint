@@ -48,7 +48,10 @@ for tot in (128,256):
                 for f in (None,'avx2'): fn([v,v],f'u{n}',f'simd_bitmask(simd_eq::<_,{m}>(a0,a1))',f,1)
             if n==4 or n==2: fn([v,v],'u8',f'simd_bitmask(simd_eq::<_,{m}>(a0,a1))',None,1)
             if w==32 : fn([V('i32',n)],V('f32',n),'simd_cast(a0)')
-        else: fn([v],v,'simd_fsqrt(a0)')
+        else:
+            for op in ['fsqrt','fabs','floor','ceil','trunc','round','round_ties_even']:
+                for f in [None,'sse4.1']: fn([v],v,f'simd_{op}(a0)',f)
+            fn([v,v,v],v,'simd_fma(a0,a1,a2)')
         pats=[]
         for q in range(120):
             kind=r.randrange(12); N=2*n; L=128//w

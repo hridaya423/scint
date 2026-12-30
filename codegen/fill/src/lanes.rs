@@ -1,5 +1,5 @@
 //! Vector intrinsics lane by lane: the operands go to memory, each lane is a value like any other, and the result is read back whole.
-//! Slow, but complete, so it is for programs without optimization. What has an instruction of its own is in `intrinsic.rs`.
+//! Used without optimization and when the standalone backend has no matching vector instruction.
 use rustc_codegen_ssa::common::{IntPredicate, RealPredicate};
 use rustc_codegen_ssa::mir::operand::{OperandRef, OperandValue};
 use rustc_codegen_ssa::mir::place::PlaceRef;
@@ -239,7 +239,7 @@ impl<'tcx> Bx<'_, 'tcx> {
             sym::simd_shuffle if is(0) && is(1) => {
                 let which = self.numbers(args[2].immediate())?;
                 let (x, y) = (self.spill(&args[0]), self.spill(&args[1]));
-                if which.len() as u64 != to.n {
+                if which.len() as u64 != to.n || which.iter().any(|&w| w as u64 >= x.n + y.n) {
                     return None;
                 }
                 for (k, w) in which.into_iter().enumerate() {
@@ -258,7 +258,7 @@ impl<'tcx> Bx<'_, 'tcx> {
                     self.put_lane(&to, k, r);
                 }
             }
-            sym::simd_select_bitmask if matches!(args[0].layout.backend_repr, rustc_abi::BackendRepr::Scalar(_)) => {
+            sym::simd_select_bitmask if to.n <= 64 && matches!(args[0].layout.backend_repr, rustc_abi::BackendRepr::Scalar(_)) => {
                 let m = self.intcast(args[0].immediate(), T::I64, false);
                 let (x, y) = (self.spill(&args[1]), self.spill(&args[2]));
                 for k in 0..to.n {
