@@ -19,8 +19,8 @@ PATCH = HERE.parent / "patches/v1/native/standalone-linux.patch"
 HOST = "x86_64-unknown-linux-gnu"
 VERSION = "1.100.0"
 RUST = "fcb495d4281481c2f9fc34d69f61f0107e4df9af"
-# Only the Cargo gitlink changed. The bootstrap std still requires RUST above.
-RUST_CHECKOUT = "75db3d728b16c0811367f1f87b43e97ad43faae9"
+# The bootstrap standard library still requires the earlier Scint compiler above.
+RUST_CHECKOUT = "52b4d1010ac721d86596435535f2adc70a562850"
 CARGO = "4115f5f83e8d1fc04cd9f5208d0a4360a4d54ac4"
 TRAIN = ("mini-redis", "serde", "heapless")
 

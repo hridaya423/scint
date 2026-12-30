@@ -43929,7 +43929,7 @@ index 009608d7eee31d4566ab2cb756054aa27ab78716..4d5724ad03614bb85d4e3ed3015b04f1
  use rustc_lint_defs::builtin::{RUST_2021_PRELUDE_COLLISIONS, RUST_2024_PRELUDE_COLLISIONS};
  use rustc_middle::ty::{self, Ty, TyCtxt};
 diff --git a/compiler/rustc_hir_typeck/src/method/probe.rs b/compiler/rustc_hir_typeck/src/method/probe.rs
-index 4e204e1dc76eb612d8ab83b2f03063837b6e1fd2..929cb0042fc4f1cb1086a1d3ff611f4ac0607329 100644
+index 4e204e1dc76eb612d8ab83b2f03063837b6e1fd2..fb5c7873c9d737c4fcd509c619aa0871c7603b95 100644
 --- a/compiler/rustc_hir_typeck/src/method/probe.rs
 +++ b/compiler/rustc_hir_typeck/src/method/probe.rs
 @@ -1849,7 +1849,7 @@ impl<'tcx> Pick<'tcx> {
@@ -43941,7 +43941,148 @@ index 4e204e1dc76eb612d8ab83b2f03063837b6e1fd2..929cb0042fc4f1cb1086a1d3ff611f4a
              kind: _,
              import_ids: _,
              autoderefs: _,
-@@ -2060,7 +2060,7 @@ fn consider_probe(
+@@ -1996,6 +1996,128 @@ impl<'a, 'tcx> ProbeContext<'a, 'tcx> {
+         }
+     }
+ 
++    fn disjoint_inherent_receiver(
++        &self,
++        receiver: Ty<'tcx>,
++        candidate: &Candidate<'tcx>,
++        impl_id: DefId,
++    ) -> bool {
++        if cfg!(debug_assertions)
++            || self.next_trait_solver()
++            || self.tcx.next_trait_solver_globally()
++            || self.disable_trait_solver_fast_paths()
++            || self.obligation_inspector.get().is_some()
++            || self.self_ty_override.is_some()
++            || receiver.has_non_region_infer()
++            || receiver.has_aliases()
++            || receiver.references_error()
++        {
++            return false;
++        }
++        let tcx = self.tcx;
++        let generics = tcx.generics_of(impl_id);
++        if generics.parent.is_some() {
++            return false;
++        }
++        let impl_ty = tcx.type_of(impl_id).skip_binder();
++        if impl_ty.references_error() || impl_ty.has_non_region_infer() || impl_ty.has_aliases() {
++            return false;
++        }
++        let (receiver, pattern, invariant) = if self.mode == Mode::MethodCall && candidate.item.is_fn() {
++            let method = candidate.item.def_id;
++            let sig = tcx.fn_sig(method).skip_binder();
++            let method_generics = tcx.generics_of(method);
++            if sig.references_error()
++                || sig.bound_vars().iter().any(|k| !matches!(k, ty::BoundVariableKind::Region(_)))
++            {
++                return false;
++            }
++            let sig = sig.skip_binder();
++            let Some(&pattern) = sig.inputs().first() else { return false };
++            if method_generics.parent != Some(impl_id)
++                || method_generics.parent_count != generics.count()
++                || pattern.has_aliases()
++                || pattern.references_error()
++                || pattern.has_non_region_infer()
++            {
++                return false;
++            }
++
++            match (*receiver.kind(), *pattern.kind()) {
++                (ty::Adt(..), ty::Ref(..)) | (ty::Ref(..), ty::Adt(..)) => return true,
++                (ty::Ref(_, _, a), ty::Ref(_, _, b)) if a != b => return true,
++                (ty::Adt(..), ty::Adt(..)) => (receiver, pattern, false),
++                (ty::Ref(a, x, m), ty::Ref(b, y, _))
++                    if a == tcx.lifetimes.re_erased
++                        && (b == a || matches!(b.kind(), ty::ReBound(ty::BoundVarIndexKind::Bound(ty::INNERMOST), _))) =>
++                {
++                    // xform_method_sig erases the bound region. Relating
++                    // these two erased regions introduces no constraint.
++                    (x, y, m == ty::Mutability::Mut)
++                }
++                _ => return false,
++            }
++        } else if self.mode == Mode::Path {
++            (receiver, impl_ty, true)
++        } else {
++            return false;
++        };
++
++        // Compare only the first unequal projection under an unchanged
++        // prefix. No previous unification can have occurred.
++        if let ty::Adt(a, args_a) = *receiver.kind()
++            && let ty::Adt(b, args_b) = *pattern.kind()
++            && a == b
++            && let Some(ty_a) = args_a.first().and_then(|arg| arg.as_type())
++            && let Some(ty_b) = args_b.first().and_then(|arg| arg.as_type())
++            && let ty::Dynamic(bounds_a, _) = *ty_a.kind()
++            && let ty::Dynamic(bounds_b, _) = *ty_b.kind()
++            && !ty_b.has_param()
++            && !ty_a.has_bound_vars()
++            && !ty_b.has_bound_vars()
++            && bounds_a.len() == bounds_b.len()
++            && let Some((x, y)) = bounds_a.iter().zip(bounds_b).find(|(x, y)| x != y)
++        {
++            let checks_first_arg = || {
++                invariant || tcx.variances_of(a.did()).first().is_some_and(|&v| v != ty::Bivariant)
++            };
++            let (mut lhs, mut rhs) = match (x.skip_binder(), y.skip_binder()) {
++                (ty::ExistentialPredicate::Trait(x), ty::ExistentialPredicate::Trait(y)) => {
++                    return x.def_id != y.def_id && checks_first_arg();
++                }
++                (ty::ExistentialPredicate::Projection(x), ty::ExistentialPredicate::Projection(y))
++                    if x.def_id == y.def_id =>
++                {
++                    let (Some(lhs), Some(rhs)) = (x.term.as_type(), y.term.as_type()) else {
++                        return false;
++                    };
++                    (lhs, rhs)
++                }
++                _ => return false,
++            };
++            // The term is related before the projection arguments. Descend
++            // through matching nominal types only along an identical prefix.
++            for _ in 0..12 {
++                match (lhs.kind(), rhs.kind()) {
++                    (ty::Adt(x, _), ty::Adt(y, _)) if x != y => return checks_first_arg(),
++                    (ty::Adt(_, ax), ty::Adt(_, bx)) => {
++                        let Some((x, y)) = ax.iter().zip(bx.iter()).find(|(x, y)| x != y) else {
++                            return false;
++                        };
++                        let (Some(x), Some(y)) = (x.as_type(), y.as_type()) else { return false };
++                        (lhs, rhs) = (x, y);
++                    }
++                    (ty::Dynamic(x, _), ty::Dynamic(y, _)) => {
++                        // Object bounds are related before object lifetimes.
++                        return x.principal_def_id() != y.principal_def_id() && checks_first_arg();
++                    }
++                    _ => return false,
++                }
++            }
++        }
++        false
++    }
++
+     fn consider_probe(
+         &self,
+         self_ty: Ty<'tcx>,
+@@ -2003,6 +2125,11 @@ impl<'a, 'tcx> ProbeContext<'a, 'tcx> {
+         probe: &Candidate<'tcx>,
+         possibly_unsatisfied_predicates: &mut UnsatisfiedPredicates<'tcx>,
+     ) -> ProbeResult {
++        if let InherentImplCandidate { impl_def_id, .. } = probe.kind
++            && self.disjoint_inherent_receiver(self_ty, probe, impl_def_id)
++        {
++            return ProbeResult::NoMatch;
++        }
+         self.probe(|snapshot| {
+             let outer_universe = self.universe();
+ 
+@@ -2060,7 +2187,7 @@ impl<'a, 'tcx> ProbeContext<'a, 'tcx> {
                          |idx, span| {
                              let code = ObligationCauseCode::WhereClauseInExpr(
                                  impl_def_id,
@@ -45848,6 +45989,92 @@ index 341ea9a70dbc715076e4f6fb2fa1fc3fa600a7bb..e7a3bc872c4233eb18996246c3d8f970
      #[inline]
      pub fn at<'a>(
          &'a self,
+diff --git a/compiler/rustc_infer/src/infer/canonical/query_response.rs b/compiler/rustc_infer/src/infer/canonical/query_response.rs
+index 3a245a5b25759c6278fab8540c53cf6f51b5516b..e50802e30176c78e56b8125d61ba93a830969428 100644
+--- a/compiler/rustc_infer/src/infer/canonical/query_response.rs
++++ b/compiler/rustc_infer/src/infer/canonical/query_response.rs
+@@ -325,10 +325,63 @@ impl<'tcx> InferCtxt<'tcx> {
+             }
+         }
+ 
+-        // ...also include the other query region constraints from the query.
++        let value = self.instantiate_nll_output(
++            query_response,
++            &result_args,
++            output_query_region_constraints,
++        );
++        Ok(InferOk { value, obligations })
++    }
++
++    /// Replays a root-region identity response without creating inference variables.
++    /// Such a response equates every input with itself and has no opaque type to define.
++    pub fn try_instantiate_region_identity<R>(
++        &self,
++        original_values: &OriginalQueryValues<'tcx>,
++        query_response: CanonicalQueryResponse<'tcx, R>,
++        output_query_region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<R>
++    where
++        R: TypeFoldable<TyCtxt<'tcx>>,
++    {
++        use rustc_middle::ty::TypeVisitableExt as _;
++
++        let response = &query_response.value;
++        let values = &original_values.var_values;
++        if query_response.max_universe != ty::UniverseIndex::ROOT
++            || query_response.var_kinds.len() != values.len()
++            || response.var_values.len() != values.len()
++            || !response.opaque_types.is_empty()
++            || !query_response.var_kinds.iter().all(|k| {
++                matches!(k, CanonicalVarKind::Region(ty::UniverseIndex::ROOT))
++            })
++            || !values.iter().all(|v| matches!(v.kind(), GenericArgKind::Lifetime(_)))
++            || !response.var_values.is_identity()
++        {
++            return None;
++        }
++        if response.region_constraints.is_empty()
++            && !response.value.has_type_flags(ty::TypeFlags::HAS_CANONICAL_BOUND)
++        {
++            return Some(response.value.clone());
++        }
++
++        let args = CanonicalVarValues { var_values: self.tcx.mk_args(values) };
++        Some(self.instantiate_nll_output(query_response, &args, output_query_region_constraints))
++    }
++
++    fn instantiate_nll_output<R>(
++        &self,
++        query_response: &Canonical<'tcx, QueryResponse<'tcx, R>>,
++        result_args: &CanonicalVarValues<'tcx>,
++        output_query_region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> R
++    where
++        R: TypeFoldable<TyCtxt<'tcx>>,
++    {
+         output_query_region_constraints.constraints.extend(
+             query_response.value.region_constraints.constraints.iter().filter_map(|&r_c| {
+-                let r_c = instantiate_value(self.tcx, &result_args, r_c);
++                let r_c = instantiate_value(self.tcx, result_args, r_c);
+ 
+                 // Screen out `'a: 'a` or `'a == 'a` cases.
+                 if r_c.constraint.is_trivial() { None } else { Some(r_c) }
+@@ -344,13 +397,10 @@ impl<'tcx> InferCtxt<'tcx> {
+                 .region_constraints
+                 .assumptions
+                 .iter()
+-                .map(|&r_c| instantiate_value(self.tcx, &result_args, r_c)),
++                .map(|&r_c| instantiate_value(self.tcx, result_args, r_c)),
+         );
+ 
+-        let user_result: R =
+-            query_response.instantiate_projected(self.tcx, &result_args, |q_r| q_r.value.clone());
+-
+-        Ok(InferOk { value: user_result, obligations })
++        query_response.instantiate_projected(self.tcx, result_args, |q_r| q_r.value.clone())
+     }
+ 
+     /// Given the original values and the (canonicalized) result from
 diff --git a/compiler/rustc_infer/src/infer/freshen.rs b/compiler/rustc_infer/src/infer/freshen.rs
 index 2d4b17d426290490acdc21634f6076d0b266a58d..191d60e04985ec6a6f07d45a6a07e447a1a67f23 100644
 --- a/compiler/rustc_infer/src/infer/freshen.rs
@@ -46396,6 +46623,31 @@ index 904ae6e12ea9f895c5bf2e0ae83bb5d9917a4224..e704be6490b05d4e0f23caf144141252
      }
  
      fn fold_const(&mut self, ct: Const<'tcx>) -> Const<'tcx> {
+diff --git a/compiler/rustc_infer/src/traits/project.rs b/compiler/rustc_infer/src/traits/project.rs
+index 9dd35b6de308012abe7cb1745c760a188a4d710e..5c1cbe6f0ac1951f74f973474a18eeb05bfea88a 100644
+--- a/compiler/rustc_infer/src/traits/project.rs
++++ b/compiler/rustc_infer/src/traits/project.rs
+@@ -149,6 +149,20 @@ impl<'tcx> ProjectionCache<'_, 'tcx> {
+         self.map().clear();
+     }
+ 
++    /// A successful lookup that would add no obligations during normalization.
++    #[inline]
++    pub fn normalized_without_obligations(
++        &mut self,
++        key: ProjectionCacheKey<'tcx>,
++    ) -> Option<ty::Term<'tcx>> {
++        match self.map().get(&key) {
++            Some(ProjectionCacheEntry::NormalizedTerm { ty, .. }) if ty.obligations.is_empty() => {
++                Some(ty.value)
++            }
++            _ => None,
++        }
++    }
++
+     /// Try to start normalize `key`; returns an error if
+     /// normalization already occurred (this error corresponds to a
+     /// cache hit, so it's actually a good thing).
 diff --git a/compiler/rustc_infer/src/traits/util.rs b/compiler/rustc_infer/src/traits/util.rs
 index 0380488caf96f8409914374c3675718797336299..4bb486eab00787fa7a91f5329dd4a6974e634061 100644
 --- a/compiler/rustc_infer/src/traits/util.rs
@@ -88916,10 +89168,10 @@ index aae323ae1671fc583e0730fec497193686dc64e2..b29cbbda8fecb0ef6037c7507e2f792a
                      &self.selcx,
                      ty::Binder::dummy(host_obligation.predicate.trait_ref.args),
 diff --git a/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs b/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs
-index 286de7bed0db8d7cf9c2720fbb7e44d4b41af9d9..d8e7fbe06c141dd61a0cdee0c2724764298ad506 100644
+index 286de7bed0db8d7cf9c2720fbb7e44d4b41af9d9..85a8c599b967cb20d36e1d15ea457382e1f7ba1e 100644
 --- a/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs
 +++ b/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs
-@@ -6,7 +6,9 @@
+@@ -6,7 +6,9 @@ use rustc_infer::traits::query::OutlivesBound;
  use rustc_infer::traits::query::type_op::ImpliedOutlivesBounds;
  use rustc_middle::traits::ObligationCause;
  use rustc_middle::ty::outlives::{Component, push_outlives_components};
@@ -88930,8 +89182,11 @@ index 286de7bed0db8d7cf9c2720fbb7e44d4b41af9d9..d8e7fbe06c141dd61a0cdee0c2724764
  use rustc_span::def_id::CRATE_DEF_ID;
  use rustc_span::{DUMMY_SP, Span, sym};
  use smallvec::{SmallVec, smallvec};
-@@ -20,17 +22,10 @@ impl<'tcx> QueryTypeOp<'tcx> for ImpliedOutlivesBounds<'tcx> {
+@@ -18,19 +20,13 @@ use crate::traits::{ObligationCtxt, wf};
+ // FIXME(#160491): Remove this once the new implied bounds impl is through FCP.
+ impl<'tcx> QueryTypeOp<'tcx> for ImpliedOutlivesBounds<'tcx> {
      type QueryResponse = Vec<OutlivesBound<'tcx>>;
++    const REGION_IDENTITY_REPLAY: bool = true;
  
      fn try_fast_path(
 -        _tcx: TyCtxt<'tcx>,
@@ -88950,7 +89205,7 @@ index 286de7bed0db8d7cf9c2720fbb7e44d4b41af9d9..d8e7fbe06c141dd61a0cdee0c2724764
      }
  
      fn perform_query(
-@@ -41,6 +36,34 @@ fn perform_query(
+@@ -41,6 +37,34 @@ impl<'tcx> QueryTypeOp<'tcx> for ImpliedOutlivesBounds<'tcx> {
      }
  }
  
@@ -89329,10 +89584,19 @@ index 651c872cd9072ea94411a5f8ad43db3d112d15d2..f8d242ba8899fad2e7a61379504dbec0
      // Next trait solver performs operations locally, and normalize goals should resolve vars.
      let value = infcx.deeply_resolve_ignoring_regions(value);
 diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs
-index 250579a2b064a454a86a90cf6c7a08f34a3f67a4..84f1d2a5f4adab953e0f900e9885be0e8188b6c0 100644
+index 250579a2b064a454a86a90cf6c7a08f34a3f67a4..1abc346e0976157e98a094ec11345eae6c1f0284 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs
 +++ b/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs
-@@ -22,7 +22,7 @@
+@@ -4,7 +4,7 @@ use rustc_errors::ErrorGuaranteed;
+ use rustc_hir::def_id::LocalDefId;
+ use rustc_infer::traits::PredicateObligations;
+ use rustc_middle::traits::query::NoSolution;
+-use rustc_middle::ty::{ParamEnvAnd, TyCtxt, TypeFoldable};
++use rustc_middle::ty::{ParamEnvAnd, TyCtxt, TypeFoldable, TypeVisitableExt};
+ use rustc_span::Span;
+ 
+ use crate::infer::canonical::{
+@@ -22,7 +22,7 @@ pub mod prove_predicate;
  
  pub use rustc_middle::traits::query::type_op::*;
  
@@ -89341,7 +89605,18 @@ index 250579a2b064a454a86a90cf6c7a08f34a3f67a4..84f1d2a5f4adab953e0f900e9885be0e
  
  /// "Type ops" are used in NLL to perform some particular action and
  /// extract out the resulting region constraints (or an error if it
-@@ -83,6 +83,7 @@ fn perform_query(
+@@ -64,6 +64,10 @@ pub struct TypeOpOutput<'tcx, Op: TypeOp<'tcx>> {
+ pub trait QueryTypeOp<'tcx>: fmt::Debug + Copy + TypeFoldable<TyCtxt<'tcx>> + 'tcx {
+     type QueryResponse: TypeFoldable<TyCtxt<'tcx>>;
+ 
++    /// The operation uses the default `fully_perform_into` and is safe to
++    /// canonicalize outside an inference snapshot on region-only inputs.
++    const REGION_IDENTITY_REPLAY: bool = false;
++
+     /// Give query the option for a simple fast path that never
+     /// actually hits the tcx cache lookup etc. Return `Some(r)` with
+     /// a final result or `None` to do the full path.
+@@ -83,6 +87,7 @@ pub trait QueryTypeOp<'tcx>: fmt::Debug + Copy + TypeFoldable<TyCtxt<'tcx>> + 't
          canonicalized: CanonicalQueryInput<'tcx, ParamEnvAnd<'tcx, Self>>,
      ) -> Result<CanonicalQueryResponse<'tcx, Self::QueryResponse>, NoSolution>;
  
@@ -89349,7 +89624,7 @@ index 250579a2b064a454a86a90cf6c7a08f34a3f67a4..84f1d2a5f4adab953e0f900e9885be0e
      fn fully_perform_into(
          query_key: ParamEnvAnd<'tcx, Self>,
          infcx: &InferCtxt<'tcx>,
-@@ -97,12 +98,6 @@ fn fully_perform_into(
+@@ -97,12 +102,6 @@ pub trait QueryTypeOp<'tcx>: fmt::Debug + Copy + TypeFoldable<TyCtxt<'tcx>> + 't
          ),
          NoSolution,
      > {
@@ -89362,7 +89637,7 @@ index 250579a2b064a454a86a90cf6c7a08f34a3f67a4..84f1d2a5f4adab953e0f900e9885be0e
          let mut canonical_var_values = OriginalQueryValues::default();
          let old_param_env = query_key.param_env;
          let canonical_self = infcx.canonicalize_query(query_key, &mut canonical_var_values);
-@@ -134,6 +129,18 @@ fn fully_perform(
+@@ -134,8 +133,53 @@ where
          root_def_id: LocalDefId,
          span: Span,
      ) -> Result<TypeOpOutput<'tcx, Self>, ErrorGuaranteed> {
@@ -89380,7 +89655,104 @@ index 250579a2b064a454a86a90cf6c7a08f34a3f67a4..84f1d2a5f4adab953e0f900e9885be0e
 +
          let mut error_info = None;
          let mut region_constraints = QueryRegionConstraints::default();
++        // With no type or const inference, canonicalization renumbers
++        // free regions. The query sees only the canonical key and TyCtxt.
++        let prepared = if !cfg!(debug_assertions)
++            && Q::REGION_IDENTITY_REPLAY
++            && !infcx.disable_trait_solver_fast_paths()
++            && !infcx.next_trait_solver()
++            && !infcx.tcx.next_trait_solver_globally()
++            && infcx.obligation_inspector.get().is_none()
++            && !self.has_non_region_infer()
++            && infcx.region_state_is_empty()
++        {
++            let mut inputs = OriginalQueryValues::default();
++            let key = infcx.canonicalize_query(self, &mut inputs);
++            let result = Q::perform_query(infcx.tcx, key);
++            if let Ok(response) = &result
++                && let Some(value) = infcx.try_instantiate_region_identity(
++                    &inputs,
++                    response,
++                    &mut region_constraints,
++                )
++            {
++                let output = infcx.deeply_resolve_ignoring_regions(value);
++                let constraints = if region_constraints.is_empty() {
++                    None
++                } else {
++                    Some(&*infcx.tcx.arena.alloc(region_constraints))
++                };
++                return Ok(TypeOpOutput { output, constraints, error_info: Some(key) });
++            }
++            Some((inputs, key, result))
++        } else {
++            None
++        };
  
+         // HACK(type_alias_impl_trait): When moving an opaque type to hidden type mapping from the query to the current inferctxt,
+         // we sometimes end up with `Opaque<'a> = Opaque<'b>` instead of an actual hidden type. In that case we don't register a
+@@ -143,9 +187,22 @@ where
+         // collecting region constraints via `region_constraints`.
+         let (mut output, _) =
+             scrape_region_constraints(infcx, root_def_id, "fully_perform", span, |ocx| {
+-                let (output, ei, obligations, _) =
+-                    Q::fully_perform_into(self, infcx, &mut region_constraints, span)?;
+-                error_info = ei;
++                let Some((inputs, key, result)) = prepared else {
++                    let (output, ei, obligations, _) =
++                        Q::fully_perform_into(self, infcx, &mut region_constraints, span)?;
++                    error_info = ei;
++                    ocx.register_obligations(obligations);
++                    return Ok(output);
++                };
++                let InferOk { value: output, obligations } = infcx
++                    .instantiate_nll_query_response_and_region_obligations(
++                        &ObligationCause::dummy_with_span(span),
++                        self.param_env,
++                        &inputs,
++                        result?,
++                        &mut region_constraints,
++                    )?;
++                error_info = Some(key);
+ 
+                 ocx.register_obligations(obligations);
+                 Ok(output)
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs
+index 66a2d44699634dac4d4fd6aeea7a9220224eecc2..dc95dd58ca9a8b539f0248184fc8d586d50454e9 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs
+@@ -11,6 +11,7 @@ where
+     T: Normalizable<'tcx> + 'tcx,
+ {
+     type QueryResponse = T;
++    const REGION_IDENTITY_REPLAY: bool = true;
+ 
+     fn try_fast_path(_tcx: TyCtxt<'tcx>, key: &ParamEnvAnd<'tcx, Self>) -> Option<T> {
+         if !key.value.value.skip_normalization().has_aliases() {
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs
+index fd06dd4403c12da02009110ac296cdf6b557f52a..4aca9df4b05007cfe1889e409634b1d550c23998 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs
+@@ -7,6 +7,7 @@ use crate::traits::query::type_op::DropckOutlives;
+ 
+ impl<'tcx> super::QueryTypeOp<'tcx> for DropckOutlives<'tcx> {
+     type QueryResponse = DropckOutlivesResult<'tcx>;
++    const REGION_IDENTITY_REPLAY: bool = true;
+ 
+     fn try_fast_path(
+         tcx: TyCtxt<'tcx>,
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs
+index 5dedd9af40561fb7d807dedb95d9cfc490e523c0..81d5fc9548666138f1b4e5177528d83a31728053 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs
+@@ -9,6 +9,7 @@ use crate::traits::{ObligationCtxt, sizedness_fast_path};
+ 
+ impl<'tcx> super::QueryTypeOp<'tcx> for ProvePredicate<'tcx> {
+     type QueryResponse = ();
++    const REGION_IDENTITY_REPLAY: bool = true;
+ 
+     fn try_fast_path(
+         tcx: TyCtxt<'tcx>,
 diff --git a/compiler/rustc_trait_selection/src/traits/select/candidate_assembly.rs b/compiler/rustc_trait_selection/src/traits/select/candidate_assembly.rs
 index 9ebfb4d5ecda0d8b2518625b3f2abce5103938f2..da0f68b2f9cf5d463a15d900c88a25ff0d50c7ec 100644
 --- a/compiler/rustc_trait_selection/src/traits/select/candidate_assembly.rs
@@ -89406,11 +89778,105 @@ index 9ebfb4d5ecda0d8b2518625b3f2abce5103938f2..da0f68b2f9cf5d463a15d900c88a25ff
              let ty::ClauseKind::Trait(pred) = clause.kind().skip_binder() else { continue };
              if fn_ptr_trait != pred.trait_ref.def_id {
                  continue;
+diff --git a/compiler/rustc_trait_selection/src/traits/select/confirmation.rs b/compiler/rustc_trait_selection/src/traits/select/confirmation.rs
+index 81517955181ee7c1c616a5f360b9d2dc3bcf2906..ada47ce5de384f0349680488c604b69f34995f8f 100644
+--- a/compiler/rustc_trait_selection/src/traits/select/confirmation.rs
++++ b/compiler/rustc_trait_selection/src/traits/select/confirmation.rs
+@@ -14,7 +14,7 @@ use rustc_infer::infer::{BoundRegionConversionTime, DefineOpaqueTypes, InferOk};
+ use rustc_infer::traits::ObligationCauseCode;
+ use rustc_middle::traits::{BuiltinImplSource, SignatureMismatchData};
+ use rustc_middle::ty::{
+-    self, GenericArgsRef, Region, SizedTraitKind, Ty, TyCtxt, Unnormalized, Upcast,
++    self, GenericArgsRef, Region, SizedTraitKind, Ty, TyCtxt, TypeVisitableExt, Unnormalized, Upcast,
+ };
+ use rustc_span::def_id::DefId;
+ use rustc_span::{bug, span_bug};
+@@ -549,7 +549,7 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
+             nested.push(obligation.with(tcx, normalized_supertrait));
+         }
+ 
+-        let assoc_types: Vec<_> = tcx
++        let assoc_types: smallvec::SmallVec<[_; 8]> = tcx
+             .associated_items(trait_predicate.def_id())
+             .in_definition_order()
+             // Associated types that require `Self: Sized` do not show up in the built-in
+@@ -572,13 +572,70 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
+             // This maybe belongs in wf, but that can't (doesn't) handle
+             // higher-ranked things.
+             // Prevent, e.g., `dyn Iterator<Item = str>`.
++            let args = trait_predicate.trait_ref.args;
++            let direct = !cfg!(debug_assertions)
++                && args.len() == 1
++                && !args.has_aliases()
++                && !args.has_non_region_infer()
++                && !args.has_bound_vars()
++                && !args.references_error()
++                && self.infcx.obligation_inspector.get().is_none()
++                && !self.infcx.disable_trait_solver_fast_paths();
++            let mut known_projection = None;
+             for bound in self.tcx().item_bounds(assoc_type).transpose_iter() {
++                // For a unary bound on exactly <Self as Trait>::Assoc, the
++                // projection is the only term to substitute and normalize.
++                // Use the normal projection path with the same cause and depth.
++                if direct
++                    && bound.skip_binder().kind().bound_vars().is_empty()
++                    && let ty::ClauseKind::Trait(pred) = bound.skip_binder().kind().skip_binder()
++                    && pred.trait_ref.args.len() == 1
++                    && let ty::Alias(ty::IsRigid::No, data) = *pred.self_ty().kind()
++                    && let ty::Projection { def_id } = data.kind
++                    && def_id == assoc_type
++                    && data.args.len() == 1
++                    && let ty::Param(param) = data.args.type_at(0).kind()
++                    && param.index == 0
++                {
++                    let ty = if let Some(ty) = known_projection {
++                        ty
++                    } else {
++                        let projection = ty::AliasTerm::new_from_args(
++                            tcx,
++                            ty::AliasTermKind::ProjectionTy { def_id },
++                            args,
++                        );
++                        let key = crate::traits::ProjectionCacheKey::new(
++                            projection,
++                            obligation.param_env,
++                        );
++                        // The direct projection is already resolved. Adjacent unary
++                        // bounds only build predicates between cache hits, so the
++                        // environment, projection and inference state are unchanged.
++                        known_projection = self.infcx.inner.borrow_mut().projection_cache()
++                            .normalized_without_obligations(key);
++                        known_projection.unwrap_or_else(|| {
++                            crate::traits::project::normalize_projection_term(
++                                self,
++                                obligation.param_env,
++                                projection,
++                                obligation.cause.clone(),
++                                obligation.recursion_depth + 1,
++                                &mut nested,
++                            )
++                        })
++                    };
++                    let bound = pred.with_replaced_self_ty(tcx, ty.expect_type());
++                    nested.push(obligation.with(tcx, bound));
++                    continue;
++                }
++                known_projection = None;
+                 let normalized_bound = normalize_with_depth_to(
+                     self,
+                     obligation.param_env,
+                     obligation.cause.clone(),
+                     obligation.recursion_depth + 1,
+-                    bound.instantiate(tcx, trait_predicate.trait_ref.args),
++                    tcx.instantiate_clause(bound, trait_predicate.trait_ref.args),
+                     &mut nested,
+                 );
+                 nested.push(obligation.with(tcx, normalized_bound));
 diff --git a/compiler/rustc_trait_selection/src/traits/select/mod.rs b/compiler/rustc_trait_selection/src/traits/select/mod.rs
-index 4846d75339cd61e1119ad83bc4d6f28134e5158d..39cdf8d3d27cfee6ff62a69b162f3159d171ca2e 100644
+index 4846d75339cd61e1119ad83bc4d6f28134e5158d..2c87a5bc6c7cbf3d8e2b16b5ddb2ee25aa02de94 100644
 --- a/compiler/rustc_trait_selection/src/traits/select/mod.rs
 +++ b/compiler/rustc_trait_selection/src/traits/select/mod.rs
-@@ -441,22 +441,19 @@ fn candidate_from_obligation_no_cache<'o>(
+@@ -441,22 +441,19 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
  
          // Winnow, but record the exact outcome of evaluation, which
          // is needed for specialization. Propagate overflow if it occurs.
@@ -89445,7 +89911,7 @@ index 4846d75339cd61e1119ad83bc4d6f28134e5158d..39cdf8d3d27cfee6ff62a69b162f3159
  
          debug!(?stack, ?candidates, "{} potentially applicable candidates", candidates.len());
          // If there are *NO* candidates, then there are no impls --
-@@ -1344,7 +1341,7 @@ fn insert_evaluation_cache(
+@@ -1344,7 +1341,7 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
          if self.can_use_global_caches(param_env, trait_pred) {
              debug!(?trait_pred, ?result, "insert_evaluation_cache global");
              // This may overwrite the cache with the same value
@@ -89454,7 +89920,7 @@ index 4846d75339cd61e1119ad83bc4d6f28134e5158d..39cdf8d3d27cfee6ff62a69b162f3159
                  (infcx.typing_env(param_env), trait_pred),
                  dep_node,
                  result,
-@@ -1583,8 +1580,7 @@ fn insert_candidate_cache(
+@@ -1583,8 +1580,7 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
                  debug!(?pred, ?candidate, "insert_candidate_cache global");
                  debug_assert!(!candidate.has_infer());
  
@@ -89464,7 +89930,20 @@ index 4846d75339cd61e1119ad83bc4d6f28134e5158d..39cdf8d3d27cfee6ff62a69b162f3159
                      (infcx.typing_env(param_env), pred),
                      dep_node,
                      candidate,
-@@ -1828,7 +1824,7 @@ fn winnow_candidates(
+@@ -1642,7 +1638,11 @@ impl<'cx, 'tcx> SelectionContext<'cx, 'tcx> {
+                 self.tcx().item_self_bounds(def_id)
+             };
+ 
+-            for bound in relevant_bounds.instantiate(self.tcx(), alias_ty.args).skip_norm_wip() {
++            let bounds: smallvec::SmallVec<[_; 4]> = relevant_bounds
++                .transpose_iter()
++                .map(|bound| self.tcx().instantiate_clause(bound, alias_ty.args).skip_norm_wip())
++                .collect();
++            for bound in bounds {
+                 for_each(self, bound, idx, alias_bound_kind)?;
+                 idx += 1;
+             }
+@@ -1828,7 +1828,7 @@ impl<'tcx> SelectionContext<'_, 'tcx> {
              // Otherwise, we may encounter failure later on if inference causes this candidate
              // to not hold, but a where clause would've applied instead.
              if sized_candidate.evaluation.must_apply_modulo_regions() {
@@ -89473,7 +89952,7 @@ index 4846d75339cd61e1119ad83bc4d6f28134e5158d..39cdf8d3d27cfee6ff62a69b162f3159
              } else {
                  return None;
              }
-@@ -2815,11 +2811,12 @@ fn impl_or_trait_obligations(
+@@ -2815,11 +2815,12 @@ impl<'tcx> SelectionContext<'_, 'tcx> {
          // obligation will normalize to `<$0 as Iterator>::Item = $1` and
          // `$1: Copy`, so we must ensure the obligations are emitted in
          // that order.
@@ -89490,7 +89969,7 @@ index 4846d75339cd61e1119ad83bc4d6f28134e5158d..39cdf8d3d27cfee6ff62a69b162f3159
              let cause = if tcx.is_lang_item(parent_trait_pred.def_id(), LangItem::CoerceUnsized) {
                  cause.clone()
              } else {
-@@ -2828,7 +2825,10 @@ fn impl_or_trait_obligations(
+@@ -2828,7 +2829,10 @@ impl<'tcx> SelectionContext<'_, 'tcx> {
                          derived,
                          impl_or_alias_def_id: def_id,
                          impl_def_clause_index: Some(index),
