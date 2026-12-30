@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node build.mjs",
     "build:pages": "node build.mjs --pages",
-    "test": "node qa/fabric.mjs && node qa/render.mjs && node qa/opening.mjs && node qa/lunar.mjs && node qa/plume.mjs && node qa/inspect.mjs"
+    "test": "node qa/fabric.mjs && node qa/disclosures.mjs && node qa/render.mjs && node qa/opening.mjs && node qa/lunar.mjs && node qa/plume.mjs && node qa/inspect.mjs"
   },
   "dependencies": { "three": "0.188.0" },
   "devDependencies": { "esbuild": "0.28.2", "playwright-core": "1.57.0" }

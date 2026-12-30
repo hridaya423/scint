@@ -49,7 +49,10 @@ const race=timings(text('benchmarks/benchmarks.html'),release)
   .replace('{{tasks}}',JSON.stringify(tasks)).replace('{{buttons}}',buttons)
   .replace('{{winner}}',release.winner).replace('{{verdict}}',release.verdict)
   .replace('{{runs}}',release.n).replace('{{firstTime}}',ms(Math.min(release.scint,release.stock)))
+const support = text('src/support.html').trim()
 const source = text('src/flight.html')
+  .replace('{{support}}',support)
+  .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
   .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
 const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
@@ -80,6 +83,7 @@ function bar(label,time,color){
 const row=(label,a,b)=>'<tr><th scope="row">'+label+'</th><td>'+ms(a)+'</td><td>'+ms(b)+'</td></tr>'
 const story=timings(text('src/article.html'),check)
   .replace('{{mark}}',mark)
+  .replace('{{support}}',support)
   .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint v0.1.0',check.scint,'#407eff'))
   .replace('{{samples}}',samples.stock.map((t,i)=>row(i+1,t,samples.scint[i])).join(''))
   .replace('</tbody>','</tbody><tfoot>'+row('Median',check.stock,check.scint)+'</tfoot>')

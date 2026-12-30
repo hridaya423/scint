@@ -1,4 +1,5 @@
 * { box-sizing: border-box }
+html, [data-inline] main { overscroll-behavior-y: none; background: #000 }
 body, h1, h2, p, pre { margin: 0 }
 body { font-family: Flight, system-ui, sans-serif }
 main {
@@ -73,9 +74,12 @@ img { display: block; width: 100%; height: auto }
 header, nav, .signature, footer { display: flex; align-items: center }
 header { padding: 1.85cqw 4.5cqw 0; justify-content: space-between }
 .signature>svg { width: clamp(90px, 9cqw, 156px); height: auto; fill: currentColor }
-nav { gap:2.18cqw; font-size:clamp(13px,1.13cqw,19px); font-weight:530; letter-spacing:-.023em }
+nav { gap:clamp(14px,2.05cqw,40px); font:400 clamp(15px,1.33cqw,22px)/1.15 Pixel,monospace; letter-spacing:-.012em }
+nav svg { width:1em; height:1em; flex:none; shape-rendering:crispEdges }
+.sponsor,.star { gap:.4em }
+.star-count { color:#c1d3f3; font-variant-numeric:tabular-nums }
 nav a { display:inline-flex; align-items:center; justify-content:center; min-height:40px; white-space:nowrap }
-.primary { padding:.59em 1.18em; border-radius:5px; background:var(--paper); color:#020712; font-weight:630 }
+.primary { padding:.59em 1.18em; border-radius:5px; background:var(--paper); color:#020712 }
 .primary:hover {color:white;background:#265aff}
 .pitch {align-self:center;text-align:center;padding:1.15cqw 0 .24cqw}
 h1,h2 {font:400 4.53cqw/1.04 Pixel,monospace;letter-spacing:-.004em;-webkit-text-stroke:.021em}
@@ -96,20 +100,17 @@ button:active{transform:scale(.97)}
 .arriving .pitch {animation:arrival .4s cubic-bezier(.22,.61,.36,1) both}
 .arriving.settled .sun {animation:planet .34s ease-out both}
 @keyframes arrival{from{transform:translateY(8px)}to{transform:none}}
-@keyframes enter{from{transform:translateY(9px)}to{transform:none}}
 @keyframes planet{from{opacity:0}to{opacity:1}}
 .skip {display:none;position:fixed;z-index:11;color:#edf3ff;pointer-events:auto;align-items:center;gap:10px;right:4.5%;top:max(14px,env(safe-area-inset-top),1.95vw);padding:.75em 0;min-height:44px;font-size:clamp(13px,1.05vw,16px);font-weight:480;text-shadow:0 1px 5px #000}
 .launching:not(.arriving) .skip {display:flex}
 .skip:hover{color:#79b6ff}
 #faq{display:grid;grid-template-columns:34% 1fr;gap:6%;margin:0 var(--gutter);padding:clamp(50px,7.4cqw,110px) 0 clamp(22px,3cqw,50px)}
 #faq h2 {margin:0 0 .24em}
-.article-link,details a,.story a:not(.primary,.home){color:#88b5ff;text-decoration:underline;text-decoration-color:#8db5ff66;text-underline-offset:.24em}
-.article-link:hover,details a:hover,.story a:hover{color:white}
+.article-link,details a,.story article a{color:#88b5ff;text-decoration:underline;text-decoration-color:#8db5ff66;text-underline-offset:.24em}
+.article-link:hover,details a:hover,.story article a:hover{color:white}
 .article-link {font-size:clamp(14px,1.26cqw,20px)}
 .questions summary {font-size:clamp(16px,1.66cqw,24px);font-weight:510;letter-spacing:-.033em}
 .questions p {max-width:60ch;line-height:1.62;margin-bottom:1.55em}
-details[open] summary::after{transform:rotate(180deg)}
-details[open] p {animation:enter .21s cubic-bezier(.18,.67,.3,1)}
 .start {
   isolation:isolate; position:relative; margin-top:4cqw;
   padding:clamp(46px,6cqw,110px) var(--gutter) 15cqw;
@@ -127,26 +128,40 @@ details[open] p {animation:enter .21s cubic-bezier(.18,.67,.3,1)}
 details { border-top: 1px solid var(--rule) }
 details:last-child { border-bottom: 1px solid var(--rule) }
 summary {
+  position:relative;
   display: flex;
-  gap:16px;
   align-items: center;
-  justify-content: space-between;
-  padding: .9em 0;
+  padding: .9em 1.7em .9em 0;
   cursor: pointer;
   font-weight: 500;
   list-style: none;
 }
 summary::-webkit-details-marker { display: none }
-summary::after {
-  content: "";
-  flex:none;
-  transition:transform .19s;
-  width:.84em;
-  height: .9em;
-  background: linear-gradient(currentColor 0 0) center/100% 2px no-repeat,
-              linear-gradient(currentColor 0 0) center/2px 100% no-repeat;
+summary::before, summary::after {
+  content:"";
+  position:absolute;
+  right:0;
+  top:calc(50% - 1px);
+  width:.88em;
+  height:2px;
+  background:currentColor;
 }
-details[open] summary::after { background-size: 100% 2px, 0 0 }
+summary::after { transform:rotate(90deg); transition:transform 210ms cubic-bezier(.22,1,.36,1) }
+details[open] summary::after { transform:rotate(0) }
+.answer { display:flow-root; min-height:0; overflow:hidden }
+@supports selector(details::details-content) and (transition-behavior:allow-discrete) {
+  @media (prefers-reduced-motion:no-preference) {
+    details::details-content {
+      display:grid;
+      grid-template-rows:0fr;
+      opacity:0;
+      transition:grid-template-rows 230ms cubic-bezier(.22,.8,.25,1),
+                 opacity 140ms ease-out,
+                 content-visibility 230ms allow-discrete;
+    }
+    details[open]::details-content { grid-template-rows:1fr; opacity:1 }
+  }
+}
 details p { font-size: .89em; margin-bottom: 1em }
 .copy{float:right;margin:7px 8px 0 0;background:#1a2230;color:#cfdefa;border-radius:4px;padding:6px 9px;font-size:12px}
 .copy:hover{background:#293a57}
@@ -168,6 +183,10 @@ footer svg { max-width: 86px }
 footer a { padding-block: .5em }
 
 @media (max-width:800px){
+  nav{gap:1.9cqw}
+  .sponsor span, .star span:first-of-type {display:none}
+  nav .sponsor,nav .star{min-width:30px}
+  nav svg{width:16px;height:16px}
   .pitch{padding:2.8cqw 0 1.9cqw}
   .hero h1{font-size:4.8cqw}
   .pitch p{margin-top:.48em;font-size:max(16px,2.54cqw)}
@@ -180,7 +199,7 @@ footer a { padding-block: .5em }
   .sky{min-height:65cqw;padding-bottom:4cqw}
   header{padding:3cqw 4.4cqw 0}
   .signature>svg{width:19cqw}
-  nav{gap:3cqw;font-size:clamp(11px,3.12cqw,16px)}
+  nav{gap:1.9cqw;font-size:clamp(13px,3.5cqw,17px)}
   .primary{padding:.42em .78em;min-height:34px}
   nav a[href="how-it-works.html"],nav a[href="#how-it-works"]{display:none}
   .hero h1{font-size:9cqw;line-height:1.06}
@@ -198,8 +217,9 @@ footer a { padding-block: .5em }
   footer {padding-block:4cqw}
 }
 @media (max-width:360px) {
-  nav{gap:2.65cqw}
-  .signature>svg{width:17.7cqw}
+  nav{gap:1.3cqw;font-size:clamp(12px,3.65cqw,13px)}
+  .star{gap:.2em}
+  .signature>svg{width:16.5cqw}
   .primary{padding-inline:.55em}
 }
 @media (prefers-reduced-motion:no-preference) {

@@ -7,6 +7,7 @@
 <title>Scint · Faster Rust builds with Cargo</title>
 <meta name="description" content="Compare nine Rust projects on Linux. Try Scint v0.1.0 alongside your usual Cargo toolchain.">
 <style>{{css}}</style>
+<script type="module">{{starsScript}}</script>
 </head>
 <body>
 <main>
@@ -31,7 +32,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
         <nav aria-label="Main">
           <a href="#benchmarks">Benchmarks</a>
           <a href="how-it-works.html">How it works</a>
-          <a href="#faq">FAQ</a>
+          {{support}}
           <a class="primary" href="#get-started">Get started</a>
         </nav>
       </header>
@@ -77,23 +78,33 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
     <div class="questions">
       <details>
         <summary>Do I need to change my project?</summary>
-        <p>Keep your manifest and lockfile. Run <code>cargo +scint-0.1.0 check</code> in your project. Rustup selects Scint for that command only.</p>
+        <div class="answer">
+          <p>Keep your manifest and lockfile. Run <code>cargo +scint-0.1.0 check</code> in your project. Rustup selects Scint for that command only.</p>
+        </div>
       </details>
       <details>
         <summary>Which builds get faster?</summary>
-        <p>Try a clean release build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. See the <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">full results</a>.</p>
+        <div class="answer">
+          <p>Try a clean release build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. See the <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">full results</a>.</p>
+        </div>
       </details>
       <details>
         <summary>Can I use Scint in production?</summary>
-        <p>Use stock Rust for production. v0.1.0 has a new code generator. A program can take less time to build and still run slower. Try your tests, compare the output and <a href="https://github.com/hridaya423/scint/issues">tell us where Scint falls short</a>.</p>
+        <div class="answer">
+          <p>Use stock Rust for production. v0.1.0 has a new code generator. A program can take less time to build and still run slower. Try your tests, compare the output and <a href="https://github.com/hridaya423/scint/issues">tell us where Scint falls short</a>.</p>
+        </div>
       </details>
       <details>
         <summary>Which platforms can I try?</summary>
-        <p>v0.1.0 runs on x86-64 Linux with glibc, including Ubuntu under WSL 2. Native Windows and macOS builds aren’t available for this version.</p>
+        <div class="answer">
+          <p>v0.1.0 runs on x86-64 Linux with glibc, including Ubuntu under WSL 2. Native Windows and macOS builds aren’t available for this version.</p>
+        </div>
       </details>
       <details>
         <summary>How do I switch back?</summary>
-        <p>Leave off <code>+scint-0.1.0</code> to use the toolchain your project normally selects. To remove the local link, run <code>rustup toolchain uninstall scint-0.1.0</code>.</p>
+        <div class="answer">
+          <p>Leave off <code>+scint-0.1.0</code> to use the toolchain your project normally selects. To remove the local link, run <code>rustup toolchain uninstall scint-0.1.0</code>.</p>
+        </div>
       </details>
     </div>
   </section>
@@ -107,15 +118,19 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <p>Install Scint alongside your usual Rust toolchain. Your default stays in place.</p>
       <details name="platform">
         <summary>Linux or WSL 2 · x86-64</summary>
-        <p>You’ll need rustup, curl, a C toolchain, OpenSSL 3 and zlib. Read the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">download v0.1.0</a> and verify it yourself.</p>
-        <pre>curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh</pre>
-        <p>From your project directory, give Scint a fresh target and run your tests.</p>
-        <pre>CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 test</pre>
+        <div class="answer">
+          <p>You’ll need rustup, curl, a C toolchain, OpenSSL 3 and zlib. Read the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">download v0.1.0</a> and verify it yourself.</p>
+          <pre>curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh</pre>
+          <p>From your project directory, give Scint a fresh target and run your tests.</p>
+          <pre>CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 test</pre>
+        </div>
       </details>
       <details name="platform">
         <summary>Verify the download</summary>
-        <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
-        <pre>sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256</pre>
+        <div class="answer">
+          <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
+          <pre>sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256</pre>
+        </div>
       </details>
     </div>
   </section>
@@ -124,6 +139,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <svg aria-hidden="true" viewBox="0 0 65 15"><use href="#scint-mark"/></svg>
     </div>
     <a href="https://github.com/hridaya423/scint">GitHub</a>
+    <a href="#faq">FAQ</a>
     <a href="#top">Back to top</a>
   </footer>
 </div>
