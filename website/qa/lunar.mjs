@@ -80,6 +80,14 @@ try{
     await p.waitForTimeout(550)
     assert.ok(!narrow.equals(await shot('phone-later')),'No wind on mobile')
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390)
+    // The fabric can keep the same pixel size when the ground gets wider.
+    for (const width of [402,425]){
+      await p.setViewportSize({width,height:744})
+      await p.waitForFunction(()=>{
+        const c=document.querySelector('.landscape')
+        return Math.abs(c.width/c.height-c.clientWidth/c.clientHeight)<.01
+      },null,{timeout:3500})
+    }
     assert.deepEqual(errors,[])
     await p.close()
   }

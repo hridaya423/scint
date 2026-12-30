@@ -35,8 +35,10 @@ function tick(now){
   frame=requestAnimationFrame(tick)
 }
 
-let worker
+let worker, terrainSize
 function terrain(width,height,pole){
+  if(terrainSize?.width===width && terrainSize.height===height && terrainSize.pole===pole)return
+  terrainSize={width,height,pole}
   worker?.terminate()
   function finish(bitmap){
     ground.width=width
@@ -56,7 +58,7 @@ function terrain(width,height,pole){
     worker=new Worker(url)
     worker.onmessage=e=>finish(e.data)
     worker.onerror=()=>finish()
-    worker.postMessage({width,height,pole})
+    worker.postMessage(terrainSize)
   }catch{finish()}
   finally{URL.revokeObjectURL(url)}
 }
@@ -66,11 +68,12 @@ function resize(){
   const scale=Math.min(2400/w,Math.max(1.55,devicePixelRatio))
   const gw=Math.round(w*scale),gh=Math.round(h*scale)
   const nextWidth=Math.round(flag.clientWidth*scale),nextHeight=Math.round(flag.clientHeight*scale)
-  if(width===nextWidth && height===nextHeight)return
-  width=nextWidth
-  height=nextHeight
+  if(width!==nextWidth || height!==nextHeight){
+    width=nextWidth
+    height=nextHeight
+    paint()
+  }
   terrain(gw,gh,Math.round((flag.offsetLeft+.021*h)*scale))
-  paint()
 }
 const clamp=x=>Math.max(-1,Math.min(1,x))
 function touch(e){

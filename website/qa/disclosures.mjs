@@ -4,7 +4,7 @@ import {open} from './gpu.mjs'
 
 const browser=await open()
 try {
-  const page=await browser.newPage({viewport:{width:1280,height:800}})
+  const page=await browser.newPage({viewport:{width:1280,height:720}})
   const url=pathToFileURL(process.argv[2] || 'qa/output/liftoff.html').href
   await page.goto(url+'#get-started')
   await page.evaluate(()=>document.fonts.ready)
@@ -32,6 +32,7 @@ try {
   const baseline=await end()
   const opening=await heights(first,[350])
   assert.ok(Math.abs(await end()-baseline)<=1,'Opening the install panel pushed the footer down')
+  assert.ok((await page.locator('#start-title').boundingBox()).y>=8,'Opening the install panel clipped the heading')
   const closed=opening[0],opened=opening.at(-1)
   assert.ok(opened>closed+100)
   const moves=s=>s.filter(x=>x>closed+1 && x<opened-1)

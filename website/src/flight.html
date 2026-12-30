@@ -116,14 +116,14 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
     </div>
     <div class="instructions">
       <h2 id="start-title">Get started</h2>
-      <p>Install Scint alongside your usual Rust toolchain. Your default stays in place.</p>
+      <p>Your usual Rust toolchain stays the default.</p>
       <details name="platform">
         <summary>Linux or WSL 2 · x86-64</summary>
         <div class="answer">
           <p>You’ll need rustup, curl, a C toolchain, OpenSSL 3 and zlib. Read the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">download v0.1.0</a> and verify it yourself.</p>
-          <pre>curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh</pre>
-          <p>From your project directory, give Scint a fresh target and run your tests.</p>
-          <pre>CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 test</pre>
+          <pre>curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install.sh | sh</pre>
+          <p>In your project, run the tests in a fresh target directory.</p>
+          <pre>CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
         </div>
       </details>
       <details name="platform">
