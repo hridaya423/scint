@@ -108,7 +108,7 @@ impl CodegenBackend for Fill {
 
     fn join_codegen(&self, ongoing: Box<dyn Any>, sess: &Session, incr: Option<&IncrCompSession>, _: &OutputFilenames, info: &CrateInfo) -> (CompiledModules, WorkProductMap) {
         let (mut compiled, products) = ongoing.downcast::<OngoingCodegen<Fill>>().unwrap().join(sess, incr, info);
-        if let Some(allocator) = self.allocator.lock().unwrap().take() {
+        if let Some(allocator) = self.allocator.lock().unwrap().module.take() {
             assert!(compiled.allocator_module.replace(allocator).is_none());
         }
         (compiled, products)
@@ -165,12 +165,80 @@ fn lto_name(sess: &Session) -> String {
     format!("{}.lto", sess.opts.crate_name.as_deref().unwrap_or("program"))
 }
 
+#[derive(Default)]
+pub(super) struct Allocator {
+    module: Option<CompiledModule>,
+    pub(super) shims: Vec<(String, Option<String>)>,
+}
+
 #[derive(Clone)]
 pub struct Target {
     stamp: u64,
     name: String,
-    allocator: Arc<Mutex<Option<CompiledModule>>>,
+    allocator: Arc<Mutex<Allocator>>,
     dwarf: Option<Arc<object::Split>>,
+}
+
+impl Target {
+    pub(super) fn prepare(&self, mut unit: Unit) -> Unit {
+        unit.dwarf = self.dwarf.clone();
+        let mut allocator = self.allocator.lock().unwrap();
+        if allocator.module.is_some() {
+            let shims = std::mem::take(&mut allocator.shims);
+            drop(allocator);
+            forward_allocator_calls(&mut unit, shims);
+        }
+        unit
+    }
+}
+
+/// Only direct calls to the jump and return stubs emitted for this link. The stubs themselves
+/// stay in the allocator object for address-taking, other objects and exported symbols.
+fn forward_allocator_calls(unit: &mut Unit, shims: Vec<(String, Option<String>)>) {
+    use form::{Op, Ref, Sym, Ty};
+    use rustc_hir::attrs::Linkage;
+    let mut redirects = Vec::new();
+    for (name, target) in shims {
+        let Some(from) = unit.symbols.iter().position(|s| s.name == name && matches!(s.kind, Kind::Function) && s.linkage.is_none() && !s.weak) else { continue };
+        let to = if let Some(name) = target {
+            let index = if let Some(k) = unit.symbols.iter().position(|s| s.name == name) {
+                let s = &unit.symbols[k];
+                if !matches!(s.kind, Kind::Function) || s.weak || matches!(s.linkage, Some((Linkage::Internal, _))) {
+                    continue;
+                }
+                k
+            } else {
+                unit.symbols.push(Named { name, kind: Kind::Function, linkage: None, weak: false, data: None });
+                unit.symbols.len() - 1
+            };
+            Some(index as u64)
+        } else {
+            None
+        };
+        redirects.push((from as u64, to));
+    }
+    if redirects.is_empty() {
+        return;
+    }
+    for f in &mut unit.functions {
+        let Ok(b) = &mut f.body else { continue };
+        if !b.syms.iter().any(|s| matches!(s, Sym::Global(g) if redirects.iter().any(|(id, _)| id == g))) {
+            continue;
+        }
+        for n in 0..b.insts.len() {
+            let i = b.insts[n];
+            if matches!(i.op, Op::Call | Op::Invoke)
+                && let Some(sym) = opt::inline::direct(b, &i)
+                && let Some(&(_, to)) = redirects.iter().find(|&&(id, _)| id == sym)
+            {
+                if let Some(to) = to {
+                    b.insts[n].a = b.sym(Sym::Global(to));
+                } else if i.op == Op::Call && i.ty == Ty::None && b.list(i.c).is_empty() && b.sig_results(b.sig(&i)).is_empty() {
+                    b.replace(n as u32, Ref::int(0).unwrap());
+                }
+            }
+        }
+    }
 }
 
 fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFactoryFn<Fill>, exported: &[String], rlibs: &[PathBuf], modules: Vec<FatLtoInput<Fill>>) -> CompiledModule {
@@ -186,7 +254,7 @@ fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFacto
                 write_object(cgcx, &module.name, object).unwrap_or_else(|e| fatal(e));
                 beside.push(std::mem::take(object));
                 let allocator = module.into_compiled_module(true, false, false, false, false, &cgcx.output_filenames);
-                if target.allocator.lock().unwrap().replace(allocator).is_some() {
+                if target.allocator.lock().unwrap().module.replace(allocator).is_some() {
                     dcx.fatal("native-only Scint received multiple allocator objects");
                 }
             }
@@ -194,7 +262,7 @@ fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFacto
         }
     }
     let level = cgcx.opt_level;
-    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level, target.dwarf.clone()).unwrap_or_else(|e| fatal(e));
+    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level, &target).unwrap_or_else(|e| fatal(e));
     write_object(cgcx, &target.name, &bytes).unwrap_or_else(|e| fatal(e));
     let separate = write_dwarf(cgcx, &target.name, target.dwarf).unwrap_or_else(|e| fatal(e));
     ModuleCodegen::new_regular(target.name, Module::Object(vec![])).into_compiled_module(true, separate, false, false, false, &cgcx.output_filenames)

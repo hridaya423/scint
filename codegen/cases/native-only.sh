@@ -155,6 +155,46 @@ for tables in yes no; do
         if grep -q 'switch.table' lookup.s; then test "$tables" = yes; else test "$tables" = no; fi
     done
 done
+cat >allocate.rs <<'RS'
+use std::alloc::{alloc, dealloc, Layout};
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn allocate(size: usize) -> *mut u8 {
+    unsafe { alloc(Layout::from_size_align(size, 64).unwrap()) }
+}
+fn main() {
+    unsafe {
+        let p = allocate(std::hint::black_box(37));
+        assert!(!p.is_null() && p.addr() % 64 == 0);
+        dealloc(p, Layout::from_size_align(37, 64).unwrap());
+        assert!(allocate(std::hint::black_box(isize::MAX as usize - 63)).is_null());
+        #[cfg(wrapped)]
+        assert!(allocate(std::hint::black_box(113)).is_null());
+    }
+}
+RS
+native --edition 2024 -O -Clto=off allocate.rs -o identify
+sym=$(nm identify | awk '/__rust_alloc$/ { s=$NF } END { print s }')
+[[ $sym = _R*__rust_alloc ]]
+cat >wrap.c <<EOF
+#include <stddef.h>
+void *__real_$sym(size_t, size_t);
+void *__wrap_$sym(size_t size, size_t align) {
+    return size == 113 && align == 64 ? NULL : __real_$sym(size, align);
+}
+EOF
+cc -c wrap.c -o wrap.o
+for mode in thin fat; do
+    native --edition 2024 -O -Clto="$mode" allocate.rs -o allocate
+    ./allocate
+    objdump -Cd --disassemble=allocate allocate >allocation.s
+    grep -q '<allocate>:' allocation.s
+    if grep -Eq '__rust_no_alloc_shim_is_unstable|__rust_alloc>' allocation.s; then exit 1; fi
+    native --edition 2024 -O -Clto="$mode" --cfg wrapped -Clink-arg=wrap.o -Clink-arg="-Wl,--wrap=$sym" allocate.rs -o wrapped
+    ./wrapped
+    native --edition 2024 -O -Clto="$mode" --crate-name custom "$cases/hostile/13-own-allocator.rs" -o custom
+    ./custom | grep -Eq '^true true 104 \[[1-9][0-9]*, [1-9][0-9]*, [1-9][0-9]*, [1-9][0-9]*\]$'
+done
 native --edition 2024 --crate-type rlib --crate-name l -O "$cases/shipped/lib.rs" -o libdual.rlib
 objdump -h libdual.rlib >sections
 grep -q '[.]text' sections

@@ -3786,7 +3786,17 @@ impl Compiler {
                 let mut cc = cc;
                 // Whether the way to x and to y needs moves, as far as that is known.
                 let mut has = [None; 2];
-                if cc[1].is_none() && y.0 != after {
+                // Keep exit copies off the loop path, including the gap between a compare and its branch.
+                let exit = |to: u32, stay: u32| stay == after
+                    && self.seats.often[to as usize] < self.seats.often[self.block]
+                    && self.seats.often[stay as usize] >= self.seats.often[self.block];
+                let defer = self.tight && self.seated && cc[1].is_none() && (exit(x.0, y.0) || exit(y.0, x.0));
+                if defer {
+                    if y.0 == after {
+                        (x, y) = (y, x);
+                        cc[0] = cc[0].map(Cc::not);
+                    }
+                } else if cc[1].is_none() && y.0 != after {
                     // The side that needs no moves, or that does not follow, is the one to jump to.
                     self.plan(b, x.0, x.1, &[]);
                     let x_moves = !self.moves.is_empty();
@@ -3811,7 +3821,7 @@ impl Compiler {
                     self.plan(b, y.0, y.1, &[]);
                     !self.moves.is_empty()
                 });
-                if self.tight && b.blocks[self.block].cold == 0 && let [Some(c), None] = cc {
+                if !defer && self.tight && b.blocks[self.block].cold == 0 && let [Some(c), None] = cc {
                     // The moves of one way before the condition: then its jump is the condition's, and the other way just follows.
                     let ahead = |s: &Self, way: u32, other: u32| way != after && (other == after || s.bl[way as usize].seen == WRITTEN);
                     let early = if has[0] != Some(false) && ahead(self, x.0, y.0) && self.may_go_ahead(b, x, y) {
@@ -3840,7 +3850,8 @@ impl Compiler {
                         return Ok(());
                     }
                 }
-                let away = if moves { self.asm.label() } else { self.bl[y.0 as usize].label };
+                let away = if defer { self.target(y.0) } else if moves { self.asm.label() } else { self.bl[y.0 as usize].label };
+                let moves = moves && !defer;
                 #[cfg(feature = "check")]
                 let second = |to: (u32, &[u32])| !std::ptr::eq(to.1.as_ptr(), yes.1.as_ptr());
                 #[cfg(feature = "check")]

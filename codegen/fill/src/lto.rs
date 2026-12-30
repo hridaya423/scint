@@ -263,7 +263,7 @@ fn allocator(u: &mut Unit) {
 
 /// The program's object. `own`: forms of the crate itself; `beside`: machine code of LLVM's part and the allocator's functions.
 /// `stock` makes one object of the libraries with bitcode and keeps the names that it is given.
-pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], level: OptLevel, #[cfg(feature = "native-only")] dwarf: Option<std::sync::Arc<object::Split>>, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
+pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], level: OptLevel, #[cfg(feature = "native-only")] target: &crate::native::Target, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
     let start = std::time::Instant::now();
     let files = rlibs.iter().map(|p| std::fs::read(p).map(|b| (p, b)).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
     let (mut forms, mut names, mut read_by_stock) = (vec![], vec!["main"], vec![]);
@@ -344,7 +344,7 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
     roots.dedup();
     let unit = crate::keep::join(&p, &roots)?;
     #[cfg(feature = "native-only")]
-    let unit = crate::Unit { dwarf, ..unit };
+    let unit = target.prepare(unit);
     #[cfg(not(feature = "native-only"))]
     let unit = {
         let mut unit = unit;

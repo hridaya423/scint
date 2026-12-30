@@ -275,7 +275,7 @@ fn partition(p: &mut Providers) {
 #[derive(Clone, Default)]
 struct Fill {
     #[cfg(feature = "native-only")]
-    allocator: std::sync::Arc<Mutex<Option<CompiledModule>>>,
+    allocator: std::sync::Arc<Mutex<native::Allocator>>,
     #[cfg(feature = "native-only")]
     dwarf: Option<std::sync::Arc<object::Split>>,
 }
@@ -396,6 +396,13 @@ impl ExtraBackendMethods for Fill {
         let result = arm64_macho::allocator(&all, reach);
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let result = x86_64::allocator(&all, reach);
+        #[cfg(feature = "native-only")]
+        {
+            let local = !matches!(reach, object::Reach::Global) || tcx.crate_types() == [CrateType::Executable];
+            // A linker wrapper must see the original unresolved reference. A response file can request one too.
+            let wrap = tcx.sess.opts.cg.link_args.iter().any(|arg| arg.contains("-wrap") || arg.contains('@'));
+            self.allocator.lock().unwrap().shims = if local && !wrap { all } else { Vec::new() };
+        }
         match result {
             Ok(o) => Module::Object(o),
             #[cfg(not(feature = "native-only"))]

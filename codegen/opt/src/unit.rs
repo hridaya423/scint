@@ -29,6 +29,8 @@ pub struct Limits {
     pub only: i32,
     /// A caller of this many instructions takes only what makes it smaller.
     pub caller: usize,
+    /// Stop growing a large caller except for small wrappers and mandated inlines.
+    pub growth: usize,
     /// A callee of up to so many times the limit is looked at with the arguments of the call.
     pub look: i32,
     /// Percent on top of the limit: for a callee that is half vectors, and for one that runs a single block.
@@ -53,7 +55,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         let get = |k: &str, d: i32| form::switch(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        Limits { plain: get("INLINE", 50), hint: get("INLINE_HINT", 65), cold: get("INLINE_COLD", 9), only: get("INLINE_ONLY", 100_000), caller: get("INLINE_CALLER", 20_000) as usize, look: get("INLINE_LOOK", 6), vector: get("INLINE_VECTOR", 150), one: get("INLINE_ONE", 50), rounds: get("INLINE_ROUNDS", 4) as u32, threads: get("THREAD_ROUNDS", 2) as u32, loops: get("LOOP_ROUNDS", 3) as u32, upto: get("LOOP_UPTO", i32::MAX) as u32, few: get("INLINE_FEW", 1000) as u32, start: NO, alone: false, checked: true, broken: (NO, "") }
+        Limits { plain: get("INLINE", 50), hint: get("INLINE_HINT", 65), cold: get("INLINE_COLD", 9), only: get("INLINE_ONLY", 100_000), caller: get("INLINE_CALLER", 20_000) as usize, growth: 1024, look: get("INLINE_LOOK", 6), vector: get("INLINE_VECTOR", 150), one: get("INLINE_ONE", 50), rounds: get("INLINE_ROUNDS", 4) as u32, threads: get("THREAD_ROUNDS", 2) as u32, loops: get("LOOP_ROUNDS", 3) as u32, upto: get("LOOP_UPTO", i32::MAX) as u32, few: get("INLINE_FEW", 1000) as u32, start: NO, alone: false, checked: true, broken: (NO, "") }
     }
 }
 
@@ -378,7 +380,7 @@ impl Plan<'_> {
                 // A chain of single calls can put tens of thousands of instructions
                 // on one worker. Keep small wrappers and explicit always-inline calls.
                 let added = d.body.insts.len();
-                if to.wish != Wish::Always && added > 20 && size.saturating_add(added) > 1024 {
+                if to.wish != Wish::Always && added > 20 && size.saturating_add(added) > limits.growth {
                     return None;
                 }
                 let price = d.card.price(b, i, args_of(b, i));
