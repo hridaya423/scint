@@ -552,13 +552,15 @@ pub fn run(o: &mut Opt, funcs: &mut [Func], symbols: usize, pinned: &[u32], limi
     // Large ones first within a level, so that no thread is left with one at the end.
     let mut list: Vec<u32> = order.into_iter().filter(|&f| first[f as usize]).collect();
     list.sort_unstable_by_key(|&f| (level[f as usize], usize::MAX - funcs[f as usize].body.insts.len(), f));
-    let bodies: Vec<Mutex<Body>> = funcs.iter_mut().map(|f| Mutex::new(std::mem::take(&mut f.body))).collect();
-    let done: Vec<OnceLock<Option<Done>>> = first.iter().map(|&f| if f { OnceLock::new() } else { OnceLock::from(None) }).collect();
     // A private function with one call normally disappears into its caller. Inline
     // its callees first, then simplify the combined body with the actual arguments.
+    // Across a CPU feature boundary the call must survive, so finish its callee here.
     let deferred = funcs.iter().enumerate().map(|(i, f)| {
         owner[i] != NO && called[i] == 1 && f.exact && f.wish != Wish::Never && limits.rounds != 0
+            && f.body.needs & !funcs[owner[i] as usize].body.needs == 0
     }).collect();
+    let bodies: Vec<Mutex<Body>> = funcs.iter_mut().map(|f| Mutex::new(std::mem::take(&mut f.body))).collect();
+    let done: Vec<OnceLock<Option<Done>>> = first.iter().map(|&f| if f { OnceLock::new() } else { OnceLock::from(None) }).collect();
     let plan = Plan { funcs, at, calls, level, circles, called, deferred, few, owner, limits, known, done };
     n.scan_ns += t.elapsed().as_nanos() as u64;
 

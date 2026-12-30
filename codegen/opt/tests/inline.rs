@@ -329,13 +329,31 @@ fn only_private_single_calls_can_wait_for_their_caller() {
         // The caller cannot use this function's extra CPU features, so the call survives.
         funcs[2].body.needs = SOME;
         let (alive, count) = opt::unit::run(&mut opt::Opt::default(), &mut funcs, 8, &[4], &Limits::default(), &mut opt::team::Fixed::new(threads), Default::default());
-        assert_eq!(count.deferred, [false, true, true, false, false, false, false]);
+        assert_eq!(count.deferred, [false, true, false, false, false, false, false]);
         assert!(!alive[1] && alive[2] && alive[3] && alive[4]);
         assert_eq!(funcs[0].body.needs, 0);
         assert_eq!(count.failed, 0);
         for f in &funcs {
             verify_final(&f.body).unwrap();
         }
+    }
+}
+
+#[test]
+fn a_private_callee_can_wait_if_its_caller_supports_its_cpu_features() {
+    let _one = ONE.read().unwrap_or_else(|e| e.into_inner());
+    for (needs, defer) in [(0, false), (Needs::Ssse3.bit(), false), (SOME, true), (ALL, true)] {
+        let mut funcs = [
+            Func { sym: 0, body: calls_body(&[1]), wish: Wish::None, exact: true, hidden: false, own: Default::default() },
+            Func { sym: 1, body: calls_body(&[2]), wish: Wish::Hint, exact: true, hidden: true, own: Default::default() },
+        ];
+        funcs[0].body.needs = needs;
+        funcs[1].body.needs = SOME;
+        let (alive, count) = opt::unit::run(&mut opt::Opt::default(), &mut funcs, 3, &[], &Limits::default(), &mut opt::team::Fixed::new(0), Default::default());
+        assert_eq!(count.deferred[1], defer);
+        assert_eq!(alive[1], !defer);
+        assert_eq!(count.failed, 0);
+        verify_final(&funcs[0].body).unwrap();
     }
 }
 
