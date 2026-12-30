@@ -137,6 +137,7 @@ pub struct Compiler {
     /// Where values wait while an edge moves them, and the size of the frame.
     wait: u32,
     total: u32,
+    frame_pointer: bool,
 }
 
 impl Compiler {
@@ -311,9 +312,25 @@ impl Compiler {
 
     fn begin(&mut self, b: &Body) -> Result<(), Refusal> {
         let f = self.total as i32;
-        if f >= 4096 {
+        let flags = b.sigs[0].flags;
+        self.frame_pointer = flags & form::FRAME_POINTER != 0 || flags & form::NON_LEAF_FRAME_POINTER != 0
+            && b.insts.iter().any(|i| match i.op {
+                Op::Call | Op::Invoke | Op::Set | Op::Resume => true,
+                Op::Copy => i.aux & Bits::OVERLAP != 0 || !matches!(Ref(i.c).kind(), Kind::Int(0..=64)),
+                Op::ThreadAddr => i.aux != form::TLS_INITIAL_EXEC,
+                _ => false,
+            });
+        if self.frame_pointer {
+            self.asm.push(RBP);
+            let l = self.here();
+            self.frames.push((l, Frame::Size(16)));
+            self.frames.push((l, Frame::Saved(6, 16)));
+            self.asm.mov_rr(Size::Q, RBP, RSP);
+        }
+        let adjust = f - 8 * self.frame_pointer as i32;
+        if adjust >= 4096 {
             // Every page is touched in order, so that the guard page is not stepped over.
-            self.asm.lea(Size::Q, R11, Mem::at(RSP, -f));
+            self.asm.lea(Size::Q, R11, Mem::at(RSP, -adjust));
             self.asm.mov_rr(Size::Q, R10, RSP);
             let l = self.here();
             self.asm.alu_ri(Alu::Sub, Size::Q, R10, 4096);
@@ -321,7 +338,9 @@ impl Compiler {
             self.asm.alu_rr(Alu::Cmp, Size::Q, R10, R11);
             self.asm.jcc(Cc::A, l);
         }
-        self.asm.alu_ri(Alu::Sub, Size::Q, RSP, f);
+        if adjust != 0 {
+            self.asm.alu_ri(Alu::Sub, Size::Q, RSP, adjust);
+        }
         let l = self.here();
         self.frames.push((l, Frame::Size(f as u32 + 8)));
         let mut all = vec![];
@@ -1039,12 +1058,24 @@ impl Compiler {
                         _ => {}
                     }
                 }
-                self.asm.alu_ri(Alu::Add, Size::Q, RSP, self.total as i32);
+                let adjust = self.total as i32 - 8 * self.frame_pointer as i32;
+                if self.frame_pointer {
+                    let l = self.here();
+                    self.frames.push((l, Frame::Remember));
+                }
+                if adjust != 0 {
+                    self.asm.alu_ri(Alu::Add, Size::Q, RSP, adjust);
+                }
+                if self.frame_pointer {
+                    let l = self.here();
+                    self.frames.push((l, Frame::Size(16)));
+                    self.asm.pop(RBP);
+                }
                 let l = self.here();
                 self.frames.push((l, Frame::Size(8)));
                 self.asm.plain(Plain::Ret);
                 let l = self.here();
-                self.frames.push((l, Frame::Size(self.total + 8)));
+                self.frames.push((l, if self.frame_pointer { Frame::Restore } else { Frame::Size(self.total + 8) }));
             }
             Op::Resume => {
                 self.get(b, u, i.a, RDI);
@@ -1164,5 +1195,33 @@ impl Loads for Asm {
     /// 8 to 64 bits, with zeros above.
     fn extend_or_load(&mut self, s: Size, to: Reg, from: Mem) {
         if s == Size::Q { self.load(s, to, from) } else { self.extend_rm(None, s, to, from) }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn frame_pointer_for_tls_resolver_call() {
+    let mut c = Compiler::default();
+    let mut b = Body::default();
+    let arg = form::Arg { ty: Ty::Ptr, how: How::Plain, align: 0, flags: 0, size: 0 };
+    b.add_sig(Conv::Rust, form::NON_LEAF_FRAME_POINTER, &[], &[arg]);
+    let a = b.sym(Sym::Global(1));
+    b.begin(false, false);
+    let out = b.push(Inst { op: Op::ThreadAddr, ty: Ty::Ptr, aux: 0, a, b: Ref::NONE, c: 0 }, 0);
+    let list = b.add_list(&[out.0]);
+    b.push(Inst { op: Op::Return, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c: list }, 0);
+    b.end();
+    for (model, mode, expected) in [
+        (0, form::NON_LEAF_FRAME_POINTER, true),
+        (form::TLS_INITIAL_EXEC, form::NON_LEAF_FRAME_POINTER, false),
+        (form::TLS_INITIAL_EXEC, form::FRAME_POINTER, true),
+    ] {
+        b.insts[0].aux = model;
+        b.sigs[0].flags = mode;
+        let start = c.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+        let code = &c.asm.code[start as usize..];
+        assert_eq!(code.starts_with(&[0x55, 0x48, 0x89, 0xe5]), expected);
+        assert_eq!(code.ends_with(&[0x5d, 0xc3]), expected);
+        assert_eq!(c.frame.contains(&(1, Frame::Saved(6, 16))), expected);
     }
 }

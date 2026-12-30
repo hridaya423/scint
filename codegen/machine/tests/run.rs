@@ -55,6 +55,7 @@ struct Now {
     len: u64,
     rows: Vec<Row>,
     frame: Vec<(u32, Frame)>,
+    frame_pointer: bool,
     /// What each function outside takes.
     takes: Vec<Vec<What>>,
     wrong: Option<String>,
@@ -91,6 +92,9 @@ fn check_frame(n: &Now, at: *const u64, regs: [u64; 6]) -> Result<(), String> {
     }
     if top % 16 != 0 || rsp % 16 != 0 {
         return Err("the stack is not aligned".into());
+    }
+    if n.frame_pointer && (regs[1] != top - 16 || saved.get(&6) != Some(&16)) {
+        return Err(format!("broken frame chain at {pc:#x}"));
     }
     for (k, (r, want)) in [(3u8, 0x1003), (6, 0x1005), (12, 0x100c), (13, 0x100d), (14, 0x100e), (15, 0x100f)].into_iter().enumerate() {
         let is = saved.get(&r).map_or(regs[k], |&off| read(top - off as u64));
@@ -496,11 +500,11 @@ fn interpreted(b: &Body, shape: &Shape, seed: u64) -> Seen {
     let end = run(b, &given(&shape.own, seed, x, ARGUMENT), &mut memory, &mut outside, 1 << 22).unwrap();
     (end, memory, calls)
 }
-fn executed(room: &Room, c: &Compiler, begin: u32, shape: &Shape, seed: u64) -> Result<Seen, String> {
+fn executed(room: &Room, c: &Compiler, begin: u32, shape: &Shape, seed: u64, frame_pointer: bool) -> Result<Seen, String> {
     let f = room.load(c, begin);
     let (x, mut memory) = input(seed);
     let len = (c.asm.code.len() - begin as usize) as u64;
-    let mut now = Now { calls: vec![], code: f as u64, len, rows: c.rows.clone(), frame: c.frame.clone(), takes: shape.takes.clone(), wrong: None };
+    let mut now = Now { calls: vec![], code: f as u64, len, rows: c.rows.clone(), frame: c.frame.clone(), frame_pointer, takes: shape.takes.clone(), wrong: None };
     unsafe { NOW = &mut now };
     let mut out = [9u64; 11];
     // Bits above a value's width are rubbish, and so is every place that belongs to nobody.
@@ -554,7 +558,8 @@ fn try_one(room: &Room, c: &mut Compiler, b: &Body, shape: &Shape, s: u64) -> Re
     }
     for k in 0..4 {
         let want = interpreted(b, shape, s * 4 + k);
-        let is = executed(room, c, begin, shape, s * 4 + k)?;
+        let fp = b.sigs[0].flags & (form::FRAME_POINTER | form::NON_LEAF_FRAME_POINTER) != 0;
+        let is = executed(room, c, begin, shape, s * 4 + k, fp)?;
         if is.0 != want.0 {
             return Err(format!("input {k}: ends with {:x?} instead of {:x?}", is.0, want.0));
         }
@@ -653,6 +658,23 @@ fn random_bodies_do_what_the_interpreter_does() {
         println!("{n:6} {k}   smallest: {len} instructions, FIRST={seed}");
     }
     assert!(bad.is_empty());
+}
+
+#[test]
+fn forced_frame_chain_survives_register_pressure() {
+    let room = Room::new();
+    let mut c = Compiler::default();
+    for seed in 1..=384 {
+        let mut b = Body::default();
+        let mut rng = Rng(seed * 0x9e37_79b9 + 3);
+        runnable(&mut rng, 160 + seed as usize % 200, &mut b);
+        let shape = widen(&mut rng, &mut b);
+        let flags = b.sigs[0].flags;
+        for mode in [form::FRAME_POINTER, form::NON_LEAF_FRAME_POINTER, 0] {
+            b.sigs[0].flags = flags | mode;
+            try_one(&room, &mut c, &b, &shape, seed).unwrap_or_else(|e| panic!("{seed} {mode}: {e}"));
+        }
+    }
 }
 
 /// Every size, after a call that leaves rubbish in all registers a callee may change.
@@ -2276,7 +2298,7 @@ fn both_ways_at_one_byte() {
         let after = (0..code.len() - 2).filter(|&k| code[k] & 0xf0 == 0x40 && code[k + 1] == 0x8b && code[k + 2] >> 6 < 3).max().map_or(0, |k| k + 4);
         let mut plant = |c: &mut Compiler, k: usize, new: &[u8], what: &str| {
             c.asm.code[k..k + new.len()].copy_from_slice(new);
-            let differs = (0..12).any(|s| !matches!(executed(&room, c, begin, &shape, s), Ok(is) if is == interpreted(&b, &shape, s)));
+            let differs = (0..12).any(|s| !matches!(executed(&room, c, begin, &shape, s, false), Ok(is) if is == interpreted(&b, &shape, s)));
             match (differs, c.check(&b, begin, 0).is_err()) {
                 (true, true) => found += 1,
                 (true, false) => bad.push(format!("{seed}: {what} at {k} is not found: {:02x?}\n{}", &code[begin as usize..], write(&b))),

@@ -197,8 +197,8 @@ fn changed(o: &Options) -> Option<&'static str> {
         }};
     }
     #[cfg(not(all(feature = "native-only", target_os = "linux", target_arch = "x86_64")))]
-    look!(&o.cg, CodegenOptions::default(), jump_tables);
-    look!(&o.cg, CodegenOptions::default(), force_frame_pointers force_unwind_tables no_prepopulate_passes no_redzone no_vectorize_loops no_vectorize_slp profile_sample_use relocation_model remark);
+    look!(&o.cg, CodegenOptions::default(), jump_tables force_frame_pointers);
+    look!(&o.cg, CodegenOptions::default(), force_unwind_tables no_prepopulate_passes no_redzone no_vectorize_loops no_vectorize_slp profile_sample_use relocation_model remark);
     look!(&o.unstable_opts, UnstableOptions::default(),
         annotate_moves autodiff autodiff_post_passes branch_protection cf_protection codegen_emit_retag codegen_source_order debug_info_type_line_numbers debuginfo_compression
         debuginfo_for_profiling direct_access_external_data ehcont_guard embed_source emit_stack_sizes fixed_x18 function_return

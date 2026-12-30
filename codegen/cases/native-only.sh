@@ -155,6 +155,32 @@ for tables in yes no; do
         if grep -q 'switch.table' lookup.s; then test "$tables" = yes; else test "$tables" = no; fi
     done
 done
+cat >frames_main.rs <<'RS'
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let run = |x| frames::parent(5, 2, 3, 4, 6, 7, 8, std::hint::black_box(x));
+    assert!(std::panic::catch_unwind(|| run(0)).is_err());
+    assert_eq!(run(9), (5_u64 ^ 2 ^ 3 ^ 4 ^ 6 ^ 7 ^ 8 ^ 9).rotate_left(13) + 5);
+}
+RS
+for fp in yes non-leaf no; do
+    app=no
+    if [[ $fp == no ]]; then app=yes; fi
+    for conf in 0:off 3:thin 3:fat; do
+        FILL_CHECK=1 native --edition 2024 -Zunstable-options -Copt-level="${conf%:*}" -Cforce-frame-pointers="$fp" --crate-type rlib "$cases/shipped/frames.rs"
+        FILL_CHECK=1 native --edition 2024 -Copt-level="${conf%:*}" -Clto="${conf#*:}" -Cforce-frame-pointers="$app" --extern frames=libframes.rlib frames_main.rs -o frames
+        ./frames
+        for fun in leaf parent; do
+            objdump -d -Mintel --disassemble="$fun" frames >frame.s
+            grep -q "<$fun>:" frame.s
+            if grep -Eq 'mov[[:space:]]+rbp,rsp' frame.s; then
+                [[ $fp == yes || $fp == non-leaf && $fun == parent ]]
+            else
+                [[ $fp == no || $fp == non-leaf && $fun == leaf ]]
+            fi
+        done
+    done
+done
 cat >allocate.rs <<'RS'
 use std::alloc::{alloc, dealloc, Layout};
 #[inline(never)]

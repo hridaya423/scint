@@ -280,6 +280,7 @@ pub struct Compiler {
     touched: Vec<u32>,
     pinned: u32,
     used_kept: u32,
+    ints: u32,
     pub slot_at: Vec<u32>,
     /// Where the function's code ends and its constants and tables begin.
     pub code_end: u32,
@@ -651,6 +652,8 @@ impl Compiler {
 
     fn function(&mut self, b: &Body, u: &Unit, start: u32, relocs: usize) -> Result<u32, Refusal> {
         self.look(b)?;
+        let flags = b.sigs[0].flags;
+        self.ints = if flags & (form::FRAME_POINTER | form::NON_LEAF_FRAME_POINTER) != 0 { INTS & !(1 << RBP.0) } else { INTS };
         self.seated = false;
         self.reserved = 0;
         (self.fresh_flags, self.fresh_sum) = ((NONE, None), NONE);
@@ -687,7 +690,8 @@ impl Compiler {
         if self.tight {
             self.lay_out(b);
         }
-        self.end(start, relocs)
+        let fp = flags & form::FRAME_POINTER != 0 || flags & form::NON_LEAF_FRAME_POINTER != 0 && !self.pads.is_empty();
+        self.end(start, relocs, fp)
     }
 
     // The first walk.
@@ -1313,7 +1317,7 @@ impl Compiler {
     }
     /// A register that is free now, the farthest value leaving for it if need be. `v` is who gets it.
     fn choose(&mut self, b: &Body, float: bool, v: u32, avoid: u32) -> u8 {
-        let all = if float { FLOATS } else { INTS } & !self.pinned & !avoid;
+        let all = if float { FLOATS } else { self.ints } & !self.pinned & !avoid;
         let free = all & self.empty;
         if self.seated && free != 0 {
             let open = free & !self.reserved;
@@ -1401,7 +1405,7 @@ impl Compiler {
             // All 64 bits that the register gets: a -1 of 32 bits is no -1 of 64.
             _ => (Ref::NONE.0, if is_float(t) { number(b, r).unwrap() } else { in_register(number(b, r).unwrap(), t) }),
         };
-        let class = if is_float(t) { FLOATS } else { INTS };
+        let class = if is_float(t) { FLOATS } else { self.ints };
         if let Some(k) = bits(self.remains & class).find(|&k| self.left[k as usize] == what) {
             // It may be in use by this very instruction.
             if self.at[k as usize] == NONE {
@@ -1494,7 +1498,7 @@ impl Compiler {
             return;
         }
         debug_assert!(v != TEMP);
-        let all = if r >= 16 { FLOATS } else { INTS } & !self.pinned & !(1 << r);
+        let all = if r >= 16 { FLOATS } else { self.ints } & !self.pinned & !(1 << r);
         let other = all & self.empty & (!KEPT | self.used_kept);
         let other = if other & !self.reserved != 0 { other & !self.reserved } else { other };
         match (other != 0).then(|| lowest(other)) {
@@ -1785,7 +1789,7 @@ impl Compiler {
                 }
                 let ty = b.insts[p as usize].ty;
                 let from = if k < given.len() { Src::At(Place::Reg(given[k])) } else { self.source(Ref(args[k - given.len()])) };
-                let class = if is_float(ty) { FLOATS } else { INTS };
+                let class = if is_float(ty) { FLOATS } else { self.ints };
                 let reg = match from {
                     Src::At(Place::Reg(r)) if class & !taken & 1 << r != 0 => r,
                     _ => {
@@ -3535,7 +3539,7 @@ impl Compiler {
             if self.is_last(v) || self.v[v as usize].loc.home {
                 continue;
             }
-            let mut free = if r < 16 { KEPT & self.empty } else { 0 };
+            let mut free = if r < 16 { KEPT & self.empty & self.ints } else { 0 };
             if self.seated {
                 let s = self.seat(v);
                 free &= if s == NO { !self.reserved } else if s < 32 { 1 << s } else { 0 };
@@ -4244,12 +4248,16 @@ impl Compiler {
         self.objects = all;
     }
 
-    fn end(&mut self, start: u32, relocs: usize) -> Result<u32, Refusal> {
+    fn end(&mut self, start: u32, relocs: usize, fp: bool) -> Result<u32, Refusal> {
         #[cfg(not(target_os = "windows"))]
         const ORDER: [u8; 6] = [5, 15, 14, 13, 12, 3];
         #[cfg(target_os = "windows")]
         const ORDER: [u8; 8] = [5, 6, 7, 15, 14, 13, 12, 3];
         const DWARF: [u8; 16] = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
+        if fp {
+            debug_assert_eq!(self.used_kept & (1 << RBP.0), 0);
+            self.used_kept |= 1 << RBP.0;
+        }
         let saved = ORDER.into_iter().filter(|r| self.used_kept >> r & 1 == 1);
         let count = saved.clone().count() as u32;
         let leaf = self.pads.is_empty();
@@ -4272,6 +4280,9 @@ impl Compiler {
             far += 8;
             self.frame.push((p.len(), Frame::Size(far)));
             self.frame.push((p.len(), Frame::Saved(DWARF[r as usize], far)));
+            if fp && r == RBP.0 {
+                p.mov_rr(Size::Q, RBP, RSP);
+            }
         }
         #[cfg(target_os = "windows")]
         if size >= 4096 {
@@ -4458,7 +4469,7 @@ fn restore_at_the_start_of_a_merged_tail() {
     c.asm.plain(Plain::Ret);
     c.asm.place(target);
     c.asm.plain(Plain::Ret);
-    let begin = c.end(0, 0).unwrap();
+    let begin = c.end(0, 0, false).unwrap();
     assert_eq!(c.cuts[0].from, after_return);
     let &(at, change) = c.frame.last().unwrap();
     assert_eq!(change, Frame::Restore);

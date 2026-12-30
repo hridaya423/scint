@@ -540,6 +540,16 @@ impl<'tcx> Cx<'tcx> {
             { f.draft.body.needs |= self.target_needs; }
             f.sigs.clear();
             let flags = if self.tcx.sess.opts.cg.jump_tables { s.flags } else { s.flags | form::NO_JUMP_TABLES };
+            #[cfg(all(feature = "native-only", target_os = "linux", target_arch = "x86_64"))]
+            let flags = {
+                use rustc_target::spec::FramePointer;
+                let mut fp = self.tcx.sess.target.frame_pointer;
+                flags | match fp.ratchet(self.tcx.sess.opts.cg.force_frame_pointers) {
+                    FramePointer::Always => form::FRAME_POINTER,
+                    FramePointer::NonLeaf => form::NON_LEAF_FRAME_POINTER,
+                    FramePointer::MayOmit => 0,
+                }
+            };
             let own = f.draft.body.add_sig(s.conv, flags, &s.args, &s.results);
             f.sigs.push((sig, own));
             let first = f.draft.block(false, false);

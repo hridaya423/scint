@@ -336,6 +336,9 @@ pub const NO_UNWIND: u8 = 2;
 pub const NO_RETURN: u8 = 4;
 /// Only on a definition. In LTO, each function keeps its crate's switch lowering policy.
 pub const NO_JUMP_TABLES: u8 = 8;
+/// Definition-local, like NO_JUMP_TABLES. A non-leaf decision depends on the final machine calls.
+pub const FRAME_POINTER: u8 = 16;
+pub const NON_LEAF_FRAME_POINTER: u8 = 32;
 
 /// On `ThreadAddr`, the loader assigns the offset before the program starts.
 pub const TLS_INITIAL_EXEC: u16 = 1;

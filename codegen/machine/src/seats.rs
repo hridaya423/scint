@@ -353,7 +353,7 @@ impl Compiler {
             }
         }
         for c in 0..2 {
-            s.most[k][c] = [INTS, FLOATS][c].count_ones().saturating_sub(top[c]).clamp(LEAST[c], MOST[c]);
+            s.most[k][c] = [self.ints, FLOATS][c].count_ones().saturating_sub(top[c]).clamp(LEAST[c], MOST[c]);
         }
     }
 
@@ -371,7 +371,7 @@ impl Compiler {
         let x = s.known[g as usize];
         let v = self.globals[g as usize];
         let float = is_float(b.insts[v as usize].result());
-        let class = if float { FLOATS } else { INTS };
+        let class = if float { FLOATS } else { self.ints };
         let own = x.block as usize;
         let mut free = class & !s.tail[own];
         for r in bits(s.head[own] & free) {
@@ -470,7 +470,7 @@ impl Compiler {
                 }
             }
             if s >= 32 && wanted >> r & 1 == 1 {
-                let free = if r < 16 { INTS } else { FLOATS } & !KEPT & !wanted & !there & !self.reserved;
+                let free = if r < 16 { self.ints } else { FLOATS } & !KEPT & !wanted & !there & !self.reserved;
                 if free != 0 {
                     wanted |= free & free.wrapping_neg();
                     new[r as usize] = lowest(free);
@@ -559,7 +559,7 @@ impl Compiler {
             let mut reg = self.seat(p);
             if reg == NO {
                 let from = if k < given.len() { Src::At(Place::Reg(given[k])) } else { self.source(Ref(args[k - given.len()])) };
-                let mut free = if is_float(ty) { FLOATS } else { INTS } & !taken & !reserve;
+                let mut free = if is_float(ty) { FLOATS } else { self.ints } & !taken & !reserve;
                 // In a loop also not where the next instruction wants what it reads.
                 let until = if self.seats.often[t] > 1.0 { b.blocks[t].end } else { self.v[p as usize].last };
                 let stays = free & !self.fixed(p, until);
