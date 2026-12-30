@@ -987,6 +987,11 @@ impl Asm {
         self.write(One { bytes: 0xe8, len: 5 });
         self.note(STOP)
     }
+    /// Linux x86-64 stores the thread pointer at FS:0. The linker may relax the add to a constant offset.
+    pub fn thread_addr_initial(&mut self, to: Reg, sym: u32) {
+        self.load(Q, to, Mem::thread(0));
+        self.alu_rm(Alu::Add, Q, to, Mem::sym(sym, Fix::GotTpOff, 0));
+    }
     /// Address of a thread-local variable in rax, through a call. The linker knows these 16 bytes and replaces them in a program.
     pub fn thread_addr(&mut self, sym: u32, get: u32) {
         let at = self.len();

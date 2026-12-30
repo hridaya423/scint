@@ -204,8 +204,14 @@ fn changed(o: &Options) -> Option<&'static str> {
         llvm_plugins llvm_target_feature llvm_time_trace llvm_writable merge_functions min_function_alignment no_generate_arange_section no_unique_section_names offload packed_stack
         panic_in_drop patchable_function_entry plt pointer_authentication print_codegen_stats print_codegen_stats_json print_llvm_passes reg_struct_return regparm
         relax_elf_relocations remark_dir retpoline retpoline_external_thunk small_data_threshold split_dwarf_inlining split_dwarf_kind split_lto_unit src_hash_algorithm
-        stack_protector time_llvm_passes tls_model trap_unreachable tune_cpu use_ctors_section use_sync_unwind verbose_asm verify_llvm_ir
+        stack_protector time_llvm_passes trap_unreachable tune_cpu use_ctors_section use_sync_unwind verbose_asm verify_llvm_ir
         virtual_function_elimination);
+    if let Some(model) = o.unstable_opts.tls_model
+        && !(cfg!(all(feature = "native-only", target_os = "linux", target_arch = "x86_64"))
+            && matches!(model, rustc_target::spec::TlsModel::InitialExec | rustc_target::spec::TlsModel::GeneralDynamic))
+    {
+        return Some("whole crate: the option tls_model");
+    }
     use rustc_target::spec::SplitDebuginfo;
     // Darwin's unpacked DWARF stays in the object. The linker records its location.
     if !cfg!(feature = "native-only") && o.cg.split_debuginfo.is_some_and(|s| s != SplitDebuginfo::Off && !(s == SplitDebuginfo::Unpacked && o.target_triple.tuple() == "aarch64-apple-darwin")) {

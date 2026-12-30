@@ -1689,7 +1689,8 @@ impl StaticBuilderMethods for Bx<'_, '_> {
             return Val::sym(s);
         }
         let s = self.symbol(s);
-        Val::at(T::Ptr, self.emit(Op::ThreadAddr, M::Ptr, 0, s, N, 0))
+        let mode = if self.tcx.sess.tls_model() == rustc_target::spec::TlsModel::InitialExec { form::TLS_INITIAL_EXEC } else { 0 };
+        Val::at(T::Ptr, self.emit(Op::ThreadAddr, M::Ptr, mode, s, N, 0))
     }
 }
 impl<'tcx> CoverageInfoBuilderMethods<'tcx> for Bx<'_, 'tcx> {

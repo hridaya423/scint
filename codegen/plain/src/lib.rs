@@ -850,11 +850,11 @@ impl Compiler {
             Op::ThreadAddr => {
                 let Kind::Sym(k) = i.a.kind() else { return Err("a thread-local variable without a name") };
                 let Sym::Global(g) = b.syms[k as usize] else { return Err("a template") };
-                // The linker knows these 16 bytes and replaces them in a program.
-                let at = self.asm.len();
-                self.asm.code.extend_from_slice(&[0x66, 0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0x66, 0x66, 0x48, 0xe8, 0, 0, 0, 0]);
-                self.asm.relocs.push(Reloc { at: at + 4, sym: g as u32, add: -4, fix: Fix::TlsGd });
-                self.asm.relocs.push(Reloc { at: at + 12, sym: THREAD_GET, add: -4, fix: Fix::Call });
+                if i.aux == form::TLS_INITIAL_EXEC {
+                    self.asm.thread_addr_initial(RAX, g as u32);
+                } else {
+                    self.asm.thread_addr(g as u32, THREAD_GET);
+                }
                 self.put(n, RAX);
             }
             Op::Load => {

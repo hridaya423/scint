@@ -184,6 +184,7 @@ pub fn verify(b: &Body) -> Result<(), String> {
             Op::SlotAddr if i.c as usize >= b.slots.len() || i.ty != Ty::Ptr => return bad("no such slot".into()),
             Op::Invoke if i.aux > 2 || i.ty != Ty::None => return bad("at most two results, and they belong to the next block".into()),
             Op::ThreadAddr if !matches!(i.a.kind(), Kind::Sym(_)) => return bad("wants a symbol".into()),
+            Op::ThreadAddr if !matches!(i.aux, 0 | TLS_INITIAL_EXEC) => return bad("unknown TLS model".into()),
             Op::Set if types[0] != Ty::Ptr => return bad("the address is no pointer".into()),
             Op::Load | Op::Store if i.aux & Mem::ORDER > order::SEQ_CST => return bad("no such ordering".into()),
             Op::Load if matches!(i.aux & Mem::ORDER, order::RELEASE | order::ACQ_REL) => return bad("a load cannot release".into()),

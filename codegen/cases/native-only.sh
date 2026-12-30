@@ -179,7 +179,7 @@ fi
 grep -q 'cannot read LLVM bitcode' diagnostics
 test ! -f mixed
 echo 'fn main() {}' >unsupported.rs
-for flag in --emit=llvm-ir -Clinker-plugin-lto -Ctarget-cpu=unknown-cpu -Ctarget-feature=-sse2 -Ctarget-feature=+unknown-feature; do
+for flag in --emit=llvm-ir -Clinker-plugin-lto -Ctarget-cpu=unknown-cpu -Ctarget-feature=-sse2 -Ctarget-feature=+unknown-feature -Ztls-model=local-exec; do
     if native "$flag" unsupported.rs >out 2>diagnostics; then
         echo "Unexpected success with $flag" >&2
         exit 1
@@ -278,3 +278,21 @@ for o in 0 3; do
     ./floats | cmp expected -
 done
 echo "half and quad precision matched"
+for o in 0 3; do
+    for model in default global-dynamic initial-exec; do
+        flags=()
+        if [[ $model != default ]]; then flags+=(-Ztls-model="$model"); fi
+        FILL_CHECK=1 native --edition=2024 --crate-type=lib --emit=obj -Cpanic=abort -Copt-level="$o" "${flags[@]}" "$cases/tls/vars.rs" -o vars.o
+        readelf -Wr vars.o >relocs
+        if [[ $model == initial-exec ]]; then
+            grep -q R_X86_64_GOTTPOFF relocs
+            if grep -q __tls_get_addr relocs; then exit 1; fi
+        else
+            grep -q __tls_get_addr relocs
+        fi
+        "${CC:-cc}" -shared -o libvars.so vars.o
+        "${CC:-cc}" -pthread "$cases/tls/call.c" -L. -lvars -Wl,-rpath,'$ORIGIN' -o tls
+        ./tls
+    done
+done
+echo "thread-local addresses matched"

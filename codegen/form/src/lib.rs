@@ -333,6 +333,9 @@ pub const VARIADIC: u8 = 1;
 pub const NO_UNWIND: u8 = 2;
 pub const NO_RETURN: u8 = 4;
 
+/// On `ThreadAddr`, the loader assigns the offset before the program starts.
+pub const TLS_INITIAL_EXEC: u16 = 1;
+
 /// 16 bytes, four to a cache line. The number of an instruction is the number of its value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(C)]

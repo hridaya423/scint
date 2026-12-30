@@ -910,7 +910,7 @@ impl Compiler {
                         {
                             add(r, OTHER);
                         }
-                        if matches!(i.op, Op::Call | Op::Invoke | Op::Copy | Op::Set | Op::ThreadAddr) {
+                        if matches!(i.op, Op::Call | Op::Invoke | Op::Copy | Op::Set) || i.op == Op::ThreadAddr && i.aux != form::TLS_INITIAL_EXEC {
                             self.calls.push(n);
                         }
                         let fixed = match i.op {
@@ -2951,6 +2951,13 @@ impl Compiler {
                 return Err("a thread-local address on Windows");
                 #[allow(unreachable_code)]
                 let Kind::Sym(y) = i.a.kind() else { return Err("a thread-local address of a value") };
+                if i.aux == form::TLS_INITIAL_EXEC {
+                    self.release();
+                    let d = self.fresh(b, n, t);
+                    self.asm.thread_addr_initial(Reg(d), global(b, y));
+                    self.define(n, d);
+                    return Ok(());
+                }
                 self.save(b);
                 self.clear_upper();
                 let start = self.asm.len();
