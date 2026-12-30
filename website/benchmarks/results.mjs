@@ -36,7 +36,7 @@ export function results({ commands, programs, forge, resources, memory, median }
     ['Build', 'dev', 'Clean dev build', 's', 'A fresh debug build with downloaded dependencies.'],
     ['Build', 'edit-dev', 'Build after an edit', 'ms', 'We added a call to std::hint::black_box in ripgrep’s main function and rebuilt it.'],
     ['Build', 'repeat-dev', 'Repeat build', 'ms', 'We built the same project twice and timed the second build.'],
-    ['Build', 'first-release', 'Release on restored VMs', 's', 'The original six rounds include the first read of each restored VM’s files. That delayed some early builds.'],
+    ['Build', 'first-release', 'Release on restored VMs', 's', 'We started these six rounds on freshly restored machines, before warming up the files. Each build had an empty target directory.'],
     ['Check', 'check', 'Clean check', 's', 'The first cargo check in a fresh target directory.'],
     ['Check', 'check-after-build', 'Check after a build', 'ms', 'The first cargo check after a clean dev build of ripgrep.'],
     ['Check', 'edit-check', 'Check after an edit', 'ms', 'We changed ripgrep’s main function and ran cargo check again.'],
@@ -53,13 +53,15 @@ export function results({ commands, programs, forge, resources, memory, median }
     const delta = change(samples.map(s => s.scint / s.stock))
     const where = samples.length === 1 ? 'for ripgrep' : 'across ' + samples.length + ' projects'
     const weight = samples.length === 1 ? '' : ' Each project has equal weight in the geometric mean.'
-    const summary = `Scint took <strong>${percent(delta)} time</strong> ${where}.${weight}`
+    const summary = key === 'release'
+      ? `Scint finished clean release builds <strong>${(1 / (1 + delta)).toFixed(2)}× as fast</strong> as stock Rust ${where}.${weight}`
+      : `Scint took <strong>${percent(delta)} time</strong> ${where}.${weight}`
     panel(group, name, unit, note + ' Medians of six runs on eight Linux vCPUs.', rows, summary)
   }
   panel('Programs', 'Program runtime', 'ms',
     'Four programs, ten tasks. Each time is the geometric mean of 72 launches. Gray means the paired 95% interval includes zero.',
     Object.values(programs.workloads).map(s => row(s.label, 'ms', s.geometricMs, s.vsStock)),
-    `Scint’s binaries took <strong>${Math.abs(programs.overall.vsStock[0]).toFixed(1)}% less time</strong> overall. Literal search took ${programs.workloads.literal.vsStock[0].toFixed(1)}% longer.`)
+    `Scint’s binaries took <strong>${percent(programs.overall.vsStock[0] / 100)} time</strong> overall. In ripgrep, regex search took ${percent(programs.workloads.regex.vsStock[0] / 100)} time and literal search took ${percent(programs.workloads.literal.vsStock[0] / 100)} time.`)
   const sizes = Object.entries(resources.exe_bytes).map(([label, s]) => ({
     label, stock: median(s.stock) / 1024 ** 2, scint: median(s.scint) / 1024 ** 2
   }))
@@ -89,6 +91,7 @@ export function results({ commands, programs, forge, resources, memory, median }
       samples.map(s => row(s.label, 'MiB', s)),
       `${setting} used <strong>${percent(change(samples.map(s => s.scint / s.stock)))} peak RAM</strong> than stock across nine projects.${cost}`)
   }
+  const clean = forge.builds.clean
   for (const [part, name, labels, note] of [
     ['builds', 'Forge · builds', {clean:'Clean release', unchanged:'Unchanged',comment:'Comment edit',edit:'Print a marker'}, 'Six runs per tool. Clean builds started with downloaded sources and empty build caches.'],
     ['runs', 'Forge · searches', {literal:'Literal',pattern:'Regex',alternation:'Alternation'}, 'Each median covers 36 single-threaded searches of one million generated lines. All counts matched.']
@@ -103,7 +106,9 @@ export function results({ commands, programs, forge, resources, memory, median }
     })
     panel('Forge comparison', name, 'ms',
       'Separate ripgrep 15.1.0 experiment with Forge 0.3.0 on eight logical CPUs under WSL 2. ' + note, rows,
-      part === 'builds' ? 'Scint finished all four builds first. Forge produced faster searches.' : 'Forge finished all three searches first. All 324 searches returned the expected count.', true)
+      part === 'builds'
+        ? `Scint took <strong>${percent(median(clean.scint) / median(clean.forge) - 1)} time</strong> than Forge to build ripgrep from scratch.`
+        : 'We ran the binaries from all 18 clean builds. All 324 searches returned the expected count.', true)
   }
   const options = Array.from(groups, ([label, items]) =>
     `<optgroup label="${label}">${items.join('')}</optgroup>`
@@ -113,9 +118,9 @@ export function results({ commands, programs, forge, resources, memory, median }
       <h2 id="results-title">The numbers</h2>
       <select aria-label="Benchmark" id="result-select">${options}</select>
     </div>
-    <p class="results-key">The last column compares Scint v0.1.0 with Rust 1.100.0. Lower is better. Each row has its own scale.</p>
+    <p class="results-key">The last column compares Scint v0.1.0 (cd621c13) with Rust 1.100.0. Lower is better. Each row has its own scale.</p>
     ${tables.join('\n')}
-    <a class="article-link" href="https://github.com/hridaya423/scint/tree/main/benchmarks/v0.1.0">Method and raw data</a>
+    <a class="article-link" href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Method and raw data</a>
   </section>
   <script>
     const selectResult = document.getElementById('result-select')

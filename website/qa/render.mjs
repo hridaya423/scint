@@ -4,14 +4,25 @@ import { mkdir, readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 
 const {commands} = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
-const traces=(await readFile('../benchmarks/v0.1.0/memory.jsonl','utf8')).trim().split('\n')
-  .map(line=>JSON.parse(line)).filter(sample=>sample.group_kib!=null)
+const programs=JSON.parse(await readFile('../benchmarks/v0.1.0/programs.json','utf8'))
+const memory=(await readFile('../benchmarks/v0.1.0/memory.jsonl','utf8')).trim().split('\n').map(line=>JSON.parse(line))
+const traces=memory.filter(sample=>sample.group_kib!=null)
+const timings=memory.filter(sample=>sample.group_kib==null)
 const median=times=>{
   assert.equal(times.length,6)
   const sorted=[...times].sort((a,b)=>a-b)
   return (sorted[2]+sorted[3])/2
 }
 const ms=n=>n.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
+function comparison(samples,metric,baseline,tool){
+  const projects=Object.keys(commands.release)
+  const ratios=projects.map(project=>{
+    const value=arm=>median(samples.filter(row=>row.project===project && row.tool===arm).map(row=>row[metric]))
+    return value(tool)/value(baseline)
+  })
+  const change=ratios.reduce((a,b)=>a*b,1)**(1/projects.length)-1
+  return (100*Math.abs(change)).toFixed(1)+'% '+(change>0?'more':'less')
+}
 const races=['release','edit-dev','check-after-build','repeat-check'].map(key=>{
   const {scint,stock}=commands[key].ripgrep
   const a=median(scint),b=median(stock)
@@ -173,13 +184,17 @@ try {
   assert.equal(await menu.locator('option').count(),rowCounts.length)
   const release=Object.values(commands.release).map(({scint})=>(median(scint)/1000).toFixed(2))
   assert.deepEqual(await page.locator('#result-0 tbody td:nth-last-child(2)').allTextContents(),release)
+  const speedup=Object.values(commands.release).reduce((x,s)=>x*median(s.stock)/median(s.scint),1)**(1/release.length)
+  assert.equal(await page.locator('#result-0 strong').innerText(),speedup.toFixed(2)+'× as fast')
   for (const [i, count] of rowCounts.entries()) {
     await menu.selectOption({index:i})
     assert.equal(await page.locator('.result-panel:visible').count(),1)
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
     assert.equal(await page.locator('#result-'+i+' thead th').count(),i<16 ? 5 : 6)
     if(i===12){
-      assert.equal(await page.locator('#result-12 .neutral').count(),4)
+      const neutral=Object.values(programs.workloads).filter(({vsStock:[,lo,hi]})=>lo<=0 && hi>=0)
+      const names=await page.locator('#result-12 tr:has(.neutral) th').allTextContents()
+      assert.deepEqual(names,neutral.map(s=>s.label))
       await shot('runtime','#results')
     }
     if(i===14 || i===15){
@@ -194,8 +209,13 @@ try {
       const values=await view.locator('tbody tr').evaluateAll(rows=>
         rows.map(r=>[r.cells[2].textContent,r.cells[3].textContent]))
       assert.deepEqual(values,expected)
-      if(i===14) assert.match(await view.innerText(),/MIMALLOC_ALLOW_THP=0.*3\.7% less peak RAM.*5\.5% more time/)
-      else assert.match(await view.innerText(),/default settings.*29\.1% more peak RAM/)
+      const note=await view.locator('.results-note').innerText()
+      const delta=comparison(traces,'group_kib','stock',i===14?'no-thp':'scint')
+      assert.ok(note.includes(delta+' peak RAM'))
+      if(i===14){
+        assert.ok(note.includes('MIMALLOC_ALLOW_THP=0'))
+        assert.ok(note.includes(comparison(timings,'ns','scint','no-thp')+' time'))
+      }else assert.ok(note.includes('default settings'))
       await shot(i===14 ? 'memory-thp-off' : 'memory','#results')
     }
     if(i===16) await shot('forge','#results')

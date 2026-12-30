@@ -122,7 +122,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
         <div class="answer">
           <p>You’ll need rustup, curl, a C toolchain, OpenSSL 3 and zlib. Read the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">download v0.1.0</a> and verify it yourself.</p>
           <pre>curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install.sh | sh</pre>
-          <p>In your project, run the tests in a fresh target directory.</p>
+          <p>Use the same command to update v0.1.0. Then test your project.</p>
           <pre>CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
         </div>
       </details>
@@ -131,6 +131,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
         <div class="answer">
           <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
           <pre>sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256</pre>
+          <p>After installation, run <code>rustc +scint-0.1.0 -vV</code>. The compiler used for these benchmarks has a commit hash beginning with <code>cd621c13</code>.</p>
         </div>
       </details>
     </div>
