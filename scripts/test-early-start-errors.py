@@ -24,6 +24,8 @@ def run(name,bk,ck,opts,t,on):
     for i in range(2): # the second run shows whether a failure left something behind
         r=sp.run(['cargo','+'+t,*opts],cwd=p,env=dict(os.environ,CARGO_NET_OFFLINE='true',SCINT_SHARED_CACHE='0',SCINT_TARGET_SEED='0',SCINT_RESIDENT='0',SCINT_EARLY_START=on),capture_output=True,text=True,timeout=300)
         x=(r.stderr+'\n--\n'+r.stdout).replace(p,'ROOT').replace(SYS[t],'SYSROOT')
+        # A rebuilt sysroot has its own source revision. Keep the full path in the comparison.
+        x=re.sub(r'("file_name":"/rustc/)[a-f0-9]{40}(/library/)',r'\1HASH\2',x)
         x=re.sub(r'in \d+\.\d+s|in \d+m \d+s','in T',x); x=re.sub(r'-[0-9a-f]{16}|/[0-9a-f]{16}/','-H',x); x=re.sub(r'(?m)^ +Compiling .*\n|^ +Checking .*\n|^warning: build failed, waiting.*\n|^ +Blocking waiting for file lock.*\n|^ +Locking .*\n','',x)
         out.append((r.returncode,in_any_order(x)))
     shutil.rmtree(p,ignore_errors=True); return out

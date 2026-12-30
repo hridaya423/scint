@@ -219,7 +219,13 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     target = rust.parent / "build-std"
     lib = stage / "lib/rustlib" / HOST / "lib"
     lib.mkdir(parents=True)
-    flags = ["-Zforce-unstable-if-unmarked", "-Cforce-frame-pointers=no", f"--remap-path-prefix={rust}=/rustc/{RUST}"]
+    # Cargo passes workspace sources relative to library/, but dependencies can be absolute.
+    flags = [
+        "-Zforce-unstable-if-unmarked",
+        "-Cforce-frame-pointers=no",
+        f"--remap-path-prefix==/rustc/{RUST}/library",
+        f"--remap-path-prefix={rust}=/rustc/{RUST}",
+    ]
     # Bootstrap sets this so two otherwise compatible libstd builds cannot load each other's dylib.
     metadata = output(compiler, "-vV").split("commit-hash: ")[1].splitlines()[0]
     env = dict(
