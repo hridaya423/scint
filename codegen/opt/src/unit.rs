@@ -375,6 +375,12 @@ impl Plan<'_> {
                     return None;
                 }
                 let d = self.get(g, level)?;
+                // A chain of single calls can put tens of thousands of instructions
+                // on one worker. Keep small wrappers and explicit always-inline calls.
+                let added = d.body.insts.len();
+                if to.wish != Wish::Always && added > 20 && size.saturating_add(added) > 1024 {
+                    return None;
+                }
                 let price = d.card.price(b, i, args_of(b, i));
                 let limit = match to.wish {
                     _ if size > limits.caller => 0,
@@ -400,7 +406,7 @@ impl Plan<'_> {
                     fits = price <= limit;
                 }
                 fits.then(|| {
-                    size += d.body.insts.len();
+                    size += added;
                     (&d.body, &d.card, &d.own)
                 })
             };

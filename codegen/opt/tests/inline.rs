@@ -339,6 +339,23 @@ fn only_private_single_calls_can_wait_for_their_caller() {
     }
 }
 
+#[test]
+fn a_large_callee_only_inlines_when_required() {
+    let _one = ONE.read().unwrap_or_else(|e| e.into_inner());
+    for (wish, keep) in [(Wish::Hint, true), (Wish::Always, false)] {
+        let mut funcs = [
+            Func { sym: 0, body: calls_body(&[1]), wish: Wish::None, exact: true, hidden: false, own: Default::default() },
+            Func { sym: 1, body: calls_body(&[2; 1200]), wish, exact: true, hidden: true, own: Default::default() },
+        ];
+        let (alive, count) = opt::unit::run(&mut opt::Opt::default(), &mut funcs, 3, &[], &Limits::default(), &mut opt::team::Fixed::new(0), Default::default());
+        assert_eq!(count.failed, 0);
+        assert_eq!(alive[1], keep, "{wish:?}");
+        let calls = funcs[0].body.insts.iter().filter(|i| i.op == Op::Call).count();
+        assert_eq!(calls, if keep { 1 } else { 1200 });
+        verify_final(&funcs[0].body).unwrap();
+    }
+}
+
 /// Without optimization a call goes only if the function asks for it. One that calls itself stays, also if the others of its circle made it
 /// so: the first of the unit goes into the second, as in LLVM.
 #[test]
