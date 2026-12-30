@@ -19,7 +19,9 @@ PATCH = HERE.parent / "patches/v1/native/standalone-linux.patch"
 HOST = "x86_64-unknown-linux-gnu"
 VERSION = "1.100.0"
 RUST = "fcb495d4281481c2f9fc34d69f61f0107e4df9af"
-CARGO = "23ee0622d02f7565bdd2b39f9b0dd47236bb5549"
+# Only the Cargo gitlink changed. The bootstrap std still requires RUST above.
+RUST_CHECKOUT = "80bcee7f7996ad4d52779055e740ab9de5049181"
+CARGO = "647e520d6bc3b422ab38492e63d257b7fcdb0cc6"
 TRAIN = ("mini-redis", "serde", "heapless")
 
 
@@ -42,7 +44,7 @@ def check_sources(rust, base, self_host):
         raise SystemExit("Need an x86-64 Linux host")
     backtrace = output("git", "-C", rust, "rev-parse", "HEAD:library/backtrace")
     for path, revision in [
-        (rust, RUST),
+        (rust, RUST_CHECKOUT),
         (rust / "src/tools/cargo", CARGO),
         (rust / "library/backtrace", backtrace),
     ]:

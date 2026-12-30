@@ -32415,10 +32415,10 @@ index 0c9d302cd17538d3b09bddfae435ae27263eeea3..5881e8b5ee866949547b049fba4e867e
  
      /// Chains the given work by putting it after of our own unit of work.
 diff --git a/src/compiler/job_queue/job_state.rs b/src/compiler/job_queue/job_state.rs
-index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9d1625adb 100644
+index b866821378286d38d3d0454acfa8267d2e16f36f..52df85d815d0e497681c2c9583137210e574e661 100644
 --- a/src/compiler/job_queue/job_state.rs
 +++ b/src/compiler/job_queue/job_state.rs
-@@ -1,9 +1,15 @@
+@@ -1,18 +1,73 @@
  //! See [`JobState`].
  
 -use std::{cell::Cell, marker, sync::Arc};
@@ -32434,8 +32434,10 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
 +use crate::compiler::fingerprint::{BuildState, Fingerprint, metadata_dependency_has_changed};
  use crate::compiler::future_incompat::FutureBreakageItem;
  use crate::compiler::locking::LockKey;
++use crate::compiler::thread_budget::Budget;
  use crate::compiler::timings::SectionTiming;
-@@ -12,7 +18,55 @@ use crate::util::Queue;
+ use crate::context::WarningHandling;
+ use crate::util::Queue;
  use crate::util::interning::InternedString;
  use crate::{CargoResult, compiler::locking::LockManager};
  
@@ -32492,7 +32494,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
  
  /// A `JobState` is constructed by `JobQueue::run` and passed to `Job::run`. It includes everything
  /// necessary to communicate between the main thread and the execution of the job.
-@@ -49,11 +103,26 @@ pub struct JobState<'a, 'gctx> {
+@@ -49,11 +104,27 @@ pub struct JobState<'a, 'gctx> {
      /// that method is called this is dynamically set to `false` to prevent
      /// sending a double message later on.
      rmeta_required: Cell<bool>,
@@ -32517,10 +32519,11 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
  
 -    warning_handling: WarningHandling,
 +    output_options: JobOutputOptions,
++    pub(in crate::compiler) budget: Budget,
  
      // Historical versions of Cargo made use of the `'a` argument here, so to
      // leave the door open to future refactorings keep it here.
-@@ -66,29 +135,63 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -66,29 +137,65 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          messages: Arc<Queue<Message>>,
          output: Option<&'a DiagDedupe<'gctx>>,
          rmeta_required: bool,
@@ -32528,6 +32531,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
          lock_manager: Arc<LockManager>,
 -        warning_handling: WarningHandling,
 +        output_options: JobOutputOptions,
++        budget: Budget,
      ) -> Self {
          Self {
              id,
@@ -32558,6 +32562,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
              lock_manager,
 -            warning_handling,
 +            output_options,
++            budget,
              _marker: marker::PhantomData,
          }
      }
@@ -32589,7 +32594,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
          }
          Ok(())
      }
-@@ -99,7 +202,7 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -99,7 +206,7 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
              shell.print_ansi_stderr(stderr.as_bytes())?;
              shell.err().write_all(b"\n")?;
          } else {
@@ -32598,7 +32603,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
          }
          Ok(())
      }
-@@ -112,7 +215,10 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -112,7 +219,10 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          lint: bool,
          fixable: bool,
      ) -> CargoResult<()> {
@@ -32610,7 +32615,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
              tracing::warn!("{diag}");
          } else if let Some(dedupe) = self.output {
              let emitted = dedupe.emit_diag(&diag)?;
-@@ -144,6 +250,14 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -144,6 +254,14 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          });
      }
  
@@ -32625,7 +32630,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
      /// A method used to signal to the coordinator thread that the rmeta file
      /// for an rlib has been produced. This is only called for some rmeta
      /// builds when required, and can be called at any time before a job ends.
-@@ -151,8 +265,86 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -151,8 +269,86 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
      /// produced once!
      pub fn rmeta_produced(&self) {
          self.rmeta_required.set(false);
@@ -32712,7 +32717,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
      }
  
      pub fn lock_exclusive(&self, lock: &LockKey) -> CargoResult<()> {
-@@ -167,6 +359,16 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -167,6 +363,16 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          self.messages.push(Message::SectionTiming(self.id, section));
      }
  
@@ -32729,7 +32734,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
      /// Drives a [`Job`] to finish. This ensures that a [`Message::Finish`] is
      /// sent even if our job panics.
      pub(super) fn run_to_finish(self, job: Job) {
-@@ -189,11 +391,25 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -189,11 +395,25 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          // we'll just naturally abort the compilation operation but for 1
          // we need to make sure that the metadata is flagged as produced so
          // send a synthetic message here.
@@ -32755,7 +32760,7 @@ index b866821378286d38d3d0454acfa8267d2e16f36f..4d2c4ee7168082b59aeee2977a9151a9
          // Use a helper struct with a `Drop` implementation to guarantee
          // that a `Finish` message is sent even if our job panics. We
          // shouldn't panic unless there's a bug in Cargo, so we just need
-@@ -226,7 +442,36 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -226,7 +446,36 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
      /// This is useful for checking unused dependencies.
      /// Should only be called once, as the compiler only emits it once per compilation.
      pub fn unused_externs(&self, unused_externs: std::collections::BTreeSet<InternedString>) {
@@ -32994,7 +32999,7 @@ index 0000000000000000000000000000000000000000..7c2940c17de0cbef30efdd8bc0f26a38
 +    }
 +}
 diff --git a/src/compiler/job_queue/mod.rs b/src/compiler/job_queue/mod.rs
-index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ffee9a0c47 100644
+index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d622957fa4e50 100644
 --- a/src/compiler/job_queue/mod.rs
 +++ b/src/compiler/job_queue/mod.rs
 @@ -63,9 +63,11 @@
@@ -33027,7 +33032,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  use std::thread::{self, Scope};
  use std::time::Duration;
  use std::{env, io};
-@@ -130,14 +134,19 @@ use tracing::{debug, trace};
+@@ -130,14 +134,20 @@ use tracing::{debug, trace};
  pub use self::job::Freshness::{self, Dirty, Fresh};
  pub use self::job::{Job, Work};
  pub use self::job_state::JobState;
@@ -33036,6 +33041,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  use super::BuildRunner;
  use super::CompileMode;
 +use super::Executor;
++use super::Lto;
  use super::Unit;
  use super::UnitIndex;
  use super::custom_build::Severity;
@@ -33047,7 +33053,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  use crate::compiler::descriptive_pkg_name;
  use crate::compiler::future_incompat::{self, FutureBreakageItem, FutureIncompatReportPackage};
  use crate::context::WarningHandling;
-@@ -152,16 +161,23 @@ use crate::util::machine_message::{self, Message as _};
+@@ -152,16 +162,23 @@ use crate::util::machine_message::{self, Message as _};
  use crate::util::{self, internal};
  use crate::util::{DependencyQueue, GlobalContext, Progress, ProgressStyle, Queue};
  use crate::workspace::{PackageId, TargetKind};
@@ -33072,7 +33078,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  }
  
  /// This structure is backed by the `DependencyQueue` type and manages the
-@@ -171,16 +187,23 @@ pub struct JobQueue<'gctx> {
+@@ -171,16 +188,24 @@ pub struct JobQueue<'gctx> {
  /// It is created from `JobQueue` when we have fully assembled the crate graph
  /// (i.e., all package dependencies are known).
  struct DrainState<'gctx> {
@@ -33081,6 +33087,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
 +    doctest_env_ready: bool,
      // This is the length of the DependencyQueue when starting out
      total_units: usize,
++    expected: HashMap<Unit, ExpectedTime>,
  
      queue: DependencyQueue<Unit, Artifact, Job>,
 +    /// Producers whose metadata condition must eventually be resolved.
@@ -33096,7 +33103,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
      compiled: HashSet<PackageId>,
      documented: HashSet<PackageId>,
      scraped: HashSet<PackageId>,
-@@ -204,12 +227,54 @@ struct DrainState<'gctx> {
+@@ -204,12 +229,54 @@ struct DrainState<'gctx> {
      /// The list of jobs that we have not yet started executing, but have
      /// retrieved from the `queue`. We eagerly pull jobs off the main queue to
      /// allow us to request jobserver tokens pretty early.
@@ -33152,7 +33159,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  }
  
  /// Count of warnings, used to print a summary after the job succeeds
-@@ -353,12 +418,29 @@ enum Artifact {
+@@ -353,12 +420,29 @@ enum Artifact {
      /// but the compilation is typically also producing an rlib. We can start
      /// our step, however, before the full rlib is available.
      Metadata,
@@ -33185,7 +33192,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  
      // This is for general stderr output from subprocesses
      Diagnostic {
-@@ -390,43 +472,252 @@ enum Message {
+@@ -390,43 +474,276 @@ enum Message {
      FutureIncompatReport(JobId, Vec<FutureBreakageItem>),
      SectionTiming(JobId, SectionTiming),
      UnusedExterns(JobId, std::collections::BTreeSet<InternedString>),
@@ -33198,12 +33205,39 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
 +    ProbablyFails(JobId),
 +}
 +
-+/// How long a unit probably takes, in milliseconds. Only the order of the jobs depends on it.
++/// How long a unit probably takes, in milliseconds. Only scheduling depends on it.
 +#[derive(Clone, Copy)]
 +struct ExpectedTime {
 +    /// Until units that need only the metadata can start.
 +    metadata: usize,
 +    all: usize,
++    /// Time competing for tokens in the ready queue.
++    queued: usize,
++}
++
++impl ExpectedTime {
++    const STARTUP: usize = 50;
++
++    fn library(work: usize, optimized: bool, lto: Option<&Lto>) -> Self {
++        let metadata = Self::STARTUP + work;
++        let all = if optimized {
++            metadata * 4
++        } else {
++            metadata * 3 / 2
++        };
++        // An LTO-only library defers machine code to the final link. For
++        // queue pressure, charge startup once. Keep the ordering estimate.
++        let queued = if optimized && lto == Some(&Lto::OnlyBitcode) {
++            Self::STARTUP + work * 4
++        } else {
++            all
++        };
++        Self {
++            metadata,
++            all,
++            queued,
++        }
++    }
 +}
 +
 +/// Programs beside a library, tests and examples often share a folder with unrelated files.
@@ -33257,7 +33291,11 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
 +                })
 +    };
 +    let time = |unit: &Unit| {
-+        let same = |all| ExpectedTime { metadata: all, all };
++        let same = |all| ExpectedTime {
++            metadata: all,
++            all,
++            queued: all,
++        };
 +        if unit.mode.is_run_custom_build() {
 +            return same(if runs_native_build(unit) { 4000 } else { 10 });
 +        }
@@ -33290,22 +33328,15 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
 +            .unit_deps(unit)
 +            .iter()
 +            .any(|dep| dep.unit.mode.is_run_custom_build() && dep.unit.pkg == unit.pkg);
-+        let front_end = 50 + kb * 2 / 3 * local + if has_build_script { 300 } else { 0 };
++        let work = kb * 2 / 3 * local + if has_build_script { 300 } else { 0 };
 +        if unit.mode.is_check() || unit.mode.is_doc() {
-+            return same(front_end);
++            return same(ExpectedTime::STARTUP + work);
 +        }
 +        let optimized = unit.profile.opt_level.as_str() != "0";
 +        if unit.mode.is_any_test() || !unit.target.is_lib() {
 +            return same(300 + kb * if optimized { 6 } else { 2 });
 +        }
-+        ExpectedTime {
-+            metadata: front_end,
-+            all: if optimized {
-+                front_end * 4
-+            } else {
-+                front_end * 3 / 2
-+            },
-+        }
++        ExpectedTime::library(work, optimized, build_runner.lto.get(unit))
 +    };
 +    units
 +        .iter()
@@ -33452,7 +33483,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                  };
                  (dep.unit.clone(), artifact)
              })
-@@ -453,29 +744,72 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -453,29 +770,72 @@ impl<'gctx> JobQueue<'gctx> {
          // the target as well. This should ensure that edges changed to
          // `Metadata` propagate upwards `All` dependencies to anything that
          // transitively contains the `Metadata` edge.
@@ -33534,7 +33565,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
          *self.counts.entry(unit.pkg.package_id()).or_insert(0) += 1;
          Ok(())
      }
-@@ -486,14 +820,50 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -486,14 +846,51 @@ impl<'gctx> JobQueue<'gctx> {
      /// necessary dependencies, in order. Freshness is propagated as far as
      /// possible along each dependency chain.
      #[tracing::instrument(skip_all)]
@@ -33580,6 +33611,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
          let state = DrainState {
 +            output_options,
              total_units: self.queue.len(),
++            expected: times,
 +            pending_scripts: self.pending_scripts,
 +            doctest_env_ready: false,
              queue: self.queue,
@@ -33587,7 +33619,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
              // 100 here is somewhat arbitrary. It is a few screenfulls of
              // output, and hopefully at most a few megabytes of memory for
              // typical messages. If you change this, please update the test
-@@ -502,6 +872,7 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -502,6 +899,7 @@ impl<'gctx> JobQueue<'gctx> {
              diag_dedupe: DiagDedupe::new(build_runner.bcx.gctx),
              warning_count: HashMap::default(),
              active: HashMap::default(),
@@ -33595,7 +33627,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
              compiled: HashSet::default(),
              documented: HashSet::default(),
              scraped: HashSet::default(),
-@@ -517,12 +888,17 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -517,12 +915,17 @@ impl<'gctx> JobQueue<'gctx> {
                  .collect(),
              tokens: Vec::new(),
              pending_queue: Vec::new(),
@@ -33613,7 +33645,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
          };
  
          // Create a helper thread for acquiring jobserver tokens
-@@ -550,7 +926,7 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -550,7 +953,7 @@ impl<'gctx> JobQueue<'gctx> {
              .map(move |srv| srv.start(move |msg| messages.push(Message::FixDiagnostic(msg))));
  
          thread::scope(move |scope| {
@@ -33622,7 +33654,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
              result
          })
      }
-@@ -567,20 +943,28 @@ impl<'gctx> DrainState<'gctx> {
+@@ -567,20 +970,28 @@ impl<'gctx> DrainState<'gctx> {
          // possible that can run. Note that this is also the point where we
          // start requesting job tokens. Each job after the first needs to
          // request a token.
@@ -33659,7 +33691,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
  
          // Now that we've learned of all possible work that we can execute
          // try to spawn it so long as we've got a jobserver token which says
-@@ -589,24 +973,97 @@ impl<'gctx> DrainState<'gctx> {
+@@ -589,24 +1000,97 @@ impl<'gctx> DrainState<'gctx> {
          // remove items from its end to schedule the highest priority items
          // sooner.
          while self.has_extra_tokens() && !self.pending_queue.is_empty() {
@@ -33764,7 +33796,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
      fn has_extra_tokens(&self) -> bool {
          self.active.len() < self.tokens.len() + 1
      }
-@@ -616,21 +1073,28 @@ impl<'gctx> DrainState<'gctx> {
+@@ -616,21 +1100,28 @@ impl<'gctx> DrainState<'gctx> {
          build_runner: &mut BuildRunner<'_, '_>,
          event: Message,
      ) -> Result<(), ErrorToHandle> {
@@ -33799,7 +33831,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                  let mut shell = build_runner.bcx.gctx.shell();
                  shell.print_ansi_stderr(err.as_bytes())?;
                  shell.err().write_all(b"\n")?;
-@@ -680,45 +1144,33 @@ impl<'gctx> DrainState<'gctx> {
+@@ -680,45 +1171,33 @@ impl<'gctx> DrainState<'gctx> {
                          trace!("end: {:?}", id);
                          self.finished += 1;
                          let unit = self.active.remove(&id).unwrap();
@@ -33861,7 +33893,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                      Err(_) if build_runner.bcx.unit_can_fail_for_docscraping(&unit) => {
                          build_runner
                              .failed_scrape_units
-@@ -726,10 +1178,12 @@ impl<'gctx> DrainState<'gctx> {
+@@ -726,10 +1205,12 @@ impl<'gctx> DrainState<'gctx> {
                              .unwrap()
                              .insert(build_runner.files().metadata(&unit).unit_id());
                          self.queue.finish(&unit, &artifact);
@@ -33876,7 +33908,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                          self.back_compat_notice(build_runner, &unit)?;
                          return Err(ErrorToHandle {
                              error,
-@@ -762,11 +1216,246 @@ impl<'gctx> DrainState<'gctx> {
+@@ -762,11 +1243,246 @@ impl<'gctx> DrainState<'gctx> {
              Message::SectionTiming(id, section) => {
                  self.timings.unit_section_timing(build_runner, id, &section);
              }
@@ -34123,7 +34155,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
      // This will also tick the progress bar as appropriate
      fn wait_for_events(&mut self) -> Vec<Message> {
          // Drain all events at once to avoid displaying the progress bar
-@@ -803,6 +1492,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -803,6 +1519,7 @@ impl<'gctx> DrainState<'gctx> {
          build_runner: &mut BuildRunner<'_, '_>,
          scope: &'s Scope<'s, '_>,
          jobserver_helper: &HelperThread,
@@ -34131,7 +34163,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
      ) -> (Result<(), anyhow::Error>,) {
          trace!("queue: {:#?}", self.queue);
  
-@@ -818,11 +1508,28 @@ impl<'gctx> DrainState<'gctx> {
+@@ -818,11 +1535,28 @@ impl<'gctx> DrainState<'gctx> {
          // and then immediately return (or keep going, if requested by the build
          // config).
          let mut errors = ErrorsDuringDrain { count: 0 };
@@ -34161,7 +34193,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                  if let Err(e) = self.spawn_work_if_possible(build_runner, jobserver_helper, scope) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, e);
                  }
-@@ -843,8 +1550,14 @@ impl<'gctx> DrainState<'gctx> {
+@@ -843,8 +1577,14 @@ impl<'gctx> DrainState<'gctx> {
                  if let Err(event_err) = self.handle_event(build_runner, event) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, event_err);
                  }
@@ -34176,7 +34208,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
          self.progress.clear();
  
          let mut global_stats = GlobalDiagnosticStats::new();
-@@ -896,13 +1609,39 @@ impl<'gctx> DrainState<'gctx> {
+@@ -896,13 +1636,39 @@ impl<'gctx> DrainState<'gctx> {
              // Any errors up to this point have already been printed via the
              // `display_error` inside `handle_error`.
              (Err(anyhow::Error::new(AlreadyPrintedError::new(error))),)
@@ -34217,7 +34249,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
              // It doesn't really matter if this fails.
              let _ = build_runner.bcx.gctx.shell().status("Finished", message);
              future_incompat::save_and_display_report(
-@@ -924,9 +1663,21 @@ impl<'gctx> DrainState<'gctx> {
+@@ -924,9 +1690,21 @@ impl<'gctx> DrainState<'gctx> {
          new_err: impl Into<ErrorToHandle>,
      ) {
          let new_err = new_err.into();
@@ -34240,7 +34272,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                  self.progress.indicate_error();
                  let _ = shell.warn("build failed, waiting for other jobs to finish...");
              }
-@@ -986,6 +1737,41 @@ impl<'gctx> DrainState<'gctx> {
+@@ -986,6 +1764,41 @@ impl<'gctx> DrainState<'gctx> {
          }
      }
  
@@ -34282,7 +34314,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
      /// Executes a job.
      ///
      /// Fresh jobs block until finished (which should be very fast!), Dirty
-@@ -1003,12 +1789,57 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1003,12 +1816,72 @@ impl<'gctx> DrainState<'gctx> {
          debug!("start {}: {:?}", id, unit);
  
          assert!(self.active.insert(id, unit.clone()).is_none());
@@ -34328,8 +34360,23 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
 -        let warning_handling = build_runner.bcx.gctx.warning_handling().unwrap_or_default();
 +        let output_options = self.output_options;
 +
-+        let near_chain = (!is_fresh)
-+            .then(|| {
++        let budget = if is_fresh {
++            thread_budget::Budget::Normal
++        } else {
++            let jobs = build_runner.bcx.jobs() as usize;
++            let estimate = self.expected.get(unit).map(|time| time.metadata);
++            let active = self
++                .active
++                .keys()
++                .filter(|&id| !self.ran_inline.contains(id))
++                .count();
++            let ready = self
++                .pending_queue
++                .iter()
++                .rev()
++                .filter(|(_, job, _)| job.freshness().is_dirty())
++                .filter_map(|(unit, ..)| self.expected.get(unit).map(|time| time.queued));
++            thread_budget::Budget::at_dispatch(jobs, estimate, active, ready, || {
 +                self.queue.near_chain(
 +                    unit,
 +                    self.active
@@ -34337,11 +34384,11 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
 +                        .chain(self.pending_queue.iter().map(|(unit, ..)| unit)),
 +                )
 +            })
-+            .flatten();
++        };
  
          let doit = move |diag_dedupe| {
              let state = JobState::new(
-@@ -1016,8 +1847,9 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1016,8 +1889,10 @@ impl<'gctx> DrainState<'gctx> {
                  messages,
                  diag_dedupe,
                  rmeta_required,
@@ -34349,25 +34396,19 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
                  lock_manager,
 -                warning_handling,
 +                output_options,
++                budget,
              );
              state.run_to_finish(job);
          };
-@@ -1027,9 +1859,13 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1027,6 +1902,7 @@ impl<'gctx> DrainState<'gctx> {
                  // Running a fresh job on the same thread is often much faster than spawning a new
                  // thread to run the job.
                  doit(Some(&self.diag_dedupe));
 +                self.ran_inline.insert(id);
              }
              false => {
--                scope.spawn(move || doit(None));
-+                scope.spawn(move || {
-+                    thread_budget::set_near_chain(near_chain);
-+                    doit(None)
-+                });
-             }
-         }
-     }
-@@ -1078,7 +1914,12 @@ impl<'gctx> DrainState<'gctx> {
+                 scope.spawn(move || doit(None));
+@@ -1078,7 +1954,12 @@ impl<'gctx> DrainState<'gctx> {
          let count = self.warning_count.entry(id).or_default();
          count.total += 1;
          if lint {
@@ -34381,7 +34422,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
              // If this is an upstream dep but we *do* want warnings, make sure that they
              // don't fail compilation.
              if unit.is_local() {
-@@ -1194,19 +2035,25 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1194,19 +2075,25 @@ impl<'gctx> DrainState<'gctx> {
          artifact: Artifact,
          build_runner: &mut BuildRunner<'_, '_>,
      ) -> CargoResult<()> {
@@ -34414,6 +34455,33 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..de43467252125200adfca967f5a450ff
          }
          Ok(())
      }
+@@ -1316,3 +2203,26 @@ impl ErrorsDuringDrain {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{ExpectedTime, Lto, thread_budget::Budget};
++
++    #[test]
++    fn lto_only_libraries_defer_work_without_changing_priority() {
++        let dev = ExpectedTime::library(20, false, Some(&Lto::OnlyBitcode));
++        assert_eq!((dev.metadata, dev.all, dev.queued), (70, 105, 105));
++        for lto in [None, Some(&Lto::OnlyObject), Some(&Lto::ObjectAndBitcode)] {
++            let ordinary = ExpectedTime::library(20, true, lto);
++            assert_eq!(ordinary.queued, ordinary.all);
++        }
++        let opt = ExpectedTime::library(20, true, Some(&Lto::OnlyBitcode));
++        assert_eq!((opt.metadata, opt.all, opt.queued), (70, 280, 130));
++        let choose = |count| {
++            let ready = std::iter::repeat_n(opt.queued, count);
++            Budget::at_dispatch(8, Some(500), 8, ready, || Some(false))
++        };
++        assert_eq!(choose(16), Budget::Long);
++        assert_eq!(choose(27), Budget::Single);
++    }
++}
 diff --git a/src/compiler/kept_sessions.rs b/src/compiler/kept_sessions.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..46e5e502d28ddb54c42aa49b072ad07dff1470c3
@@ -35495,7 +35563,7 @@ index b4856240e76ec02ab9cfcce5389d76bb58d9752e..01bcaf1edeb0d971a871e098f2b4c137
          // Note that this ignores the `parent_lto` because this isn't a
          // linkable crate type; this unit is not being embedded in the parent.
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
-index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb4167604f 100644
+index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b4e202c40 100644
 --- a/src/compiler/mod.rs
 +++ b/src/compiler/mod.rs
 @@ -28,10 +28,19 @@
@@ -38229,7 +38297,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  package_id,
                  &target,
                  mode,
-@@ -486,36 +2907,524 @@ fn rustc(
+@@ -486,36 +2907,516 @@ fn rustc(
                          package_id,
                          &manifest,
                          &target,
@@ -38356,15 +38424,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
 +                            .and_then(|count| count.parse::<usize>().ok())
 +                            .filter(|&count| count > 1)
 +                    {
-+                        let by_chain = chains_threads
-+                            .then(|| thread_budget::chain_threads(planned, jobs))
-+                            .flatten();
-+                        let without = if thread_budget::cores_are_idle(jobs) {
-+                            planned
-+                        } else {
-+                            1
-+                        };
-+                        let threads = by_chain.map_or(without, |threads| threads.max(without));
++                        let threads = state.budget.threads(planned, jobs, chains_threads);
 +                        if threads != planned {
 +                            let argument = argument.clone();
 +                            let replacement = format!("--scint=threads={threads}");
@@ -38778,7 +38838,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  
          if let Err(e) = result {
              if let Some(diagnostic) = failed_scrape_diagnostic {
-@@ -525,11 +3434,31 @@ fn rustc(
+@@ -525,11 +3426,31 @@ fn rustc(
              return Err(e);
          }
  
@@ -38811,7 +38871,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  &rustc_dep_info_loc,
                  &dep_info_loc,
                  &cwd,
-@@ -538,7 +3467,10 @@ fn rustc(
+@@ -538,7 +3459,10 @@ fn rustc(
                  &rustc,
                  // Do not track source files in the fingerprint for registry dependencies.
                  is_local,
@@ -38822,7 +38882,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              )
              .with_context(|| {
                  internal(format!(
-@@ -546,9 +3478,55 @@ fn rustc(
+@@ -546,9 +3470,55 @@ fn rustc(
                      rustc_dep_info_loc.display()
                  ))
              })?;
@@ -38879,7 +38939,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          }
  
          // This mtime shift for .rmeta is a workaround as rustc incremental build
-@@ -566,7 +3544,11 @@ fn rustc(
+@@ -566,7 +3536,11 @@ fn rustc(
          //    However the check is a no-op (input has no change), so stuck.
          if mode.is_check() {
              for output in outputs.iter() {
@@ -38892,7 +38952,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              }
          }
  
-@@ -583,6 +3565,7 @@ fn rustc(
+@@ -583,6 +3557,7 @@ fn rustc(
          target: &Target,
          current_id: PackageId,
          mode: CompileMode,
@@ -38900,7 +38960,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      ) -> CargoResult<()> {
          let mut library_paths = vec![];
  
-@@ -636,6 +3619,11 @@ fn rustc(
+@@ -636,6 +3611,11 @@ fn rustc(
                      && (key.0 == current_id || *lt == LinkArgTarget::Cdylib)
                  {
                      rustc.arg("-C").arg(format!("link-arg={}", arg));
@@ -38912,7 +38972,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  }
              }
          }
-@@ -643,6 +3631,17 @@ fn rustc(
+@@ -643,6 +3623,17 @@ fn rustc(
      }
  }
  
@@ -38930,7 +38990,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  fn verbose_if_simple_exit_code(err: Error) -> Error {
      // If a signal on unix (`code == None`) or an abnormal termination
      // on Windows (codes like `0xC0000409`), don't hide the error details.
-@@ -663,6 +3662,107 @@ fn prebuild_lock_exclusive(lock: LockKey) -> Work {
+@@ -663,6 +3654,107 @@ fn prebuild_lock_exclusive(lock: LockKey) -> Work {
      })
  }
  
@@ -39038,7 +39098,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  fn downgrade_lock_to_shared(lock: LockKey) -> Work {
      Work::new(move |state| {
          state.downgrade_to_shared(&lock)?;
-@@ -670,30 +3770,95 @@ fn downgrade_lock_to_shared(lock: LockKey) -> Work {
+@@ -670,30 +3762,95 @@ fn downgrade_lock_to_shared(lock: LockKey) -> Work {
      })
  }
  
@@ -39140,7 +39200,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          target.set_src_path(TargetSourcePath::Path(path));
      }
  
-@@ -719,7 +3884,6 @@ fn link_targets(
+@@ -719,7 +3876,6 @@ fn link_targets(
              if let Some(ref path) = output.export_path {
                  let export_dir = export_dir.as_ref().unwrap();
                  paths::create_dir_all(export_dir)?;
@@ -39148,7 +39208,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  paths::link_or_copy(src, path)?;
              }
          }
-@@ -736,7 +3900,7 @@ fn link_targets(
+@@ -736,7 +3892,7 @@ fn link_targets(
                      machine_message::ArtifactDebuginfo::Named("line-tables-only")
                  }
              };
@@ -39157,7 +39217,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  opt_level: profile.opt_level.as_str(),
                  debuginfo: Some(debuginfo),
                  debug_assertions: profile.debug_assertions,
-@@ -744,18 +3908,58 @@ fn link_targets(
+@@ -744,18 +3900,58 @@ fn link_targets(
                  test: unit_mode.is_any_test(),
              };
  
@@ -39221,7 +39281,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          }
          Ok(())
      }))
-@@ -788,9 +3992,15 @@ fn add_plugin_deps(
+@@ -788,9 +3984,15 @@ fn add_plugin_deps(
  }
  
  fn get_dynamic_search_path(path: &Path) -> &Path {
@@ -39239,7 +39299,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      }
  }
  
-@@ -799,7 +4009,10 @@ fn get_dynamic_search_path(path: &Path) -> &Path {
+@@ -799,7 +4001,10 @@ fn get_dynamic_search_path(path: &Path) -> &Path {
  // Strip off prefixes like "native=" or "framework=" and filter out directories
  // **not** inside our output directory since they are likely spurious and can cause
  // clashes with system shared libraries (issue #3366).
@@ -39251,7 +39311,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  where
      I: Iterator<Item = &'a PathBuf>,
  {
-@@ -820,6 +4033,31 @@ where
+@@ -820,6 +4025,31 @@ where
      search_path
  }
  
@@ -39283,7 +39343,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  /// Prepares flags and environments we can compute for a `rustc` invocation
  /// before the job queue starts compiling any unit.
  ///
-@@ -850,26 +4088,65 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -850,26 +4080,65 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      base.inherit_jobserver(&build_runner.jobserver);
      build_deps_args(&mut base, build_runner, unit)?;
      add_cap_lints(build_runner.bcx, unit, &mut base);
@@ -39365,7 +39425,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      }
  
      if is_primary {
-@@ -894,6 +4171,8 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -894,6 +4163,8 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      // `unused_dependencies` tracking
      base.arg("--force-warn=unused_crate_dependencies");
  
@@ -39374,7 +39434,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      Ok(base)
  }
  
-@@ -958,19 +4237,8 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -958,19 +4229,8 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
          arg.push(rustdoc_dep_info_loc(build_runner, unit));
          rustdoc.arg(arg);
  
@@ -39396,7 +39456,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          }
      } else if build_runner.bcx.gctx.cli_unstable().rustdoc_mergeable_info && !wants_json_output {
          // toolchain resources are written at the end, at the same time as merging
-@@ -1030,15 +4298,14 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -1030,15 +4290,14 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
  
      rustdoc::add_output_format(build_runner, &mut rustdoc)?;
  
@@ -39419,7 +39479,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      Ok(rustdoc)
  }
  
-@@ -1046,9 +4313,11 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -1046,9 +4305,11 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
  #[tracing::instrument(skip_all)]
  fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<Work> {
      let mut rustdoc = prepare_rustdoc(build_runner, unit)?;
@@ -39431,7 +39491,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      let doc_dir = build_runner.files().output_dir(unit);
      // Create the documentation directory ahead of time as rustdoc currently has
      // a bug where concurrent invocations will race to create this directory if
-@@ -1058,13 +4327,19 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1058,13 +4319,19 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      let target_desc = unit.target.description_named();
      let name = unit.pkg.name();
      let build_script_outputs = Arc::clone(&build_runner.build_script_outputs);
@@ -39452,7 +39512,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      let pkg_root = unit.pkg.root().to_path_buf();
      let cwd = rustdoc
          .get_cwd()
-@@ -1113,6 +4388,28 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1113,6 +4380,28 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      }
  
      Ok(Work::new(move |state| {
@@ -39481,7 +39541,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          add_custom_flags(
              &mut rustdoc,
              &build_script_outputs.lock().unwrap(),
-@@ -1132,6 +4429,22 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1132,6 +4421,22 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
              }
          }
  
@@ -39504,7 +39564,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          if !is_json_output {
              let crate_dir = doc_dir.join(&crate_name);
              if crate_dir.exists() {
-@@ -1144,21 +4457,33 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1144,21 +4449,33 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
          state.running(&rustdoc);
          let timestamp = paths::set_invocation_time(&fingerprint_dir)?;
  
@@ -39552,7 +39612,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              .map_err(verbose_if_simple_exit_code)
              .with_context(|| format!("could not document `{}`", name));
  
-@@ -1180,7 +4505,9 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1180,7 +4497,9 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
                  &rustdoc,
                  // Should we track source file for doc gen?
                  is_local,
@@ -39562,7 +39622,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              )
              .with_context(|| {
                  internal(format_args!(
-@@ -1193,23 +4520,74 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1193,23 +4512,74 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
              paths::set_file_time_no_err(dep_info_loc, timestamp);
          }
  
@@ -39650,7 +39710,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  }
  
  enum CapLints {
-@@ -1283,14 +4661,10 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
+@@ -1283,14 +4653,10 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
      let mut json = String::from(
          "--json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent",
      );
@@ -39669,7 +39729,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      }
      if enable_timings {
          json.push_str(",timings");
-@@ -1298,11 +4672,32 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
+@@ -1298,11 +4664,32 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
      cmd.arg(json);
  
      let gctx = build_runner.bcx.gctx;
@@ -39703,7 +39763,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  /// Adds essential rustc flags and environment variables to the command to execute.
  fn build_base_args(
      build_runner: &BuildRunner<'_, '_>,
-@@ -1350,7 +4745,16 @@ fn build_base_args(
+@@ -1350,7 +4737,16 @@ fn build_base_args(
      }
  
      if unit.mode.is_check() {
@@ -39721,7 +39781,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      } else if !build_runner
          .bcx
          .target_data
-@@ -1368,7 +4772,9 @@ fn build_base_args(
+@@ -1368,7 +4764,9 @@ fn build_base_args(
          // files on disk.
          if unit.benefits_from_no_embed_metadata() {
              cmd.arg("--emit=dep-info,metadata,link");
@@ -39732,7 +39792,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          } else {
              cmd.arg("--emit=dep-info,link");
          }
-@@ -1376,7 +4782,9 @@ fn build_base_args(
+@@ -1376,7 +4774,9 @@ fn build_base_args(
          // If we don't use -Zembed-metadata=no, we emit .rmeta files only for rlib outputs.
          // This metadata may be used in this session for a pipelined compilation, or it may
          // be used in a future Cargo session as part of a pipelined compile.
@@ -39743,7 +39803,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              cmd.arg("--emit=dep-info,metadata,link");
          } else {
              cmd.arg("--emit=dep-info,link");
-@@ -1442,6 +4850,9 @@ fn build_base_args(
+@@ -1442,6 +4842,9 @@ fn build_base_args(
          // potentially a lot of --warn lint flags.
          Some(CapLints::Allow) => {}
      }
@@ -39753,7 +39813,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      cmd.args(&profile_rustflags);
  
      // `-C overflow-checks` is implied by the setting of `-C debug-assertions`,
-@@ -1482,6 +4893,9 @@ fn build_base_args(
+@@ -1482,6 +4885,9 @@ fn build_base_args(
          cmd.arg("--cfg").arg("test");
      }
  
@@ -39763,7 +39823,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      cmd.args(&features_args(unit));
      cmd.args(&check_cfg_args(unit));
  
-@@ -1493,6 +4907,7 @@ fn build_base_args(
+@@ -1493,6 +4899,7 @@ fn build_base_args(
              .arg(&format!("extra-filename=-{c_extra_filename}"));
      }
  
@@ -39771,7 +39831,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      if rpath {
          cmd.arg("-C").arg("rpath");
      }
-@@ -1505,7 +4920,7 @@ fn build_base_args(
+@@ -1505,7 +4912,7 @@ fn build_base_args(
      add_codegen_linker(cmd, build_runner, unit, bcx.gctx.target_applies_to_host()?);
  
      if incremental {
@@ -39780,7 +39840,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      }
  
      let pkg_hint_mostly_unused = match hints.mostly_unused {
-@@ -1543,8 +4958,61 @@ fn build_base_args(
+@@ -1543,8 +4950,61 @@ fn build_base_args(
      {
          cmd.arg("-Z").arg(format!("hint-msrv={version}"));
      }
@@ -39844,7 +39904,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  }
  
  /// All active features for the unit passed as `--cfg features=<feature-name>`.
-@@ -1688,8 +5156,7 @@ fn build_deps_args(
+@@ -1688,8 +5148,7 @@ fn build_deps_args(
          .pkg
          .manifest()
          .unstable_features()
@@ -39854,7 +39914,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  
      if is_multiple_build_scripts_enabled {
          for dep in deps {
-@@ -1760,14 +5227,25 @@ pub fn lib_search_paths(
+@@ -1760,14 +5219,25 @@ pub fn lib_search_paths(
  ) -> CargoResult<Vec<OsString>> {
      let mut lib_search_paths = Vec::new();
      if build_runner.bcx.gctx.cli_unstable().build_dir_new_layout {
@@ -39888,7 +39948,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      } else {
          let mut deps = OsString::from("dependency=");
          deps.push(build_runner.files().deps_dir(unit));
-@@ -1846,14 +5324,19 @@ fn dep_paths_for_args(unit: &Unit, build_runner: &BuildRunner<'_, '_>) -> Vec<Pa
+@@ -1846,14 +5316,19 @@ fn dep_paths_for_args(unit: &Unit, build_runner: &BuildRunner<'_, '_>) -> Vec<Pa
          .map(|u| build_runner.files().deps_dir(&u))
          .collect();
  
@@ -39916,7 +39976,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      paths.sort_unstable_by(|a, b| match (a.to_str(), b.to_str()) {
          (Some(a), Some(b)) => a.cmp(b),
          (Some(_), None) => std::cmp::Ordering::Less,
-@@ -1869,8 +5352,7 @@ fn is_public_dependency_enabled(build_runner: &BuildRunner<'_, '_>, unit: &Unit)
+@@ -1869,8 +5344,7 @@ fn is_public_dependency_enabled(build_runner: &BuildRunner<'_, '_>, unit: &Unit)
      unit.pkg
          .manifest()
          .unstable_features()
@@ -39926,7 +39986,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          || build_runner.bcx.gctx.cli_unstable().public_dependency
  }
  
-@@ -1926,7 +5408,10 @@ pub fn extern_args(
+@@ -1926,7 +5400,10 @@ pub fn extern_args(
  
          let outputs = build_runner.outputs(&dep.unit)?;
  
@@ -39938,7 +39998,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              // Example: rlib dependency for an rlib, rmeta is all that is required.
              let output = outputs
                  .iter()
-@@ -1991,12 +5476,7 @@ fn add_codegen_linker(
+@@ -1991,12 +5468,7 @@ fn add_codegen_linker(
  }
  
  /// Adds `-C incremental=<path>`.
@@ -39952,7 +40012,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      let mut arg = OsString::from("incremental=");
      arg.push(dir.as_os_str());
      cmd.arg("-C").arg(arg);
-@@ -2009,6 +5489,321 @@ fn envify(s: &str) -> String {
+@@ -2009,6 +5481,321 @@ fn envify(s: &str) -> String {
          .collect()
  }
  
@@ -40274,7 +40334,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  /// Configuration of the display of messages emitted by the compiler,
  /// e.g. diagnostics, warnings, errors, and message caching.
  struct OutputOptions {
-@@ -2036,8 +5831,6 @@ struct OutputOptions {
+@@ -2036,8 +5823,6 @@ struct OutputOptions {
  impl OutputOptions {
      fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let path = build_runner.files().message_cache_path(unit);
@@ -40283,7 +40343,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          let cache_cell = Some((path, OnceCell::new()));
  
          let show_diagnostics = true;
-@@ -2053,6 +5846,17 @@ impl OutputOptions {
+@@ -2053,6 +5838,17 @@ impl OutputOptions {
          }
      }
  
@@ -40301,7 +40361,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let cache_cell = None;
  
-@@ -2078,12 +5882,18 @@ impl OutputOptions {
+@@ -2078,12 +5874,18 @@ impl OutputOptions {
  /// contains a `Send`-able copy of the manifest information that we need for the
  /// enriched errors.
  struct ManifestErrorContext {
@@ -40323,7 +40383,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      /// A lookup for all the unambiguous renamings, mapping from the original package
      /// name to the renamed one.
      rename_table: HashMap<InternedString, InternedString>,
-@@ -2131,6 +5941,19 @@ fn on_stderr_line(
+@@ -2131,6 +5933,19 @@ fn on_stderr_line(
      Ok(())
  }
  
@@ -40343,7 +40403,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  /// Returns true if the line should be cached.
  fn on_stderr_line_inner(
      state: &JobState<'_, '_>,
-@@ -2150,6 +5973,12 @@ fn on_stderr_line_inner(
+@@ -2150,6 +5965,12 @@ fn on_stderr_line_inner(
          return Ok(true);
      }
  
@@ -40356,7 +40416,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      let mut compiler_message: Box<serde_json::value::RawValue> = match serde_json::from_str(line) {
          Ok(msg) => msg,
  
-@@ -2187,6 +6016,9 @@ fn on_stderr_line_inner(
+@@ -2187,6 +6008,9 @@ fn on_stderr_line_inner(
  
      // Returns `true` if the diagnostic was modified.
      let add_pub_in_priv_diagnostic = |diag: &mut String| -> bool {
@@ -40366,7 +40426,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          // We are parsing the compiler diagnostic here, as this information isn't
          // currently exposed elsewhere.
          // At the time of writing this comment, rustc emits two different
-@@ -2198,10 +6030,9 @@ fn on_stderr_line_inner(
+@@ -2198,10 +6022,9 @@ fn on_stderr_line_inner(
          static PRIV_DEP_REGEX: LazyLock<Regex> =
              LazyLock::new(|| Regex::new("from private dependency '([A-Za-z0-9-_]+)'").unwrap());
          if let Some(crate_name) = PRIV_DEP_REGEX.captures(diag).and_then(|m| m.get(1))
@@ -40379,7 +40439,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  .unwrap_or_else(|| manifest.path.clone())
                  .display()
                  .to_string();
-@@ -2210,13 +6041,13 @@ fn on_stderr_line_inner(
+@@ -2210,13 +6033,13 @@ fn on_stderr_line_inner(
                  crate_name.as_str()
              )))
              .element(
@@ -40395,7 +40455,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
                  .render(&report);
              diag.push_str(&rendered);
              diag.push('\n');
-@@ -2371,27 +6202,70 @@ fn on_stderr_line_inner(
+@@ -2371,27 +6194,70 @@ fn on_stderr_line_inner(
      struct ArtifactNotification<'a> {
          #[serde(borrow)]
          artifact: Cow<'a, str>,
@@ -40473,7 +40533,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          return Ok(true);
      }
  
-@@ -2439,6 +6313,18 @@ fn on_stderr_line_inner(
+@@ -2439,6 +6305,18 @@ fn on_stderr_line_inner(
  
  impl ManifestErrorContext {
      fn new(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> ManifestErrorContext {
@@ -40492,7 +40552,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
          let mut duplicates = HashSet::default();
          let mut rename_table = HashMap::default();
  
-@@ -2459,10 +6345,9 @@ impl ManifestErrorContext {
+@@ -2459,10 +6337,9 @@ impl ManifestErrorContext {
          }
  
          let bcx = build_runner.bcx;
@@ -40506,7 +40566,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              requested_kinds: bcx.target_data.requested_kinds().to_owned(),
              host_name: bcx.rustc().host,
              rename_table,
-@@ -2479,7 +6364,7 @@ impl ManifestErrorContext {
+@@ -2479,7 +6356,7 @@ impl ManifestErrorContext {
                  .err_width()
                  .diagnostic_terminal_width()
                  .unwrap_or(cargo_util_terminal::report::renderer::DEFAULT_TERM_WIDTH),
@@ -40515,7 +40575,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
      }
  
      fn requested_target_names(&self) -> impl Iterator<Item = &str> {
-@@ -2503,11 +6388,8 @@ impl ManifestErrorContext {
+@@ -2503,11 +6380,8 @@ impl ManifestErrorContext {
      /// baz = { path = "../bar", package = "bar" }
      /// ```
      fn find_crate_span(&self, unrenamed: &str) -> Option<Range<usize>> {
@@ -40528,7 +40588,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  
          if let Some((k, v)) = get_key_value(&spans, &["dependencies", orig_name]) {
              // We make some effort to find the unrenamed text: in
-@@ -2530,7 +6412,6 @@ impl ManifestErrorContext {
+@@ -2530,7 +6404,6 @@ impl ManifestErrorContext {
          // [target.'cfg(something)'.dependencies]. We filter out target tables
          // that don't match a requested target or a requested cfg.
          if let Some(target) = spans
@@ -40536,7 +40596,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
              .as_ref()
              .get("target")
              .and_then(|t| t.as_ref().as_table())
-@@ -2585,36 +6466,47 @@ fn replay_output_cache(
+@@ -2585,36 +6458,47 @@ fn replay_output_cache(
  ) -> Work {
      let target = target.clone();
      Work::new(move |state| {
@@ -40611,7 +40671,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4681a91d10d10403078474076af54fdb
  /// Provides a package name with descriptive target information,
  /// e.g., '`foo` (bin "bar" test)', '`foo` (lib doctest)'.
  fn descriptive_pkg_name(name: &str, target: &Target, mode: &CompileMode) -> String {
-@@ -2659,9 +6551,475 @@ fn scrape_output_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoR
+@@ -2659,9 +6543,475 @@ fn scrape_output_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoR
          .map(|outputs| outputs[0].path.clone())
  }
  
@@ -47307,10 +47367,10 @@ index ba5e1bc12f9e8fefddfced2ce6bc961c24a548dd..90f22abbc5830f3ce7329df73639f059
                  /*is_std*/ true,
 diff --git a/src/compiler/thread_budget.rs b/src/compiler/thread_budget.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e71131be8aac880b3e58e7bc33c7166d8af1808
+index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa247f41f3a
 --- /dev/null
 +++ b/src/compiler/thread_budget.rs
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,246 @@
 +//! When several frontend threads cost more than they give: a unit too small to share out, or too
 +//! few cores left for them. The count never changes the compiler's output.
 +
@@ -47375,30 +47435,56 @@ index 0000000000000000000000000000000000000000..5e71131be8aac880b3e58e7bc33c7166
 +    }
 +}
 +
-+/// Whether extra frontend threads can pay: more than two cores, on which this build's compilers
-+/// leave one free and other processes take at most half.
-+pub(super) fn cores_are_idle(jobs: usize) -> bool {
-+    others_leave_room(jobs, true)
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) enum Budget {
++    Single,
++    Normal,
++    Long,
++    Critical,
 +}
 +
-+thread_local! {
-+    static NEAR_CHAIN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-+}
++impl Budget {
++    /// Frontend workers can help until metadata is ready. Each competing job
++    /// holds its token through code generation. Prefer those jobs if they can
++    /// occupy the other slots through the estimated frontend time.
++    pub(super) fn at_dispatch(
++        jobs: usize,
++        estimate_ms: Option<usize>,
++        active: usize,
++        ready: impl Iterator<Item = usize>,
++        near_chain: impl FnOnce() -> Option<bool>,
++    ) -> Self {
++        let Some(ms) = estimate_ms else {
++            return Self::Normal;
++        };
++        let mut work = ms.saturating_mul(jobs.saturating_sub(1));
++        let idle = jobs.saturating_sub(active);
++        for (i, cost) in ready.enumerate() {
++            work = work.saturating_sub(cost);
++            if work == 0 && i + 1 >= idle {
++                return Self::Single;
++            }
++        }
++        if near_chain() == Some(true) {
++            Self::Critical
++        } else if ms >= 300 {
++            // The planner starts binary and test estimates at 300 ms.
++            Self::Long
++        } else {
++            Self::Normal
++        }
++    }
 +
-+/// Tells the compile started on this job thread whether much of the longest chain waits behind it.
-+pub(super) fn set_near_chain(near: Option<bool>) {
-+    NEAR_CHAIN.set(near);
-+}
-+
-+/// The front-end threads for this job thread's compile in place of `planned`, which is above one:
-+/// one far from the chain, up to eight near it. The caller never goes below what the compile
-+/// would get without its position.
-+pub(super) fn chain_threads(planned: usize, jobs: usize) -> Option<usize> {
-+    match NEAR_CHAIN.get()? {
-+        false => Some(1),
-+        // Job tokens bound the threads that run, so this build's own compilers are no reason
-+        // to hold back the ones everything else waits for.
-+        true => others_leave_room(jobs, false).then(|| planned.max(jobs.min(8))),
++    pub(super) fn threads(self, planned: usize, jobs: usize, chain_threads: bool) -> usize {
++        let boost = chain_threads && self == Self::Critical;
++        let needs_free_core = !chain_threads || self == Self::Normal;
++        if self == Self::Single || !others_leave_room(jobs, needs_free_core) {
++            1
++        } else if boost {
++            planned.max(jobs.min(8))
++        } else {
++            planned
++        }
 +    }
 +}
 +
@@ -47484,6 +47570,30 @@ index 0000000000000000000000000000000000000000..5e71131be8aac880b3e58e7bc33c7166
 +#[cfg(all(test, target_os = "linux"))]
 +mod tests {
 +    use super::*;
++
++    #[test]
++    fn queued_work_takes_precedence_over_more_frontend_workers() {
++        let choose = |ms, active, ready: &[usize], near| {
++            Budget::at_dispatch(8, ms, active, ready.iter().copied(), || near)
++        };
++        let full = Budget::at_dispatch(8, Some(100), 3, [140; 5].into_iter(), || panic!());
++        assert_eq!(full.threads(4, 8, true), 1);
++        assert_eq!(
++            choose(Some(100), 3, &[200; 4], Some(true)),
++            Budget::Critical
++        );
++        assert_eq!(choose(Some(100), 8, &[699], Some(true)), Budget::Critical);
++        assert_eq!(choose(Some(100), 8, &[700], Some(true)), Budget::Single);
++        assert_eq!(choose(Some(100), 9, &[], Some(true)), Budget::Critical);
++        assert_eq!(
++            choose(Some(500), 8, &[100; 24], Some(true)),
++            Budget::Critical
++        );
++        assert_eq!(choose(Some(500), 8, &[100; 35], Some(true)), Budget::Single);
++        assert_eq!(choose(Some(300), 8, &[1], Some(false)), Budget::Long);
++        assert_eq!(choose(Some(299), 8, &[1], Some(false)), Budget::Normal);
++        assert_eq!(choose(None, 8, &[100; 40], None), Budget::Normal);
++    }
 +
 +    #[test]
 +    fn a_grandchild_counts_with_and_without_the_children_file() {
