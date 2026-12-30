@@ -1,0 +1,18 @@
+<article>
+  <p class="topic">ripgrep 15.1.0 · x86-64 Linux</p>
+  <h1>Scint vs Forge</h1>
+  <p class="lede">Scint built ripgrep from scratch in {{cleanScint}} seconds. Forge took {{cleanForge}} seconds and stock Rust took {{cleanStock}}. Then we asked each binary to search a million lines. Forge finished first on all three searches.</p>
+  <p>We compared <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">Scint v0.1.0</a>, <a href="https://github.com/0xtlt/forge/tree/{{revision}}">Forge 0.3.0</a> and Rust 1.100.0. These results cover one release build on one host. They can’t tell you which compiler will win on your project.</p>
+  <h2>How long did the build take?</h2>
+  <p>Each tool started with an empty target and cache. We built once, ran the command again, added a comment and finally replaced the comment with code that printed a marker to stderr. That last change let us check that the new binary really ran.</p>
+  {{buildTable}}
+  <p>Scint took 43.8% less time than Forge on the clean build and 65.7% less after the code edit. With no changes, the difference was about seven milliseconds.</p>
+  <h2>How fast was the program?</h2>
+  <p>We used the clean binaries, one thread and three search patterns. Each tool ran six timed searches per pattern per build after a warmup. All 324 searches returned the expected counts.</p>
+  {{runTable}}
+  <p>If you spend your day changing ripgrep and rebuilding it, the compile time matters. If you build it once and run it thousands of times, measure your search patterns first. For a production release, we still recommend stock Rust.</p>
+  <h2>How to check the comparison</h2>
+  <p>We tried all six tool orders on a RAM filesystem in Debian 13 under WSL 2, with eight logical CPUs on an Intel Core i9-13900K. Each build used <code>build --release --locked --offline -j8</code>. We checked stdout, stderr and the lockfile.</p>
+  <p>We built the Forge plugin locally for Rust 1.100.0 and disabled LLVM fallback. <code>forge doctor</code> loaded the plugin and warned that its build marker was missing. Forge reported 41 compiled units and zero restored units on every clean build.</p>
+  <p><a href="https://github.com/hridaya423/scint/blob/v0.1.0/benchmarks/v0.1.0/forge.json">Inspect every run</a> or <a href="/faster-rust-builds">measure your own Cargo build</a>.</p>
+</article>

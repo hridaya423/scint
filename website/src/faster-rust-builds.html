@@ -1,0 +1,23 @@
+<article>
+  <p class="topic">Cargo timings</p>
+  <h1>How do I make Rust builds faster?</h1>
+  <p class="lede">Time the command you actually wait for. A clean release build on a new CI runner, a check after saving a file and a rebuild that spends most of its time linking need different fixes.</p>
+  <h2>Where did the minute go?</h2>
+  <p>Run this in a project with a committed Cargo.lock. Fetching first takes downloads out of the measurement. A fresh target directory leaves your usual build alone.</p>
+  <pre>cargo fetch --locked
+stock=$(mktemp -d)
+CARGO_TARGET_DIR="$stock" cargo build --release --locked --timings</pre>
+  <p>Open the HTML file Cargo prints at the end. In the <a href="https://doc.rust-lang.org/cargo/reference/timings.html">timing report</a>, follow the last crate back to the crates it waited for. Cutting ten seconds from a crate that finishes a minute early may save you nothing.</p>
+  <h2>What does the report look like?</h2>
+  <p><strong>The same dependencies build on every CI run.</strong> Start by preserving compatible build artifacts. For new runners with access to a shared cache, try <a href="https://github.com/mozilla/sccache">sccache</a> and check its hit rate. An empty cache has nothing to give you on the first run.</p>
+  <p><strong>The final binary takes ages.</strong> First measure the link separately. If it accounts for two seconds of a minute, a faster linker can save at most two seconds. If linking dominates, try a linker such as <a href="https://github.com/rui314/mold">mold</a> with the same compiler and profile.</p>
+  <p><strong>You only need a diagnostic.</strong> Try <code>cargo check</code>. It skips generating machine code for the crate you’re checking. A successful check can still miss errors that appear when you build. Here’s <a href="/how-it-works">why a check after a build can still take time</a>.</p>
+  <h2>What if I have to compile from scratch?</h2>
+  <p>On x86-64 Linux with glibc, <a href="/#get-started">install the Scint preview</a> and run the same build in another empty directory. Scint uses rustc with a different code generator and linker. It runs alongside your usual rustup toolchain.</p>
+  <pre>scint=$(mktemp -d)
+CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 build --release --locked --timings
+CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 test --locked</pre>
+  <p>For a fair comparison, record both compiler versions with <code>rustc -vV</code> and <code>rustc +scint-0.1.0 -vV</code>. Keep features, jobs and cache policy the same. Swap the order, give each clean build a new directory and compare medians. Time a real command with both binaries and check its output.</p>
+  <p>Across nine projects on eight Linux vCPUs, Scint v0.1.0 built releases 3.03 times as fast as Rust 1.100.0. That’s the geometric mean of nine speed ratios, each based on six runs per toolchain. For Just, the build fell from 68.68 to 7.13 seconds, but the four Just commands we tested took 4.4% to 5.8% longer. Keep stock Rust for production.</p>
+  <p><a href="/#results">Explore the measurements</a> or <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">check the raw data</a>.</p>
+</article>

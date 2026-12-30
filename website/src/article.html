@@ -9,7 +9,7 @@
   </header>
   <article>
     <p class="topic">How Scint works</p>
-    <h1>What can a check skip?</h1>
+    <h1>Why does cargo check repeat work after a build?</h1>
     <p class="lede">Run <code>cargo build</code> on ripgrep, then <code>cargo check</code> without editing a file. The check took {{stockTime}}&nbsp;ms with stock Rust and {{scintTime}}&nbsp;ms with Scint.</p>
     <figure>
       {{checks}}
@@ -24,6 +24,8 @@
     <pre>cargo +scint-0.1.0 build
 cargo +scint-0.1.0 check</pre>
     <p>Now enable a feature that changes a dependency. The old artifact may no longer match what your project needs. You should expect more work on that check.</p>
+    <h2>What if you edited a file?</h2>
+    <p>After a one-line edit to ripgrep, a check took 215 ms with stock Rust and 140 ms with Scint. That’s the comparison to use if you run a check every time you save. The much shorter time above applies only to a check immediately after a build with no edits.</p>
     <h2>What we measured</h2>
     <p>On 30 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran each toolchain six times. Stock Rust went before Scint three times and after it three times. We kept downloaded sources and started each build with an empty target and fresh caches. The clock below starts when we run the check.</p>
     <table>

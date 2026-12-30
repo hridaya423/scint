@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "build:pages": "node build.mjs --pages",
+    "build:pages": "node build.mjs --pages && node qa/search.mjs",
     "test": "node qa/fabric.mjs && node qa/disclosures.mjs && node qa/render.mjs && node qa/opening.mjs && node qa/lunar.mjs && node qa/plume.mjs && node qa/inspect.mjs"
   },
   "dependencies": { "three": "0.188.0" },

@@ -267,3 +267,4 @@ figcaption,caption{font-size:.8em;text-align:left;color:#a7b2c5;line-height:1.5}
 .story tr>:first-child{text-align:left}
 .story tr>:last-child{color:#9dc5ff}
 .story table tfoot{font-weight:630}
+.story pre{white-space:pre-wrap;overflow-wrap:anywhere}

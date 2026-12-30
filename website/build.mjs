@@ -1,3 +1,4 @@
+import { publishSearch } from "./search.mjs"
 import { results } from './benchmarks/results.mjs'
 import { build } from 'esbuild'
 import { readFileSync as read, writeFileSync, mkdirSync, copyFileSync } from 'node:fs'
@@ -76,7 +77,7 @@ function embed(file){
  return 'data:'+mime+';base64,'+read(file,'base64')
 }
 function font(family,file,weight=400){
- return '@font-face{font-family:'+family+';font-weight:'+weight+';src:url(data:font/woff2;base64,'+read('type/'+file+'.woff2','base64')+') format("woff2")}'
+ return '@font-face{font-family:'+family+';font-weight:'+weight+';font-display:swap;src:url(data:font/woff2;base64,'+read('type/'+file+'.woff2','base64')+') format("woff2")}'
 }
 const css=font('Flight','Geist-Variable','100 900')+font('Pixel','GeistPixel-Square')+font('Departure','DepartureMono')+text('src/style.css')
 const licenses='<!--'+text('type/Geist-OFL.txt')+'\n'+text('type/DepartureMono-OFL.txt')+'-->'
@@ -158,3 +159,5 @@ async function standalone(entry, html, name, controller) {
 }
 await standalone('src/flight-engine.js',home,pages?'index.html':'liftoff.html','src/renderer.js')
 await standalone('src/inspect.js',text('src/inspect.html').replace('<head>','<head>'+favicon).replace('{{mark}}',mark),'rocket.html')
+
+if(pages) publishSearch(forge,median)

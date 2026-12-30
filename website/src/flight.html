@@ -78,6 +78,12 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
     </div>
     <div class="questions">
       <details>
+        <summary>What is Scint?</summary>
+        <div class="answer">
+          <p>Scint is a free, open-source Rust toolchain. It pairs Cargo and rustc 1.100.0 with its own x86-64 code generator and the Wild linker. The installed compiler runs without LLVM. You can <a href="https://github.com/hridaya423/scint">read the source</a> or try the preview without an account.</p>
+        </div>
+      </details>
+      <details>
         <summary>Do I need to change my project?</summary>
         <div class="answer">
           <p>Keep your manifest and lockfile. Run <code>cargo +scint-0.1.0 check</code> in your project. Rustup selects Scint for that command only.</p>
@@ -86,7 +92,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>Which builds get faster?</summary>
         <div class="answer">
-          <p>Try a clean release build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. See the <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">full results</a>.</p>
+          <p>Try a clean release build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. <a href="https://tryscint.dev/faster-rust-builds">Measure your own build</a> or see <a href="https://tryscint.dev/scint-vs-forge">Scint and Forge build ripgrep</a>.</p>
         </div>
       </details>
       <details>
@@ -120,9 +126,9 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details name="platform">
         <summary>Linux or WSL 2 · x86-64</summary>
         <div class="answer">
-          <p>You’ll need rustup, curl, a C toolchain, OpenSSL 3 and zlib. Read the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">download v0.1.0</a> and verify it yourself.</p>
+          <p>Install rustup, curl, tar, sha256sum, a C toolchain, OpenSSL 3 and zlib. See the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release files</a>.</p>
           <pre>curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install.sh | sh</pre>
-          <p>Use the same command to update v0.1.0. Then test your project.</p>
+          <p>Run it again to update. Then test your project.</p>
           <pre>CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
         </div>
       </details>
