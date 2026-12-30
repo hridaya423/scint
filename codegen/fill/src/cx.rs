@@ -244,7 +244,9 @@ fn unwinding_cleanups_are_trivial(b: &Body) -> bool {
 
 impl<'tcx> Cx<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Self {
-        let count = unit.items().len();
+        Self::with_capacity(tcx, unit, unit.items().len())
+    }
+    pub fn with_capacity(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>, count: usize) -> Self {
         Cx {
             tcx,
             unit,

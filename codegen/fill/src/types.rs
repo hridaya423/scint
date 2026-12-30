@@ -126,6 +126,42 @@ pub struct Used {
     routines: FxHashSet<*const Routine>,
 }
 
+#[cfg(feature = "native-only")]
+pub struct Declarations<'tcx> {
+    spaces: FxHashMap<u32, DefId>,
+    routines: FxHashMap<usize, (Instance<'tcx>, DepNodeIndex)>,
+}
+
+#[cfg(feature = "native-only")]
+impl<'tcx> Cx<'tcx> {
+    pub fn declarations(&mut self) -> Declarations<'tcx> {
+        let w = self.world.get_mut();
+        Declarations {
+            spaces: w.space_of.drain().map(|(def, n)| (n, def)).collect(),
+            routines: w.routines.drain().map(|(instance, (r, reads))| (Arc::as_ptr(&r).addr(), (instance, reads))).collect(),
+        }
+    }
+
+    /// A short name is interned per thread and a namespace per World.
+    /// Reunite repeated instances before emitting any debug info.
+    pub fn import_routine(&self, from: &Declarations<'tcx>, r: &mut Arc<Routine>) {
+        let (instance, reads) = from.routines[&Arc::as_ptr(r).addr()];
+        let known = self.world.borrow().routines.get(&instance).cloned();
+        if let Some((known, dep)) = known {
+            *r = known;
+            self.tcx.dep_graph.read_index(dep);
+        } else {
+            let decl = Arc::make_mut(r);
+            decl.short = decl.short.text.into();
+            if let Within::Space(n) = decl.within {
+                decl.within = self.space(from.spaces[&n]);
+            }
+            self.world.borrow_mut().routines.insert(instance, (r.clone(), reads));
+        }
+        self.use_space(r.within);
+    }
+}
+
 impl<'tcx> Cx<'tcx> {
     /// Whether variables and types are wanted, not only lines.
     pub fn full(&self) -> bool {

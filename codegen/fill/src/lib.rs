@@ -43,6 +43,8 @@ mod lanes;
 mod lto;
 #[cfg(feature = "native-only")]
 mod native;
+#[cfg(feature = "native-only")]
+mod parallel;
 mod vectors;
 mod same;
 mod split;
@@ -515,19 +517,39 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
 }
 
 fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
-    let name = unit.name();
-    let mut cx = Cx::new(tcx, unit);
     let items = unit.items_in_deterministic_order(tcx);
-    for &(item, data) in &items {
-        item.predefine::<Bx<'_, '_>>(&mut cx, name.as_str(), data.linkage, data.visibility);
+    #[cfg(feature = "native-only")]
+    if let Some(cx) = parallel::fill(tcx, unit, &items) {
+        return finish_unit(cx);
     }
-    for &(item, data) in &items {
+    let mut cx = Cx::new(tcx, unit);
+    predefine(&mut cx, &items);
+    define(&mut cx, &items);
+    finish_unit(cx)
+}
+
+type Item<'tcx> = (rustc_middle::mono::MonoItem<'tcx>, rustc_middle::mono::MonoItemData);
+
+fn predefine<'tcx>(cx: &mut Cx<'tcx>, items: &[Item<'tcx>]) {
+    let name = cx.unit.name();
+    for &(item, data) in items {
+        item.predefine::<Bx<'_, '_>>(cx, name.as_str(), data.linkage, data.visibility);
+    }
+}
+
+fn define<'tcx>(cx: &mut Cx<'tcx>, items: &[Item<'tcx>]) {
+    let name = cx.unit.name();
+    for &(item, data) in items {
         if !form::SHIPPED {
-            breaks(true, item.symbol_name(tcx).name);
+            breaks(true, item.symbol_name(cx.tcx).name);
         }
-        item.define::<Bx<'_, '_>>(&mut cx, name.as_str(), data);
+        item.define::<Bx<'_, '_>>(cx, name.as_str(), data);
         cx.finish();
     }
+}
+
+fn finish_unit<'tcx>(cx: Cx<'tcx>) -> Unit {
+    let (tcx, unit, name) = (cx.tcx, cx.unit, cx.unit.name());
     maybe_create_entry_wrapper::<Bx<'_, '_>>(&cx, unit);
     cx.finish();
     cx.finish_types();
