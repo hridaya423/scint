@@ -314,6 +314,9 @@ impl Bundle {
                 };
                 for v in q.start..q.end {
                     let i = &b.insts[v as usize];
+                    if i.op == Op::Watch {
+                        continue;
+                    }
                     let [x, y, z] = i.op.operands();
                     [(x, i.a), (y, i.b), (z, Ref(i.c))].iter().filter(|r| r.0).for_each(|r| see(r.1));
                     if i.op.has_list() {
@@ -334,7 +337,12 @@ impl Bundle {
                 // A conversion clears its register first.
                 saved += often(k as u32) * if i.op == Op::IToF { 2 } else { 1 };
                 let [x, y, z] = i.op.operands();
-                [(x, i.a), (y, i.b), (z, Ref(i.c))].iter().filter(|r| r.0).filter_map(|r| value(r.1)).for_each(|v| uses[v as usize] -= 1);
+                for (read, r) in [(x, i.a), (y, i.b), (z, Ref(i.c))] {
+                    // A lane extracted in this block already replaced the scalar use above.
+                    if read && let Some(u) = value(r) && !w.out.iter().any(|x| (x.0, x.1) == (k as u32, u)) {
+                        uses[u as usize] -= 1;
+                    }
+                }
             }
         }
         for x in w.held.iter().filter(|x| x.param) {

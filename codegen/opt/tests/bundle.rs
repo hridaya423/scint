@@ -159,6 +159,11 @@ fn body(r: &mut Rng) -> Body {
         let c = put(&mut b, Op::Cmp, Ty::I64, Cond::ULt as u16, j, ps[4], 0);
         branch(&mut b, c, (inner, &list(j, &now)), (rest, &[]));
         b.begin(false, false);
+        if early {
+            for &x in &now {
+                put(&mut b, Op::Watch, Ty::None, 0, x, NONE, 0);
+            }
+        }
     } else if split {
         // Leaves with what it has when a number in memory is met.
         if early {
@@ -259,6 +264,13 @@ fn all(count: u64) -> (usize, usize) {
 }
 static BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[test]
+fn replaced_lane_is_counted_once() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // Seed 0 uses an inner loop's quotient on the back edge and in a removable subtraction.
+    assert!(all(1).0 > 0);
+}
+
 #[test]
 fn same() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
