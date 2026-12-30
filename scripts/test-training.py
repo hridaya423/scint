@@ -8,12 +8,18 @@ import sys
 import tempfile
 
 base = Path(__file__).resolve().parent.parent / "toolchain/dist-opt"
-unsupported = subprocess.run(
-    [sys.executable, base / "build-standalone-linux.py", ".", ".", "--self-host", "--bolt", "."],
-    capture_output=True, text=True,
-)
-if unsupported.returncode != 2 or "inline jump tables" not in unsupported.stderr:
-    raise RuntimeError("The self-hosted compiler must reject BOLT before setting up a build")
+for flags, reason in [
+    (["--bolt", "."], "inline jump tables"),
+    (["--thin-lto", "--bolt", "."], "inline jump tables"),
+    (["--pgo"], "PGO requires a stock bootstrap compiler"),
+]:
+    unsupported = subprocess.run(
+        [sys.executable, base / "build-standalone-linux.py", ".", ".", "--self-host", *flags],
+        capture_output=True, text=True,
+    )
+    if unsupported.returncode != 2 or reason not in unsupported.stderr:
+        raise RuntimeError(f"Unexpected response to --self-host {flags}: {unsupported.stderr}")
+
 stock = Path(subprocess.check_output(["rustc", "+1.100.0", "--print", "sysroot"], text=True).strip())
 ext = ".exe" if os.name == "nt" else ""
 rustc, cargo = (stock / "bin" / (tool + ext) for tool in ("rustc", "cargo"))

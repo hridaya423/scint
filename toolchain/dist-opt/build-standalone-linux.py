@@ -437,8 +437,8 @@ def main():
     args = parser.parse_args()
     if args.mimalloc and not shutil.which("cmake"):
         parser.error("--mimalloc requires CMake on PATH")
-    if args.self_host and (args.thin_lto or args.pgo):
-        parser.error("PGO and compiler dylib LTO require a stock bootstrap compiler")
+    if args.self_host and args.pgo:
+        parser.error("PGO requires a stock bootstrap compiler")
     if args.self_host and args.bolt:
         parser.error("BOLT cannot safely rewrite Scint's inline jump tables. Use --bolt only for stock bootstrap.")
     if args.bolt:

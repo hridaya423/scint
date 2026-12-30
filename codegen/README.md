@@ -82,6 +82,12 @@ The second pass uses stage one's Cargo and compiler. Both passes copy the seed's
 linker by default. Add `--build-wild` to rebuild the pinned, patched Wild checkout
 with the newly built Cargo and compiler. The builder checks the source tree
 before compiling and installs the resulting linker in both locations.
+
+Add `--thin-lto` to the second pass to optimize across compiler crates with Scint.
+Scint joins their stored representations into one program object. This option
+requires a first pass that supports protected ELF symbols through LTO.
+Keep `--pgo` and `--bolt` on the first pass.
+
 The package still requires a system C toolchain and the native libraries
 that Cargo links against. Check dynamic dependencies with `ldd -r` on the intended host.
 
