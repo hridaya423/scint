@@ -1330,7 +1330,7 @@ impl<'tcx> MiscCodegenMethods<'tcx> for Cx<'tcx> {
         Some(Fun { sym, sig: sig.0 })
     }
     fn intrinsic_call_expects_place_always(&self, name: Symbol) -> bool {
-        name == rustc_span::sym::black_box
+        name == rustc_span::sym::black_box || cfg!(feature = "native-only") && name == rustc_span::sym::va_copy
     }
 }
 

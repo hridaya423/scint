@@ -289,6 +289,7 @@ pub struct Compiler {
     /// The last instruction made no code, so its result has the upper bits of what it was made from.
     kept: bool,
     frame_end: u32,
+    va_list: u32,
     /// With `tight`: whose home each is, and what `lay_out` needs: the first position of each block and its predecessors' ends.
     homed: Vec<u32>,
     first: Vec<(u32, u32, u32)>,
@@ -428,6 +429,25 @@ fn float_cond(c: Cond) -> (bool, [Option<Cc>; 2], bool) {
         Cond::UEq => one(false, Cc::E),
         Cond::ONe => one(false, Cc::Ne),
         _ => one(false, Cc::P),
+    }
+}
+
+/// SysV AMD64, variable argument lists. The 24-byte header precedes an aligned register save area.
+pub const VA_BYTES: u32 = 32 + 48 + 8 * 16;
+
+/// RAX points at the first unnamed stack argument. Save registers before moving any named ones.
+pub fn save_varargs(asm: &mut Asm, base: u32, gp: usize, fp: u32) {
+    let at = |n: u32| Mem::at(RSP, (base + n) as i32);
+    asm.store_i(Size::D, at(0), (gp * 8) as i32);
+    asm.store_i(Size::D, at(4), (48 + fp * 16) as i32);
+    asm.store(Size::Q, at(8), RAX);
+    asm.lea(Size::Q, RAX, at(32));
+    asm.store(Size::Q, at(16), RAX);
+    for (k, r) in [RDI, RSI, RDX, RCX, Reg(8), Reg(9)].into_iter().enumerate().skip(gp) {
+        asm.store(Size::Q, at(32 + k as u32 * 8), r);
+    }
+    for k in fp..8 {
+        asm.vec_store(VecStore::MovUps, at(32 + 48 + k * 16), Xmm(k as u8));
     }
 }
 
@@ -1152,9 +1172,17 @@ impl Compiler {
             // Shadow space for calls. Keeping it always also covers memcpy/memset calls that `begin` does not list.
             out = out.max(32);
         }
+        let variadic = b.sigs[0].flags & VARIADIC != 0;
+        if variadic {
+            if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                return Err("a function with a variable number of arguments");
+            }
+            self.va_list = out.next_multiple_of(16);
+            out = self.va_list + VA_BYTES;
+        }
         let mut end = out.next_multiple_of(16);
         self.slot_at.clear();
-        self.aligned = false;
+        self.aligned = variadic;
         for s in &b.slots {
             let (Const::Bits(size), Const::Bits(align)) = (s.size, s.align) else { unreachable!() };
             end = end.next_multiple_of(align.clamp(1, 16) as u32);
@@ -1839,12 +1867,9 @@ impl Compiler {
 
     fn arguments(&mut self, b: &Body) -> Result<(), Refusal> {
         let own = &b.sigs[0];
-        if own.flags & VARIADIC != 0 {
-            return Err("a function with a variable number of arguments");
-        }
         let mut all = [(0usize, Where::Reg(0)); 64];
         let mut count = 0;
-        places(b, own, &[], |k, w, _| {
+        let (stack, fp) = places(b, own, &[], |k, w, _| {
             if count < 64 {
                 all[count] = (k, w);
             }
@@ -1852,6 +1877,12 @@ impl Compiler {
         })?;
         if count > 64 {
             return Err("more than 64 arguments");
+        }
+        if own.flags & VARIADIC != 0 {
+            let gp = all[..count].iter().filter(|(_, w)| matches!(w, Where::Reg(0..16))).count();
+            self.asm.lea(Size::Q, RAX, self.from_caller(stack));
+            self.patch(stack);
+            save_varargs(&mut self.asm, self.va_list, gp, fp.into());
         }
         self.block = 0;
         self.now = 0;
@@ -2945,6 +2976,12 @@ impl Compiler {
             Op::FToI => {
                 self.float_to_int(b, u, n, &i);
                 return Ok(());
+            }
+            Op::VaList => {
+                self.release();
+                let d = self.fresh(b, n, t);
+                self.asm.lea(Size::Q, Reg(d), Mem::at(RSP, self.va_list as i32));
+                self.define(n, d);
             }
             Op::ThreadAddr => {
                 #[cfg(target_os = "windows")]

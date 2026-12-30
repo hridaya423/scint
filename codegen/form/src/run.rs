@@ -434,6 +434,7 @@ pub fn run_in(b: &Body, args: &[u64], m: &mut Memory, around: &mut dyn Around, s
                 }
                 Op::SlotAddr => ((slots + i.c as usize + 1) as u64) << 32,
                 Op::ThreadAddr => x()?,
+                Op::VaList => return Err("the interpreter has no C argument list".into()),
                 Op::Offset => x()?.wrapping_add(y()? << i.aux).wrapping_add(i.c as i32 as i64 as u64),
                 Op::Load => m.read(x()?.wrapping_add(i.c as i32 as i64 as u64), t.bytes() as u64).map_err(|e| format!("v{n}: {e}"))?,
                 Op::Store => {

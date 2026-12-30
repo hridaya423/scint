@@ -296,3 +296,9 @@ for o in 0 3; do
     done
 done
 echo "thread-local addresses matched"
+"${CC:-cc}" -c "$cases/variadic/call.c" -o variadic.o
+for o in 0 3; do
+    FILL_CHECK=1 native --edition=2024 -Copt-level="$o" -Clink-arg=variadic.o "$cases/variadic/main.rs" -o variadic
+    ./variadic
+done
+echo "variadic functions matched"

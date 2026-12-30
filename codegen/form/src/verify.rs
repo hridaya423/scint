@@ -182,6 +182,7 @@ pub fn verify(b: &Body) -> Result<(), String> {
             Op::Move if types[0] != Ty::Ptr || types[1] != Ty::Ptr => return bad("moves between no pointers".into()),
             Op::TagOf | Op::SetTag | Op::DropVal if types[0] != Ty::Ptr => return bad("the address is no pointer".into()),
             Op::SlotAddr if i.c as usize >= b.slots.len() || i.ty != Ty::Ptr => return bad("no such slot".into()),
+            Op::VaList if own.flags & VARIADIC == 0 || i.ty != Ty::Ptr => return bad("no variadic argument list".into()),
             Op::Invoke if i.aux > 2 || i.ty != Ty::None => return bad("at most two results, and they belong to the next block".into()),
             Op::ThreadAddr if !matches!(i.a.kind(), Kind::Sym(_)) => return bad("wants a symbol".into()),
             Op::ThreadAddr if !matches!(i.aux, 0 | TLS_INITIAL_EXEC) => return bad("unknown TLS model".into()),

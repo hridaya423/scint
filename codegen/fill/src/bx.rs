@@ -1448,9 +1448,51 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
         let (c, a, b) = (self.operand(c), self.operand(x), self.operand(y));
         Val::at(x.ty, self.emit(Op::Select, m, 0, c, a, b.0))
     }
-    fn va_arg(&mut self, _: Val, t: T) -> Val {
-        self.refuse("va_arg");
-        Val::undef(t)
+    fn va_arg(&mut self, list: Val, t: T) -> Val {
+        let (cursor, stride, limit) = match t {
+            T::Int(32 | 64) | T::Ptr => (0, 8, 48),
+            T::Int(128) => (0, 16, 48),
+            T::F64 | T::F128 => (4, 16, 176),
+            _ => {
+                self.refuse("unsupported va_arg type");
+                return Val::undef(t);
+            }
+        };
+        let word = Align::from_bytes(8).unwrap();
+        let dword = Align::from_bytes(4).unwrap();
+        let loc = self.step(list, cursor);
+        let off = self.load(T::Int(32), loc, dword);
+        // An i128 needs two GP registers. If only one remains, a later argument can still use it.
+        let fits = self.icmp(IntPredicate::IntULE, off, Val::bits(off.ty, limit - stride));
+        let source = self.alloca(Size::from_bytes(8), word);
+        let (reg, stack, done) = (self.new_block(), self.new_block(), self.new_block());
+        self.cond_br(fits, reg, stack);
+        self.block = reg;
+        let saved = self.step(list, 16);
+        let base = self.load(T::Ptr, saved, word);
+        let index = self.zext(off, T::I64);
+        let arg = self.step_by(base, index, 1, true);
+        self.store(arg, source, word);
+        let next = self.binary(Op::Add, off, Val::bits(off.ty, stride));
+        self.store(next, loc, dword);
+        self.br(done);
+        self.block = stack;
+        let overflow = self.step(list, 8);
+        let mut arg = self.load(T::Ptr, overflow, word);
+        let wide = matches!(t, T::Int(128) | T::F128);
+        if wide {
+            let addr = self.ptrtoint(arg, T::I64);
+            let rounded = self.binary(Op::Add, addr, Val::bits(T::I64, 15));
+            let aligned = self.binary(Op::And, rounded, Val::bits(T::I64, !15u64 as u128));
+            arg = self.inttoptr(aligned, T::Ptr);
+        }
+        self.store(arg, source, word);
+        let next = self.step(arg, if wide { 16 } else { 8 });
+        self.store(next, overflow, word);
+        self.br(done);
+        self.block = done;
+        let address = self.load(T::Ptr, source, word);
+        self.load(t, address, word)
     }
     fn extract_element(&mut self, v: Val, _: Val) -> Val {
         self.refuse("an element of a vector");

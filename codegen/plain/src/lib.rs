@@ -152,7 +152,9 @@ impl Compiler {
 
     fn function(&mut self, b: &Body, u: &Unit, start: u32, relocs: usize) -> Result<u32, Refusal> {
         let own = &b.sigs[0];
-        if !matches!(own.conv, Conv::C | Conv::Rust | Conv::SysV64) || own.flags & VARIADIC != 0 {
+        if !matches!(own.conv, Conv::C | Conv::Rust | Conv::SysV64)
+            || own.flags & VARIADIC != 0 && !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        {
             return Err("another calling convention");
         }
         self.arrange(b)?;
@@ -237,6 +239,9 @@ impl Compiler {
             }
         }
         out = out.next_multiple_of(16);
+        if b.sigs[0].flags & VARIADIC != 0 {
+            out += machine::compile::VA_BYTES;
+        }
         self.wait = out;
         let mut top = out + most * 16;
         self.free.iter_mut().for_each(Vec::clear);
@@ -320,7 +325,12 @@ impl Compiler {
         let l = self.here();
         self.frames.push((l, Frame::Size(f as u32 + 8)));
         let mut all = vec![];
-        places(b, &b.sigs[0], |k, w| all.push((k, w)))?;
+        let (stack, fp) = places(b, &b.sigs[0], |k, w| all.push((k, w)))?;
+        if b.sigs[0].flags & VARIADIC != 0 {
+            let gp = all.iter().filter(|(_, w)| matches!(w, Where::Int(_))).count();
+            self.asm.lea(Size::Q, RAX, Mem::at(RSP, f + 8 + stack as i32));
+            machine::compile::save_varargs(&mut self.asm, self.wait - machine::compile::VA_BYTES, gp, fp);
+        }
         let (first, params) = (b.blocks[0].start, b.blocks[0].params as u32);
         for n in first..first + params {
             let (c, t) = (b.insts[n as usize].c, b.insts[n as usize].ty);
@@ -845,6 +855,10 @@ impl Compiler {
                 self.get(b, u, i.a, RAX);
                 self.get(b, u, i.b, RCX);
                 self.asm.lea(Size::Q, RAX, Mem::indexed(RAX, RCX, i.aux as u8, i.c as i32));
+                self.put(n, RAX);
+            }
+            Op::VaList => {
+                self.asm.lea(Size::Q, RAX, Mem::at(RSP, (self.wait - machine::compile::VA_BYTES) as i32));
                 self.put(n, RAX);
             }
             Op::ThreadAddr => {

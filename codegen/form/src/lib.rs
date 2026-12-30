@@ -159,6 +159,8 @@ names! {
         Invoke = "invoke", Jump = "jump", Branch = "branch", Switch = "switch", Return = "ret", Resume = "resume", Never = "never",
         // Stops the program, as the intrinsic `abort`. `Never` may do anything, because it is never reached.
         Trap = "trap",
+        // Address of the initial va_list in this function's frame.
+        VaList = "va_list",
     }
 }
 
@@ -208,7 +210,7 @@ impl Ty {
 
 impl Op {
     pub const fn ends_block(self) -> bool {
-        self as u8 >= Op::Invoke as u8
+        self as u8 >= Op::Invoke as u8 && self as u8 <= Op::Trap as u8
     }
     pub const fn typed(self) -> bool {
         matches!(self, Op::TagOf | Op::SetTag | Op::Move | Op::DropVal | Op::Intrinsic)
@@ -226,7 +228,7 @@ impl Op {
     /// Which of a, b and c are operands.
     pub const fn operands(self) -> [bool; 3] {
         match self {
-            Op::Param | Op::SlotAddr | Op::Fence | Op::Pause | Op::Live | Op::Dead | Op::Jump | Op::Return | Op::Never | Op::Trap => [false; 3],
+            Op::Param | Op::SlotAddr | Op::VaList | Op::Fence | Op::Pause | Op::Live | Op::Dead | Op::Jump | Op::Return | Op::Never | Op::Trap => [false; 3],
             Op::Second | Op::Same | Op::ZExt | Op::SExt | Op::Trunc | Op::Bits | Op::IToF | Op::FToI | Op::FExt | Op::FTrunc | Op::FNeg | Op::Clz | Op::Ctz | Op::Pop | Op::Swap | Op::Sqrt | Op::Half | Op::Splat | Op::Tops | Op::ThreadAddr | Op::Watch => [true, false, false],
             Op::Load | Op::TagOf | Op::DropVal | Op::Call | Op::Invoke | Op::Branch | Op::Switch | Op::Resume => [true, false, false],
             Op::Select | Op::Copy | Op::Set | Op::CmpXchg | Op::AddC | Op::SubB => [true; 3],

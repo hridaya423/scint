@@ -153,6 +153,16 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         let float = args.first().is_some_and(|a| matches!(a.layout.backend_repr, BackendRepr::Scalar(_)) && a.layout.ty.is_floating_point());
         let v = match name {
             #[cfg(feature = "native-only")]
+            sym::va_arg => self.va_arg(arg(0), self.immediate_backend_type(layout)),
+            #[cfg(feature = "native-only")]
+            sym::va_copy => {
+                let to = place.unwrap();
+                self.memcpy(to.llval, to.align, arg(0), layout.align.abi, self.const_usize(layout.size.bytes()), MemFlags::empty(), None);
+                return IntrinsicResult::WroteIntoPlace;
+            }
+            #[cfg(feature = "native-only")]
+            sym::va_end => return IntrinsicResult::Operand(OperandValue::ZeroSized),
+            #[cfg(feature = "native-only")]
             sym::fmaf16 | sym::fmaf128 | sym::fmuladdf16 | sym::fmuladdf128 => {
                 let t = arg(0).ty;
                 self.runtime(if t == T::F16 { "fmaf16" } else { "fmaf128" }, &[arg(0), arg(1), arg(2)], t)
@@ -389,8 +399,14 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         self.refuse("a checked vtable");
         Val::undef(T::Ptr)
     }
-    fn va_start(&mut self, _: Val) {
-        self.refuse("a function with variable arguments");
+    fn va_start(&mut self, list: Val) {
+        if !cfg!(feature = "native-only") {
+            self.refuse("a function with variable arguments");
+            return;
+        }
+        let start = self.emit(Op::VaList, form::Ty::Ptr, 0, form::Ref::NONE, form::Ref::NONE, 0);
+        let align = Align::from_bytes(8).unwrap();
+        self.memcpy(list, align, Val::at(T::Ptr, start), align, self.const_usize(24), MemFlags::empty(), None);
     }
     fn retag_mem(&mut self, _: Val, _: &RetagInfo<Val>) {}
     fn retag_reg(&mut self, p: Val, _: &RetagInfo<Val>) -> Val {
