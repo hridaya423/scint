@@ -33048,7 +33048,7 @@ index 0000000000000000000000000000000000000000..7c2940c17de0cbef30efdd8bc0f26a38
 +    }
 +}
 diff --git a/src/compiler/job_queue/mod.rs b/src/compiler/job_queue/mod.rs
-index a581e1135d2dfb98001ed73632d84637a965b0a4..af76d07ee088b3b8a4b4977327c63153ec7eceb4 100644
+index a581e1135d2dfb98001ed73632d84637a965b0a4..2351e2d9fed971df099502ab8039f6897ffc81e7 100644
 --- a/src/compiler/job_queue/mod.rs
 +++ b/src/compiler/job_queue/mod.rs
 @@ -63,9 +63,11 @@
@@ -34498,7 +34498,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..af76d07ee088b3b8a4b4977327c63153
 +                .iter()
 +                .rev()
 +                .filter(|(_, job, _)| job.freshness().is_dirty())
-+                .filter_map(|(unit, ..)| self.expected.get(unit).map(|time| time.queued));
++                .map(|(unit, ..)| self.expected.get(unit).map(|time| time.queued));
 +            thread_budget::Budget::at_dispatch(jobs, estimate, active, ready, || {
 +                self.queue.near_chain(
 +                    unit,
@@ -34616,7 +34616,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..af76d07ee088b3b8a4b4977327c63153
 +        let opt = ExpectedTime::library(20, true, Some(&Lto::OnlyBitcode));
 +        assert_eq!((opt.metadata, opt.all, opt.queued), (70, 280, 130));
 +        let choose = |count| {
-+            let ready = std::iter::repeat_n(opt.queued, count);
++            let ready = std::iter::repeat_n(Some(opt.queued), count);
 +            Budget::at_dispatch(8, Some(500), 8, ready, || Some(false))
 +        };
 +        assert_eq!(choose(16), Budget::Long);
@@ -47508,10 +47508,10 @@ index ba5e1bc12f9e8fefddfced2ce6bc961c24a548dd..90f22abbc5830f3ce7329df73639f059
                  /*is_std*/ true,
 diff --git a/src/compiler/thread_budget.rs b/src/compiler/thread_budget.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa247f41f3a
+index 0000000000000000000000000000000000000000..3529da784e9fb0962bb5583910da09b9a8bd4a61
 --- /dev/null
 +++ b/src/compiler/thread_budget.rs
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,271 @@
 +//! When several frontend threads cost more than they give: a unit too small to share out, or too
 +//! few cores left for them. The count never changes the compiler's output.
 +
@@ -47580,6 +47580,7 @@ index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa2
 +pub(super) enum Budget {
 +    Single,
 +    Normal,
++    Sparse(usize),
 +    Long,
 +    Critical,
 +}
@@ -47592,15 +47593,22 @@ index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa2
 +        jobs: usize,
 +        estimate_ms: Option<usize>,
 +        active: usize,
-+        ready: impl Iterator<Item = usize>,
++        ready: impl Iterator<Item = Option<usize>>,
 +        near_chain: impl FnOnce() -> Option<bool>,
 +    ) -> Self {
 +        let Some(ms) = estimate_ms else {
-+            return Self::Normal;
++            // With fewer dirty units than slots the planner omits costs. Count even
++            // unpriced jobs, including this one, before sharing unused cores.
++            let demand = active + ready.take(jobs).count();
++            return if demand > 0 && demand <= jobs / 3 {
++                Self::Sparse(demand)
++            } else {
++                Self::Normal
++            };
 +        };
 +        let mut work = ms.saturating_mul(jobs.saturating_sub(1));
 +        let idle = jobs.saturating_sub(active);
-+        for (i, cost) in ready.enumerate() {
++        for (i, cost) in ready.flatten().enumerate() {
 +            work = work.saturating_sub(cost);
 +            if work == 0 && i + 1 >= idle {
 +                return Self::Single;
@@ -47617,23 +47625,26 @@ index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa2
 +    }
 +
 +    pub(super) fn threads(self, planned: usize, jobs: usize, chain_threads: bool) -> usize {
-+        let boost = chain_threads && self == Self::Critical;
-+        let needs_free_core = !chain_threads || self == Self::Normal;
-+        if self == Self::Single || !others_leave_room(jobs, needs_free_core) {
-+            1
-+        } else if boost {
-+            planned.max(jobs.min(8))
-+        } else {
-+            planned
++        if self == Self::Single {
++            return 1;
++        }
++        // available_parallelism already reflects affinity and a cgroup CPU limit.
++        let cores = std::thread::available_parallelism()
++            .map_or(1, |n| n.get())
++            .min(jobs.max(1));
++        let needs_free_core = !chain_threads || matches!(self, Self::Normal | Self::Sparse(_));
++        if !others_leave_room(cores, needs_free_core) {
++            return 1;
++        }
++        match self {
++            Self::Critical if chain_threads => planned.max(jobs.min(8)),
++            Self::Sparse(demand) if chain_threads => planned.max((cores / demand).min(4)),
++            _ => planned,
 +        }
 +    }
 +}
 +
-+fn others_leave_room(jobs: usize, needs_free_core: bool) -> bool {
-+    // available_parallelism already reflects affinity and a cgroup CPU limit.
-+    let cores = std::thread::available_parallelism()
-+        .map_or(1, |n| n.get())
-+        .min(jobs.max(1));
++fn others_leave_room(cores: usize, needs_free_core: bool) -> bool {
 +    let compiling = COMPILING.load(Ordering::Relaxed);
 +    if cores <= 2 || needs_free_core && compiling >= cores {
 +        return false;
@@ -47715,9 +47726,9 @@ index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa2
 +    #[test]
 +    fn queued_work_takes_precedence_over_more_frontend_workers() {
 +        let choose = |ms, active, ready: &[usize], near| {
-+            Budget::at_dispatch(8, ms, active, ready.iter().copied(), || near)
++            Budget::at_dispatch(8, ms, active, ready.iter().copied().map(Some), || near)
 +        };
-+        let full = Budget::at_dispatch(8, Some(100), 3, [140; 5].into_iter(), || panic!());
++        let full = Budget::at_dispatch(8, Some(100), 3, [Some(140); 5].into_iter(), || panic!());
 +        assert_eq!(full.threads(4, 8, true), 1);
 +        assert_eq!(
 +            choose(Some(100), 3, &[200; 4], Some(true)),
@@ -47734,6 +47745,20 @@ index 0000000000000000000000000000000000000000..17123ac89755f3ed00a3d0b35020dfa2
 +        assert_eq!(choose(Some(300), 8, &[1], Some(false)), Budget::Long);
 +        assert_eq!(choose(Some(299), 8, &[1], Some(false)), Budget::Normal);
 +        assert_eq!(choose(None, 8, &[100; 40], None), Budget::Normal);
++    }
++
++    #[test]
++    fn unpriced_jobs_still_compete_for_cores() {
++        let choose = |jobs, active, waiting| {
++            Budget::at_dispatch(jobs, None, active, std::iter::repeat_n(None, waiting), || {
++                panic!()
++            })
++        };
++        assert_eq!(choose(8, 1, 0), Budget::Sparse(1));
++        assert_eq!(choose(8, 1, 1), Budget::Sparse(2));
++        assert_eq!(choose(8, 2, 1), Budget::Normal);
++        assert_eq!(choose(4, 1, 1), Budget::Normal);
++        assert_eq!(choose(2, 1, 0), Budget::Normal);
 +    }
 +
 +    #[test]
