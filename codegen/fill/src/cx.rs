@@ -539,7 +539,8 @@ impl<'tcx> Cx<'tcx> {
             #[cfg(feature = "native-only")]
             { f.draft.body.needs |= self.target_needs; }
             f.sigs.clear();
-            let own = f.draft.body.add_sig(s.conv, s.flags, &s.args, &s.results);
+            let flags = if self.tcx.sess.opts.cg.jump_tables { s.flags } else { s.flags | form::NO_JUMP_TABLES };
+            let own = f.draft.body.add_sig(s.conv, flags, &s.args, &s.results);
             f.sigs.push((sig, own));
             let first = f.draft.block(false, false);
             for (k, a) in s.args.iter().enumerate() {

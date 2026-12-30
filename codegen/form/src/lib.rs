@@ -334,6 +334,8 @@ pub const VARIADIC: u8 = 1;
 /// No exception leaves the callee, so its calls need no landing block.
 pub const NO_UNWIND: u8 = 2;
 pub const NO_RETURN: u8 = 4;
+/// Only on a definition. In LTO, each function keeps its crate's switch lowering policy.
+pub const NO_JUMP_TABLES: u8 = 8;
 
 /// On `ThreadAddr`, the loader assigns the offset before the program starts.
 pub const TLS_INITIAL_EXEC: u16 = 1;

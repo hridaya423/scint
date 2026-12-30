@@ -3875,7 +3875,7 @@ impl Compiler {
                 }
                 cases.sort_unstable_by_key(|c| c.0);
                 // Taken before the ways are planned: it may send a value to the stack.
-                let base = has_dense(&cases, mask).then(|| Reg(self.temp(b, false)));
+                let base = (b.sigs[0].flags & form::NO_JUMP_TABLES == 0 && has_dense(&cases, mask)).then(|| Reg(self.temp(b, false)));
                 cases.clear();
                 self.plan(b, l[0], &l[2..k], &[]);
                 let other = self.target(l[0]);

@@ -43,7 +43,7 @@ struct Plan {
 
 /// Numbers its tables from `next` on.
 pub fn tables(b: &mut Body, out: &mut Body, next: u64, made: &mut Vec<Table>) -> bool {
-    if !b.blocks.iter().any(|q| b.insts[q.end as usize - 1].op == Op::Switch) {
+    if b.sigs.first().is_some_and(|s| s.flags & NO_JUMP_TABLES != 0) || !b.blocks.iter().any(|q| b.insts[q.end as usize - 1].op == Op::Switch) {
         return false;
     }
     let mut plans: Vec<Option<Plan>> = vec![];

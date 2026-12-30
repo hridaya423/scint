@@ -130,6 +130,31 @@ native --edition 2024 -Ccodegen-units=8 -Cdebuginfo=2 section.rs -o section
 ./section
 objcopy --dump-section .scint.mark=actual section
 printf 'SCNT_OK!' | cmp - actual
+cat >switches_main.rs <<'RS'
+fn main() {
+    for i in (0..=10).chain([u32::MAX]) {
+        println!("{} {}", switches::dispatch(i, i.wrapping_mul(86341)), switches::lookup(i));
+    }
+}
+RS
+rustc --edition 2024 --crate-type rlib "$cases/shipped/switches.rs"
+rustc --edition 2024 --extern switches=libswitches.rlib switches_main.rs -o reference
+./reference >expected
+for tables in yes no; do
+    native --edition 2024 -O -Cjump-tables="$tables" --crate-type rlib "$cases/shipped/switches.rs"
+    app=no
+    if [[ $tables == no ]]; then app=yes; fi
+    for mode in off thin fat; do
+        native --edition 2024 -O -Clto="$mode" -Cjump-tables="$app" --extern switches=libswitches.rlib switches_main.rs -o switches
+        ./switches | cmp expected -
+        objdump -d --disassemble=dispatch switches >branch.s
+        objdump -d --disassemble=lookup switches >lookup.s
+        grep -q '<dispatch>:' branch.s
+        grep -q '<lookup>:' lookup.s
+        if grep -Eq 'jmp[[:space:]]+\*' branch.s; then test "$tables" = yes; else test "$tables" = no; fi
+        if grep -q 'switch.table' lookup.s; then test "$tables" = yes; else test "$tables" = no; fi
+    done
+done
 native --edition 2024 --crate-type rlib --crate-name l -O "$cases/shipped/lib.rs" -o libdual.rlib
 objdump -h libdual.rlib >sections
 grep -q '[.]text' sections
