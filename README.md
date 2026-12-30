@@ -3,7 +3,7 @@
   <img alt="Scint" src=".github/assets/banner-light.svg" width="100%">
 </picture>
 
-<p align="center">A Rust 1.100.0 toolchain for x86-64 Linux with its own code generator and the Wild linker.</p>
+<p align="center"><strong>Current preview · Scint v0.1.0</strong><br>Rust 1.100.0 for x86-64 Linux with glibc, including WSL 2.</p>
 
 <p align="center">
   <a href="https://tryscint.dev/">Website</a> ·
@@ -44,7 +44,9 @@ Clean release builds on x86-64 Linux with eight vCPUs and dependencies already d
 
 ## Try it on your project
 
-v0.1.0 is a preview for **x86-64 Linux with glibc**, including Ubuntu on WSL 2. Install [rustup](https://rustup.rs/), a C toolchain, `curl`, `tar`, `sha256sum`, OpenSSL 3, and zlib first.
+Use [Scint v0.1.0](https://github.com/hridaya423/scint/releases/tag/v0.1.0), published 30 December 2026. On Windows, run these commands inside an x86-64 Ubuntu shell in WSL 2. The current preview has no native macOS or Windows build.
+
+Install [rustup](https://rustup.rs/), a C toolchain, `curl`, `tar`, `sha256sum`, OpenSSL 3, and zlib first.
 
 ```sh
 curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh
