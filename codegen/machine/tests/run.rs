@@ -1010,7 +1010,7 @@ fn slots_are_aligned() {
         let held: Vec<_> = (0..[0, 3, 11, 12, 13, 14, 20][r.next(7)]).map(|k| put(&mut b, Op::Load, Ty::I64, 0, p, none, 8 * (k % 4))).collect();
         let mut sum = x;
         for k in 0..1 + r.next(3) as u32 {
-            let align = 1u64 << r.next(8);
+            let align = 1u64 << r.next(17);
             let size = if r.next(3) == 0 { r.next(40) as u64 } else { 0 };
             b.slots.push(form::Slot { size: form::Const::Bits(size as _), align: form::Const::Bits(align as _) });
             let q = put(&mut b, Op::SlotAddr, Ty::Ptr, 0, none, none, k);

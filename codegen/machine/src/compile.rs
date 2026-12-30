@@ -675,11 +675,8 @@ impl Compiler {
     fn look(&mut self, b: &Body) -> Result<(), Refusal> {
         for s in &b.slots {
             let (Const::Bits(size), Const::Bits(align)) = (s.size, s.align) else { return Err("a template") };
-            if align > 4096 {
-                return Err("a slot with more than 4096 bytes alignment");
-            }
-            if size > 1 << 24 {
-                return Err("a slot of more than 16 MB");
+            if size.max(align) > 1 << 24 {
+                return Err("a slot with size or alignment over 16 MiB");
             }
         }
         let blocks = b.blocks.len();
