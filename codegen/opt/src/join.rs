@@ -113,7 +113,8 @@ pub struct Join {
     moves: Vec<Move>,
     edges: Vec<u32>,
     edge_start: Vec<usize>,
-    back_target: Vec<bool>,
+    /// One past the last predecessor already visited in a backward sweep, or zero.
+    back_end: Vec<usize>,
     /// May the program learn the slot's address?
     seen: Vec<bool>,
     /// Parameters of the function that lead to a place of its own: that of the result, and those of arguments passed by address.
@@ -269,14 +270,14 @@ impl Join {
         self.touch.read(b);
         self.edges.clear();
         self.edge_start.clear();
-        self.back_target.clear();
-        self.back_target.resize(b.blocks.len(), false);
+        self.back_end.clear();
+        self.back_end.resize(b.blocks.len(), 0);
         for (k, q) in b.blocks.iter().enumerate() {
             self.edge_start.push(self.edges.len());
             b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| {
                 self.edges.push(to);
                 if to as usize <= k {
-                    self.back_target[to as usize] = true;
+                    self.back_end[to as usize] = k + 1;
                 }
             });
         }
@@ -519,9 +520,12 @@ impl Join {
             x
         };
         let mut begun = vec![State::default(); blocks];
-        loop {
-            let mut again = false;
-            for k in 0..blocks {
+        // Only a back edge can change a block whose turn has passed.
+        let mut start = 0;
+        while start < blocks {
+            let pending = start..blocks;
+            start = blocks;
+            for k in pending {
                 let x = all[at[k]..at[k + 1]].iter().fold(begun[k], |x, e| {
                     let mut e = *e;
                     real(&x, &mut e);
@@ -531,11 +535,10 @@ impl Join {
                     let state = &mut begun[to as usize];
                     let old = *state;
                     state.add(&x);
-                    again |= to as usize <= k && old != *state;
+                    if to as usize <= k && old != *state {
+                        start = start.min(to as usize);
+                    }
                 }
-            }
-            if !again {
-                break;
             }
         }
         for k in 0..blocks {
@@ -567,16 +570,16 @@ impl Join {
             x
         };
         let mut needed = vec![State::default(); blocks];
-        loop {
-            let mut again = false;
-            for k in (0..blocks).rev() {
+        let mut end = blocks;
+        while end > 0 {
+            let pending = 0..end;
+            end = 0;
+            for k in pending.rev() {
                 let x = all[at[k]..at[k + 1]].iter().rev().fold(after(&needed, k), back);
-                // Reads grow monotonically. Only a predecessor already visited in this sweep can need another pass.
-                again |= self.back_target[k] && needed[k] != x;
+                if self.back_end[k] > end && needed[k] != x {
+                    end = self.back_end[k];
+                }
                 needed[k] = x;
-            }
-            if !again {
-                break;
             }
         }
         let mut stay = vec![false; all.len()];
@@ -624,18 +627,19 @@ impl Join {
         let mut lives = vec![true; blocks];
         lives[0] = false;
         let mut bad = false;
-        loop {
-            let mut again = false;
-            for k in 0..blocks {
+        let mut start = 0;
+        while start < blocks {
+            let pending = start..blocks;
+            start = blocks;
+            for k in pending {
                 let x = (at[k]..at[k + 1]).fold(lives[k], |x, e| run(x, e, &mut false));
                 if !x {
                     for &to in successors(k) {
-                        again |= std::mem::replace(&mut lives[to as usize], false) && to as usize <= k;
+                        if std::mem::replace(&mut lives[to as usize], false) && to as usize <= k {
+                            start = start.min(to as usize);
+                        }
                     }
                 }
-            }
-            if !again {
-                break;
             }
         }
         for k in 0..blocks {
