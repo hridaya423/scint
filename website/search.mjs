@@ -4,7 +4,7 @@ const updated = '2026-12-30'
 const origin = 'https://tryscint.dev'
 const repo = 'https://github.com/hridaya423/scint'
 const release = repo + '/releases/download/v0.1.0'
-const title = 'Scint · Faster Rust builds with Cargo'
+const title = 'Scint Rust toolchain · Faster builds with Cargo'
 const summary = 'Scint is a free Rust toolchain for x86-64 Linux and WSL 2. Compare clean builds, checks, tests and program speed with stock Rust 1.100.0.'
 const publisher = {'@type':'Organization', name:'Scint', url:origin+'/', sameAs:[repo]}
 const read = file => readFileSync(file,'utf8')
@@ -57,7 +57,8 @@ export function publishSearch(forge, median) {
     .map(([,name,answer])=>({'@type':'Question',name,acceptedAnswer:{'@type':'Answer',text:text(answer)}}))
   if (questions.length<6) throw Error('Missing FAQ answers')
   const software = {
-    '@type':'SoftwareApplication', name:'Scint', url:origin+'/', description:summary,
+    '@type':'SoftwareApplication', name:'Scint', alternateName:'Scint Rust toolchain',
+    url:origin+'/', sameAs:[repo], description:summary,
     applicationCategory:'DeveloperApplication', operatingSystem:'x86-64 Linux with glibc, including WSL 2',
     softwareVersion:'0.1.0', releaseNotes:repo+'/releases/tag/v0.1.0',
     downloadUrl:release+'/scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz',
@@ -88,7 +89,8 @@ export function publishSearch(forge, median) {
 ## Guides
 
 `
-  const full = ['# Scint v0.1.0',...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
+  const full = ['# Scint Rust toolchain v0.1.0','Website: '+origin+'/\nSource: '+repo+'\nLicense and credits: '+repo+'/blob/main/NOTICE',
+    ...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
     '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre>')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "ded84f702c66383a9a1f324b9337525c6589961aee20912de5237275ebff3f8a  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
     'The compiler should report a commit-hash starting with 37763b0b. If rustup cannot find Scint, run rustup toolchain list and check that scint-0.1.0 appears. Use the same shell and user account you installed it with.',
     'The first check creates Cargo.lock. The sample library has one unit test. Look for “1 passed” and then a successful release build. This example builds a library, so there is no executable to launch.',

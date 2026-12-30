@@ -33,7 +33,11 @@ for(const url of urls) {
     assert.ok(read('llms.txt').includes('('+url+')'))
     assert.ok(read('index.html').includes(path))
   } else {
-    assert.equal(graph.find(node=>node['@type']==='SoftwareApplication').softwareVersion,'0.1.0')
+    const tool = graph.find(node=>node['@type']==='SoftwareApplication')
+    assert.equal(tool.softwareVersion,'0.1.0')
+    assert.ok(tool.sameAs.includes('https://github.com/hridaya423/scint'))
+    assert.ok(head.includes('Scint Rust toolchain'))
+    assert.ok(guide.includes('Apache 2.0') && guide.includes('hridaya423/scint'))
     for (const q of graph.find(node=>node['@type']==='FAQPage').mainEntity)
       assert.ok(html.includes('<summary>'+q.name+'</summary>') && q.acceptedAnswer.text)
   }
