@@ -6,6 +6,7 @@ const moon=document.querySelector('.moon')
 const ground=moon.querySelector('.landscape')
 const inline=document.documentElement.hasAttribute("data-inline")
 const motion=matchMedia('(prefers-reduced-motion: reduce)')
+let reduced=motion.matches
 let flag=moon.querySelector('.flag')
 let mesh, tile, draw, width, height, frame, grab, visible=false
 let last=0, time=0, accumulator=0
@@ -17,7 +18,7 @@ function paint(){
 
 function tick(now){
   frame=0
-  if(!visible || document.hidden || motion.matches)return
+  if(!visible || document.hidden || reduced)return
   const dt=Math.max(0,Math.min(.06,(now-last)/1000))
   if(moon.dataset.renderer==='software' && dt<.03){
     frame=requestAnimationFrame(tick)
@@ -74,34 +75,40 @@ function resize(){
 const clamp=x=>Math.max(-1,Math.min(1,x))
 function touch(e){
   const r=flag.getBoundingClientRect()
-  const u=(e.clientX-r.left-.058*r.height)/(r.width-.122*r.height)
-  const v=((e.clientY-r.top)/r.height-.26+.07*u)/.56
-  if(u<0 || u>1 || v<0 || v>1)return
-  return {u,v}
+  return mesh.hit((e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height)
 }
 moon.addEventListener('pointerdown',e=>{
-  if(e.target!==flag || !e.isPrimary || e.button!==0 || motion.matches || !mesh)return
+  if(e.target!==flag || !e.isPrimary || e.button!==0 || reduced || !mesh)return
   const hit=touch(e)
   if(!hit)return
   moon.setPointerCapture(e.pointerId)
+  moon.classList.add('dragging')
   grab={...hit,id:e.pointerId,startX:e.clientX,startY:e.clientY,x:0,y:0}
   mesh.pluck(hit.u,hit.v,1.05)
 })
 moon.addEventListener('pointermove',e=>{
-  if(!e.isPrimary || motion.matches || !mesh)return
+  if(!e.isPrimary || reduced || !mesh)return
   if(grab){
     grab.x=clamp((e.clientX-grab.startX)/(.13*flag.clientWidth))*31
-    grab.y=clamp((e.clientY-grab.startY)/(.2*flag.clientHeight))*47
+    grab.y=clamp((e.clientY-grab.startY)/(.2*flag.clientHeight))*40
   }else if(e.target===flag && e.pointerType==='mouse'){
     const hit=touch(e)
+    flag.classList.toggle('over-cloth',!!hit)
     if(!hit)return
     mesh.pluck(hit.u,hit.v,clamp((e.movementX+e.movementY)*.018)*.68)
   }
 })
+function release(){
+  const id=grab?.id
+  grab=null
+  if(id!==undefined && moon.hasPointerCapture(id))moon.releasePointerCapture(id)
+  moon.classList.remove('dragging')
+  flag.classList.remove('over-cloth')
+}
 moon.addEventListener('lostpointercapture',e=>{
   if(!grab || grab.id!==e.pointerId)return
   mesh.pluck(grab.u,grab.v,-1.4)
-  grab=null
+  release()
 })
 
 async function initialize(){
@@ -118,7 +125,7 @@ async function initialize(){
     target.replaceWith(flag)
     moon.dataset.renderer='software'
     draw=software(flag,mesh,tile)
-    grab=null
+    release()
     paint()
   }
   try{
@@ -134,7 +141,7 @@ async function initialize(){
 
 function sync(){
   if(!mesh)return
-  if(visible && !document.hidden && !motion.matches && moon.classList.contains('landed')){
+  if(visible && !document.hidden && !reduced && moon.classList.contains('landed')){
     if(!frame){
       last=performance.now()
       frame=requestAnimationFrame(tick)
@@ -143,9 +150,9 @@ function sync(){
   }
   cancelAnimationFrame(frame)
   frame=0
-  grab=null
+  release()
   mesh.reset()
-  if(motion.matches && time){
+  if(reduced && time){
     time=0
     paint()
   }
@@ -163,5 +170,8 @@ new IntersectionObserver(([entry])=>{
   visible=entry.isIntersecting
   sync()
 }).observe(moon)
-motion.addEventListener('change',sync)
+motion.addEventListener('change',e=>{
+  reduced=e.matches
+  sync()
+})
 document.addEventListener('visibilitychange',sync)

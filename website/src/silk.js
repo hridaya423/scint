@@ -25,7 +25,7 @@ export async function hardware(target,mesh,tile,onLost){
     @fragment fn fs(f: Vertex) -> @location(0) vec4f {
       let sample = textureSample(cloth,thread,f.uv);
       let silk = mix(f.color.rgb,f.color.www,sample.r);
-      return vec4f(silk*sample.g*1.992,1.);
+      return vec4f(silk*sample.g*1.992,1.)*sample.a;
     }`})
   const pipeline=await device.createRenderPipelineAsync({
     layout:'auto',vertex:{module,entryPoint:'vs',buffers:[{arrayStride:floats*4,attributes:[
@@ -61,6 +61,10 @@ export async function hardware(target,mesh,tile,onLost){
 // The inline viewer has no GPU adapter. Interpolate the same triangles there.
 export function software(canvas,{vertices:m,index},tile){
   const c=canvas.getContext('2d')
+  function sample(i,tl,tr,bl,br){
+    const next=i+1024*4
+    return tile[i]*tl+tile[i+4]*tr+tile[next]*bl+tile[next+4]*br
+  }
   let frame
   return (w,h)=>{
     if(!frame || frame.width!==w || frame.height!==h){
@@ -78,18 +82,27 @@ export function software(canvas,{vertices:m,index},tile){
       if(Math.abs(det)<1e-6)continue
       const x0=Math.max(0,Math.floor(Math.min(ax,bx,cx))),x1=Math.min(w,Math.ceil(Math.max(ax,bx,cx)))
       const y0=Math.max(0,Math.floor(Math.min(ay,by,cy))),y1=Math.min(h,Math.ceil(Math.max(ay,by,cy)))
+      const rx=(by-cy)/det, ry=(cx-bx)/det
+      const sx=(cy-ay)/det, sy=(ax-cx)/det
       for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
-        const r=((by-cy)*(x+.5-cx)+(cx-bx)*(y+.5-cy))/det
-        const s=((cy-ay)*(x+.5-cx)+(ax-cx)*(y+.5-cy))/det
+        const r=rx*(x+.5-cx)+ry*(y+.5-cy)
+        const s=sx*(x+.5-cx)+sy*(y+.5-cy)
         const t=1-r-s
         if(r<-.00001||s<-.00001||t<-.00001)continue
-        const u=(m[a+2]*r+m[b+2]*s+m[d+2]*t)*1023
-        const v=(m[a+3]*r+m[b+3]*s+m[d+3]*t)*575
-        const i=((v|0)*1024+(u|0))*4, j=(y*w+x)*4
-        const ink=tile[i]/255, light=tile[i+1]/128
-        const white=ink*(m[a+7]*r+m[b+7]*s+m[d+7]*t)
-        for(let n=4;n<=6;n++)out[j+n-4]=light*(white+(1-ink)*(m[a+n]*r+m[b+n]*s+m[d+n]*t))
-        out[j+3]=255
+        const u=Math.min(1023,Math.max(0,(m[a+2]*r+m[b+2]*s+m[d+2]*t)*1024-.5))
+        const v=Math.min(575,Math.max(0,(m[a+3]*r+m[b+3]*s+m[d+3]*t)*576-.5))
+        const col=Math.min(1022,u|0),row=Math.min(574,v|0)
+        const i=(row*1024+col)*4, j=(y*w+x)*4
+        const du=u-col,dv=v-row
+        const tl=(1-du)*(1-dv),tr=du*(1-dv),bl=(1-du)*dv,br=du*dv
+        const ink=sample(i,tl,tr,bl,br)/255
+        const light=sample(i+1,tl,tr,bl,br)/128
+        const white=light*ink*(m[a+7]*r+m[b+7]*s+m[d+7]*t)
+        const dye=light*(1-ink)
+        out[j]=white+dye*(m[a+4]*r+m[b+4]*s+m[d+4]*t)
+        out[j+1]=white+dye*(m[a+5]*r+m[b+5]*s+m[d+5]*t)
+        out[j+2]=white+dye*(m[a+6]*r+m[b+6]*s+m[d+6]*t)
+        out[j+3]=sample(i+3,tl,tr,bl,br)
       }
     }
     c.putImageData(frame,0,0)
