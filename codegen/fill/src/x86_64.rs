@@ -1,6 +1,6 @@
 //! Common x86-64 code generation with ELF on Linux and COFF on Windows.
 use form::Body;
-use machine::compile::{Frame, Row, Unit as Around};
+use machine::compile::{Frame, RegisterRange, Row, Unit as Around};
 use machine::x64::{Fix as XFix, Reloc as XReloc};
 use object::{Block, Call, Change, Function as Finished, Global, Line, Object, Place, Reach, Rel, Routine, Section, Space, Sym, Type, Variable};
 
@@ -13,7 +13,7 @@ pub(crate) struct X86 {
     checks: Checks,
 }
 
-fn compiled<Rel>(begin: u32, code: Box<[u8]>, relocs: Box<[Rel]>, rows: &[Row], frame: &[(u32, Frame)], lines: &[(u32, u32)], slots: &[u32], debug_size: Option<u32>, prologue: Option<u32>) -> Compiled<Rel> {
+fn compiled<Rel>(begin: u32, code: Box<[u8]>, relocs: Box<[Rel]>, rows: &[Row], frame: &[(u32, Frame)], lines: &[(u32, u32)], registers: &[RegisterRange], slots: &[u32], debug_size: Option<u32>, prologue: Option<u32>) -> Compiled<Rel> {
     Compiled {
         begin,
         code,
@@ -21,6 +21,7 @@ fn compiled<Rel>(begin: u32, code: Box<[u8]>, relocs: Box<[Rel]>, rows: &[Row], 
         rows: rows.iter().map(|r| RowOut { start: r.start, end: r.end, pad: r.pad }).collect::<Vec<_>>().into(),
         frame: frame.into(),
         lines: lines.into(),
+        registers: registers.into(),
         slots: slots.into(),
         debug_size,
         prologue,
@@ -62,6 +63,7 @@ impl Backend for X86 {
             &self.machine.rows,
             &self.machine.frame,
             &self.machine.lines,
+            &self.machine.registers,
             &self.machine.slot_at,
             None,
             None,
@@ -79,6 +81,7 @@ impl Backend for X86 {
             &self.plain.rows,
             &self.plain.frame,
             &self.plain.lines,
+            &[],
             &self.plain.slot_at,
             None,
             None,

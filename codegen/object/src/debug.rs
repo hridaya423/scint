@@ -223,6 +223,8 @@ pub struct Variable {
     pub line: u32,
     /// DWARF's expression for its address, a range of `Function::places`. Empty: nobody knows.
     pub place: (u32, u32),
+    /// The PC range relative to the start of the function where `place` is valid.
+    pub range: Option<(u32, u32)>,
     /// The block that it stands in, or `u32::MAX` for the function itself.
     pub block: u32,
 }
@@ -268,6 +270,9 @@ pub struct Tables {
     pieces: Vec<u8>,
     piece_rels: Vec<Rel>,
     pieces_at: Vec<(u32, u32)>,
+    locations: Vec<u8>,
+    location_rels: Vec<Rel>,
+    locations_at: Vec<(u32, u32)>,
 }
 
 /// Up to this length a name stands in its entry: 4 bytes of a reference, its relocation of 24 in the object and the linker's search
@@ -317,6 +322,7 @@ impl Tables {
             index: Vec::new(), index_rels: Vec::new(), strings: Vec::new(), string_of: Vec::new(), head: [0; 3], files: Vec::new(), recent: [0; 128], file_of: HashMap::default(),
             string_at: Vec::new(), routines: Vec::new(), routine_of: HashMap::default(), inlined: Vec::new(), globals: Vec::new(),
             entry_at: Vec::new(), pieces: Vec::new(), piece_rels: Vec::new(), pieces_at: Vec::new(),
+            locations: Vec::new(), location_rels: Vec::new(), locations_at: Vec::new(),
         };
         t.head = [producer, name, directory].map(|s| t.string(s));
         t.files.push(directory.into());
@@ -424,9 +430,16 @@ impl Tables {
         }
         self.pieces.push(0);
     }
-    fn variable(&mut self, v: &Variable, places: &[u8]) {
+    fn variable(&mut self, start: Sym, v: &Variable, places: &[u8]) {
         let place = &places[v.place.0 as usize..v.place.1 as usize];
-        if v.name.text.is_empty() {
+        if v.range.is_some() {
+            if v.name.text.is_empty() {
+                self.info.push(63);
+            } else {
+                let k = u8::from(!v.argument);
+                self.named(59 + k, 61 + k, v.name);
+            }
+        } else if v.name.text.is_empty() {
             self.info.push(50 + place.is_empty() as u8);
         } else {
             let k = 2 * !v.argument as u8 + place.is_empty() as u8;
@@ -435,7 +448,25 @@ impl Tables {
         self.number(v.file as u64);
         self.number(v.line as u64);
         self.refer(Entry::Type(v.ty));
-        if !place.is_empty() {
+        if let Some((a, b)) = v.range {
+            let out = &mut self.locations;
+            self.locations_at.push((self.info.len() as u32, out.len() as u32));
+            self.info.extend_from_slice(&[0; 4]);
+            if self.version < 5 {
+                list4(out, &mut self.location_rels, start, &[(a, b)]);
+                out.extend_from_slice(&u16::try_from(place.len()).unwrap().to_le_bytes());
+                out.extend_from_slice(place);
+                out.extend_from_slice(&[0; 16]);
+            } else {
+                out.push(0x08); // DW_LLE_start_length
+                self.location_rels.push(Rel { at: out.len() as u32, kind: Kind::Abs64, sym: start, add: a as i64 });
+                out.extend_from_slice(&[0; 8]);
+                uleb(out, (b - a) as u64);
+                uleb(out, place.len() as u64);
+                out.extend_from_slice(place);
+                out.push(0);
+            }
+        } else if !place.is_empty() {
             self.number(place.len() as u64);
             self.info.extend_from_slice(place);
         }
@@ -444,7 +475,7 @@ impl Tables {
         let mut rest = f.variables;
         let mut take = |t: &mut Tables, block: u32| {
             while let Some((v, tail)) = rest.split_first() && v.block == block {
-                t.variable(v, f.places);
+                t.variable(start, v, f.places);
                 rest = tail;
             }
         };
@@ -837,7 +868,19 @@ impl Tables {
             58, 0x34, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0, 0,
             0,
         ];
-        let abbreviations = sink.section(".debug_abbrev", abbreviations, &[]);
+        let abbreviations = if self.locations.is_empty() {
+            sink.section(".debug_abbrev", abbreviations, &[])
+        } else {
+            let scoped: &[u8] = &[
+                59, 5, 0, 3, 0x0e, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+                60, 0x34, 0, 3, 0x0e, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+                61, 5, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+                62, 0x34, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+                63, 5, 0, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+                0,
+            ];
+            sink.parts(".debug_abbrev", &[&abbreviations[..abbreviations.len() - 1], scoped], std::iter::empty())
+        };
         let strings = sink.section(".debug_str", &self.strings, &[]);
 
         let mut h = Vec::new();
@@ -892,6 +935,13 @@ impl Tables {
         }
         close(&mut self.info, own.len() + 1);
         let word = |at: u32, sym: Sym, add: usize| Rel { at, kind: Kind::Abs32, sym, add: add as i64 };
+        if !self.locations.is_empty() {
+            let mut header = [0, 0, 0, 0, 5, 0, 8, 0, 0, 0, 0, 0];
+            close(&mut header, self.locations.len());
+            let (name, h) = if self.version < 5 { (".debug_loc", &header[..0]) } else { (".debug_loclists", &header[..]) };
+            let loc = sink.parts(name, &[h, &self.locations], shifted(&self.location_rels, h.len() as u32));
+            self.info_rels.extend(self.locations_at.iter().map(|&(at, p)| word(at + n, loc, h.len() + p as usize)));
+        }
         let head = [
             word(if self.version < 5 { 6 } else { 8 }, abbreviations, 0),
             word(words, strings, self.head[0] as usize),

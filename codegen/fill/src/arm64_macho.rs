@@ -31,6 +31,7 @@ impl Backend for Arm64 {
             rows: self.compiler.rows.iter().map(|r| RowOut { start: r.start, end: r.end, pad: r.pad }).collect::<Vec<_>>().into(),
             frame: Vec::new().into(),
             lines: self.compiler.lines[..].into(),
+            registers: Box::default(),
             slots: self.compiler.slot_at[..].into(),
             debug_size: Some(16u32.checked_add(self.compiler.frame_size).ok_or("a frame of more than 4 GB")?),
             prologue: Some(self.compiler.prologue),

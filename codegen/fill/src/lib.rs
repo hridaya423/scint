@@ -162,8 +162,8 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (c.instrument_coverage != InstrumentCoverage::No || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
         (z.sanitizer != Default::default(), "whole crate: a sanitizer"),
         (o.debuginfo == rustc_session::config::DebugInfo::LineDirectivesOnly, "whole crate: debug info of line directives only"),
-        // A variable in a register has no place in our debug information yet, so optimized code would show a debugger far fewer than stock's.
-        // The program's step of LTO can optimize a library of opt-level 0 too. `FILL_VARS=1`: ours all the same, for the tests of what we do write.
+        // A final LTO step may optimize a library built at opt-level 0.
+        #[cfg(not(all(feature = "native-only", target_os = "linux", target_arch = "x86_64")))]
         (o.debuginfo == rustc_session::config::DebugInfo::Full && (lto && matches!(types, [CrateType::Rlib]) || o.optimize != OptLevel::No) && form::switch("FILL_VARS").as_deref() != Ok("1"), "whole crate: variables for a debugger in optimized code"),
         // After `--remap-path-prefix` or trim-paths: stock's reader puts the directory of the unit that inlined a file before that of the file,
         // and the one unit of a joined program cannot say both.

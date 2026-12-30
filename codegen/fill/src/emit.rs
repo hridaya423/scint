@@ -3,7 +3,7 @@
 //! The optimizer, debug conversion and symbol handling are shared by every target. A target supplies
 //! the machine code generator and the object writer (`x86_64` for ELF, `arm64_macho` for Darwin).
 use form::{Body, Const, Kind as Operand, Op, Ref};
-use machine::compile::{Frame, LIB};
+use machine::compile::{Frame, LIB, RegisterRange};
 use object::{Block, Call, Change, Global, Line, Place as Where, Reach, Routine, Space, Type, Variable};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_hir::attrs::Linkage;
@@ -62,6 +62,7 @@ pub(crate) struct Compiled<Rel> {
     pub rows: Box<[RowOut]>,
     pub frame: Box<[(u32, Frame)]>,
     pub lines: Box<[(u32, u32)]>,
+    pub registers: Box<[RegisterRange]>,
     pub slots: Box<[u32]>,
     pub debug_size: Option<u32>,
     pub prologue: Option<u32>,
@@ -540,7 +541,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
                 machine = B::default();
                 machine.configure(step, checks);
             }
-            let made = made.map(|c| Code { begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue, body, tables });
+            let made = made.map(|c| Code { begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines, registers: c.registers, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue, body, tables });
             let _ = codes[jobs[j]].set(made);
         }
         #[cfg(feature = "check")]
@@ -567,7 +568,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     for (f, code) in unit.functions.iter().zip(codes) {
         let Some(made) = code.into_inner() else { continue };
         // The function starts at `begin`; rows and frame count from there, relocations do not.
-        let Code { begin, code, relocs, rows, frame, lines, slots, debug_size, prologue: prologue_opt, body, tables } = made?;
+        let Code { begin, code, relocs, rows, frame, lines, registers, slots, debug_size, prologue: prologue_opt, body, tables } = made?;
         // Tables that the optimizer made have the numbers behind the unit's symbols.
         own.clear();
         for (k, t) in tables.iter().enumerate() {
@@ -637,7 +638,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
             if cfg!(windows) {
                 routine = debug.routine(&mut o, f.scope);
             } else {
-                debug.variables(&mut o, b, size, &slots);
+                debug.variables(&mut o, b, size, &slots, &registers);
                 debug.blocks(&mut o, &mut blocks_buf, &mut variables_buf);
                 // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
                 // then shows its symbol's full name.
@@ -714,6 +715,7 @@ struct Code<Rel> {
     rows: Box<[RowOut]>,
     frame: Box<[(u32, Frame)]>,
     lines: Box<[(u32, u32)]>,
+    registers: Box<[RegisterRange]>,
     slots: Box<[u32]>,
     debug_size: Option<u32>,
     prologue: Option<u32>,
@@ -779,7 +781,7 @@ impl Table {
 }
 
 /// One variable, or a part of it: its node, number and bytes, then the range of `places` with its expression, empty if unknown.
-type Found = (u32, u32, Option<(u64, u64)>, (u32, u32));
+type Found = (u32, u32, Option<(u64, u64)>, (u32, u32), Option<RegisterRange>);
 
 /// Turns places of the form into lines, blocks and inlined calls, and `Op::Watch` into places of variables, one function at a time.
 struct Debug<'a> {
@@ -913,14 +915,16 @@ impl<'a> Debug<'a> {
         }
     }
     /// Finds the variables of a body. `size` is the frame's, from the return address on; `slots` count from its other end.
-    fn variables<W: Writer>(&mut self, o: &mut W, b: &Body, size: u32, slots: &[u32]) {
+    fn variables<W: Writer>(&mut self, o: &mut W, b: &Body, size: u32, slots: &[u32], registers: &[RegisterRange]) {
         self.found.clear();
         self.places.clear();
         if self.table.watched.is_empty() {
             return;
         }
         let watched = std::mem::take(&mut self.table.watched);
-        for i in b.insts.iter().filter(|i| i.op == Op::Watch) {
+        let mut registers = registers.iter().peekable();
+        for (k, i) in b.insts.iter().enumerate().filter(|(_, i)| i.op == Op::Watch) {
+            let register = registers.next_if(|r| r.watch as usize == k).copied();
             let unit = self.unit;
             let w = &watched[i.c as usize];
             let v = &unit.variables[w.variable as usize];
@@ -942,7 +946,7 @@ impl<'a> Debug<'a> {
             if (if i.aux == 1 { address(&mut self.places, b, i.a, size, slots, w) } else { constant(&mut self.places, b, i.a) }).is_none() {
                 self.places.truncate(start);
             }
-            self.found.push((node, w.variable, w.part, (start as u32, self.places.len() as u32)));
+            self.found.push((node, w.variable, w.part, (start as u32, self.places.len() as u32), register));
         }
         // Blocks in order, parameters before the rest and in their own order; the rest as they appear, since of two with one name
         // in one block gdb shows the first.
@@ -1011,19 +1015,26 @@ impl<'a> Debug<'a> {
             let n = self.found[k].1;
             let next = k + self.found[k..to].iter().take_while(|f| f.1 == n).count();
             let v = &self.unit.variables[n as usize];
-            let place = self.place(k, next);
-            out.push(Variable { name: v.name, ty: v.ty, argument: v.argument != 0, file: self.files[v.scope as usize].unwrap_or(0), line: v.line, place, block });
+            let mut place = self.place(k, next);
+            let mut range = None;
+            if let (1, (_, _, None, _, Some(r))) = (next - k, self.found[k]) {
+                let at = self.places.len() as u32;
+                self.places.push(0x50 + r.register);
+                place = (at, at + 1);
+                range = Some((r.start, r.end));
+            }
+            out.push(Variable { name: v.name, ty: v.ty, argument: v.argument != 0, file: self.files[v.scope as usize].unwrap_or(0), line: v.line, place, range, block });
             k = next;
         }
     }
     /// The place of a variable from everything that is said about it. If that is not the same everywhere, nothing is known.
     fn place(&mut self, from: usize, to: usize) -> (u32, u32) {
-        if let (1, (_, _, None, place)) = (to - from, self.found[from]) {
+        if let (1, (_, _, None, place, _)) = (to - from, self.found[from]) {
             return place;
         }
         self.parts.clear();
         for k in from..to {
-            let (_, _, part, r) = self.found[k];
+            let (_, _, part, r, _) = self.found[k];
             let e = &self.places[r.0 as usize..r.1 as usize];
             if e.is_empty() {
                 return (0, 0);

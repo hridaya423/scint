@@ -458,6 +458,11 @@ impl Asm {
         self.code.is_empty()
     }
 
+    pub(crate) fn instruction_end(&self, at: u32) -> u32 {
+        let k = self.starts.partition_point(|s| s & PLACE <= at);
+        self.starts.get(k).map_or(self.len(), |s| s & PLACE)
+    }
+
     #[inline(always)]
     fn write(&mut self, one: One) {
         let n = self.code.len();

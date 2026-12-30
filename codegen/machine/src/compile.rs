@@ -214,6 +214,15 @@ const JOINED: u8 = 2;
 /// Makes no code: a mark, a second result, the address of a slot in the frame.
 const SILENT: u8 = 4;
 
+/// One direct variable value in a general-purpose register, within a single block.
+#[derive(Clone, Copy)]
+pub struct RegisterRange {
+    pub watch: u32,
+    pub register: u8,
+    pub start: u32,
+    pub end: u32,
+}
+
 #[derive(Default)]
 pub struct Compiler {
     pub asm: Asm,
@@ -236,6 +245,7 @@ pub struct Compiler {
     pub frame: Vec<(u32, Frame)>,
     /// (offset, place) where the source line changes.
     pub lines: Vec<(u32, u32)>,
+    pub registers: Vec<RegisterRange>,
     /// For `follow`.
     #[cfg(feature = "check")]
     pub marks: Vec<(u32, crate::follow::Mark)>,
@@ -1119,6 +1129,7 @@ impl Compiler {
         self.rows.clear();
         self.frame.clear();
         self.lines.clear();
+        self.registers.clear();
         #[cfg(feature = "check")]
         self.marks.clear();
         self.entries.clear();
@@ -1891,6 +1902,31 @@ impl Compiler {
         Ok(())
     }
 
+    fn watch_register(&mut self, b: &Body, watch: u32) {
+        let i = &b.insts[watch as usize];
+        if self.asm.track && i.aux == 0 && let Kind::Value(v) = i.a.kind() {
+            let register = self.v[v as usize].loc.reg;
+            if register < 16 && self.at[register as usize] == v {
+                self.registers.push(RegisterRange { watch, register, start: self.asm.len(), end: NONE });
+            }
+        }
+    }
+
+    fn close_registers(&mut self, b: &Body, first: &mut usize, at: u32, last: bool) {
+        // The allocator describes values between operations. Inside a sequence of
+        // instructions only the first one is guaranteed to see the incoming value.
+        let end = if last { at } else { self.asm.instruction_end(at) };
+        for k in *first..self.registers.len() {
+            let loc = &mut self.registers[k];
+            let value = self.at[loc.register as usize];
+            if last || end < self.asm.len() || !matches!(b.insts[loc.watch as usize].a.kind(), Kind::Value(v) if v == value) {
+                loc.end = end;
+                self.registers.swap(k, *first);
+                *first += 1;
+            }
+        }
+    }
+
     fn one_block(&mut self, b: &Body, u: &Unit, k: usize, after: u32, first: bool) -> Result<(), Refusal> {
         let block = b.blocks[k];
         self.block = k;
@@ -1933,8 +1969,12 @@ impl Compiler {
             self.v[v as usize].next = first;
         }
         let mut place = NONE;
+        let mut watches = self.registers.len();
         for n in block.start + block.params as u32..block.end {
             if self.v[n as usize].skip != 0 {
+                if b.insts[n as usize].op == Op::Watch {
+                    self.watch_register(b, n);
+                }
                 #[cfg(feature = "check")]
                 if self.v[n as usize].skip == SILENT {
                     self.marks.push((self.asm.len(), crate::follow::Mark::Inst(n)));
@@ -1953,6 +1993,7 @@ impl Compiler {
             for k in self.here.0 as usize..self.here.1 as usize {
                 self.v[self.reads[k] as usize].next = self.ahead[k];
             }
+            let at = self.asm.len();
             if n + 1 == block.end { self.last_of_block(b, u, n, after)? } else {
                 self.kept = false;
                 self.one(b, u, n)?;
@@ -1967,6 +2008,9 @@ impl Compiler {
                         self.settle_result(b, n + 1);
                     }
                 }
+            }
+            if watches != self.registers.len() {
+                self.close_registers(b, &mut watches, at, n + 1 == block.end);
             }
         }
         Ok(())
@@ -4276,6 +4320,17 @@ impl Compiler {
                     }
                 };
                 self.lines.iter_mut().for_each(|l| out(&mut l.0));
+                // A shared tail also has incoming edges from the removed copies.
+                for r in &mut self.registers {
+                    for cut in cuts {
+                        if r.start < cut.to && cut.from < r.end {
+                            r.end = cut.from;
+                        }
+                        if r.start < cut.like + (cut.to - cut.from) && cut.like < r.end {
+                            r.end = cut.like;
+                        }
+                    }
+                }
                 self.pads.iter_mut().for_each(|p| (out(&mut p.0), out(&mut p.1)).1);
                 // The prologue or a full epilogue can end exactly where the removed bytes start.
                 // Its unwind rule still begins there, at the next surviving instruction.
@@ -4301,6 +4356,16 @@ impl Compiler {
         for l in &mut self.lines {
             l.0 = new(l.0);
         }
+        self.registers.retain_mut(|r| {
+            if r.end <= r.start {
+                return false;
+            }
+            r.start = new(r.start);
+            r.end = new(r.end);
+            r.register = DWARF[r.register as usize];
+            r.start < r.end
+        });
+        self.registers.sort_unstable_by_key(|r| r.watch);
         #[cfg(feature = "check")]
         for m in &mut self.marks {
             m.0 = new(m.0);
