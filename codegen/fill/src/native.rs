@@ -118,6 +118,13 @@ impl CodegenBackend for Fill {
         if lto::wanted(&sess.opts, &info.crate_types) && !matches!(&info.crate_types[..], [CrateType::Rlib]) {
             // LTO takes the forms. The linker still needs the machine code in the standard library.
             info.is_no_builtins.extend(info.used_crates.iter().copied());
+            // rustc omits symbols.o under LTO because it expects all inputs to have been joined.
+            // A version script alone won't extract unreferenced exports from a machine-code rlib.
+            for (&kind, linked) in &mut info.linked_symbols {
+                if matches!(kind, CrateType::Dylib | CrateType::Cdylib | CrateType::Sdylib) && linked.is_empty() {
+                    linked.extend(info.exported_symbols[&kind].iter().map(|s| (s.link_name.as_ref().unwrap_or(&s.name).clone(), s.kind)));
+                }
+            }
         }
         link_binary(sess, &ArArchiveBuilderBuilder, modules, info, metadata, out, self.name());
     }

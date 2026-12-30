@@ -153,8 +153,12 @@ pub static SCINT_PUBLIC_DATA: u64 = 73;
 #[unsafe(no_mangle)]
 pub extern "C" fn scint_entry(a: u64) -> u64 { kept_in_rust(a) + SCINT_PUBLIC_DATA }
 RS
+linker=()
+if command -v ld.bfd >/dev/null; then
+    linker=(-Zunstable-options -Clinker-flavor=gnu-cc -Clink-arg=-fuse-ld=bfd)
+fi
 for mode in off thin fat; do
-    native --edition 2024 --crate-type dylib -O -Ccodegen-units=1 -Clto="$mode" -Zdylib-lto -Cembed-bitcode=yes \
+    native "${linker[@]}" --edition 2024 --crate-type dylib -O -Ccodegen-units=1 -Clto="$mode" -Zdylib-lto -Cembed-bitcode=yes \
         -Cprefer-dynamic=no -Zdefault-visibility=protected visibility.rs -o libvisibility.so
     readelf -W --dyn-syms libvisibility.so >visibility.syms
     grep -Eq 'FUNC +GLOBAL +PROTECTED .*kept_in_rust' visibility.syms
