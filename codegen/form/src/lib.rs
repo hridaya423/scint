@@ -560,6 +560,24 @@ impl Body {
         self.fact_of.get(value as usize).map_or(Fact::default(), |&i| self.facts[i as usize])
     }
 
+    /// Visit the operands of an instruction in order, including its list.
+    pub fn inputs(&self, i: &Inst, mut f: impl FnMut(Ref)) {
+        let [x, y, z] = i.op.operands();
+        if x {
+            f(i.a);
+        }
+        if y {
+            f(i.b);
+        }
+        if z {
+            f(Ref(i.c));
+        }
+        if i.op.has_list() {
+            let l = self.list(i.c);
+            self.list_operands(i, |k| f(Ref(l[k])));
+        }
+    }
+
     /// Which words of the list of `i` are numbers of blocks.
     pub fn list_blocks(&self, i: &Inst, mut f: impl FnMut(usize)) {
         if !matches!(i.op, Op::Invoke | Op::Jump | Op::Branch | Op::Switch) {

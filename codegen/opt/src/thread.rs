@@ -404,12 +404,7 @@ impl Thread {
             b.edges(&b.insts[q.end as usize - 1], |to, _, _, _| if to as usize <= k { (asks[k], asks[to as usize]) = (None, None) });
         }
         for (v, i) in b.insts.iter().enumerate() {
-            let mut see = |r: Ref| if let Kind::Value(w) = r.kind() && home[w as usize] != home[v] { asks[home[w as usize] as usize] = None };
-            i.op.operands().into_iter().zip([i.a, i.b, Ref(i.c)]).filter(|o| o.0).for_each(|o| see(o.1));
-            if i.op.has_list() {
-                let l = b.list(i.c);
-                b.list_operands(i, |k| see(Ref(l[k])));
-            }
+            b.inputs(i, |r| if let Kind::Value(w) = r.kind() && home[w as usize] != home[v] { asks[home[w as usize] as usize] = None });
         }
         let mut any = false;
         for k in 0..b.blocks.len() {
@@ -839,27 +834,13 @@ impl Thread {
         }
         for (k, q) in b.blocks.iter().enumerate() {
             for i in &b.insts[q.start as usize..q.end as usize] {
-                let mut see = |r: Ref| {
+                b.inputs(i, |r| {
                     if r.0 < 1 << 30 && home[r.0 as usize] != NO && home[r.0 as usize] != k as u32 && self.slot[r.0 as usize] == NO {
                         let size = b.insts[r.0 as usize].result().bytes() as u64;
                         self.slot[r.0 as usize] = out.slots.len() as u32;
                         out.slots.push(Slot { size: Const::Bits(size), align: Const::Bits(size) });
                     }
-                };
-                let [x, y, z] = i.op.operands();
-                if x {
-                    see(i.a);
-                }
-                if y {
-                    see(i.b);
-                }
-                if z {
-                    see(Ref(i.c));
-                }
-                if i.op.has_list() {
-                    let l = b.list(i.c);
-                    b.list_operands(i, |k| see(Ref(l[k])));
-                }
+                });
             }
         }
         self.map.clear();

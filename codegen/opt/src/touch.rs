@@ -235,10 +235,15 @@ impl Touch {
         }
         self.root.push(root);
         self.near.push(near);
-        for (k, r) in i.op.operands().into_iter().zip([i.a, i.b, Ref(i.c)]).zip(keep).filter_map(|((is, r), k)| is.then_some((k, r))) {
-            if k {
-                self.keep(r, BOTH);
-            }
+        let [x, y, z] = i.op.operands();
+        if x && keep[0] {
+            self.keep(i.a, BOTH);
+        }
+        if y && keep[1] {
+            self.keep(i.b, BOTH);
+        }
+        if z && keep[2] {
+            self.keep(Ref(i.c), BOTH);
         }
         match i.op {
             Op::Call | Op::Invoke => {

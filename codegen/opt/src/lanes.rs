@@ -447,11 +447,7 @@ impl Lanes {
         let mut see = |r: Ref| if let Some(w) = value(r) && within(w as u32) && !late.contains(&r.0) { late.push(r.0) };
         for (_, q) in b.blocks.iter().enumerate().filter(|(k, _)| !p.path.contains(&(*k as u32))) {
             for i in b.insts[q.start as usize..q.end as usize].iter().filter(|i| i.op != Op::Watch) {
-                i.op.operands().iter().zip([i.a, i.b, Ref(i.c)]).filter(|x| *x.0).for_each(|x| see(x.1));
-                if i.op.has_list() {
-                    let l = b.list(i.c);
-                    b.list_operands(i, |k| see(Ref(l[k])));
-                }
+                b.inputs(i, &mut see);
             }
         }
         if late.is_empty() {
