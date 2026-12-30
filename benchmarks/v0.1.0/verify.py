@@ -22,6 +22,11 @@ def rows(name):
 
 def builds():
     result = load("linux.json")
+    report = (HERE / "README.md").read_text()
+    for key, length in (("compiler", 40), ("archive_sha256", 64)):
+        value = result[key]
+        assert len(value) == length and len(bytes.fromhex(value)) == length // 2
+        assert f"`{value}`" in report, f"Wrong {key} in benchmark report"
     observed = defaultdict(dict)
     resources = defaultdict(list)
     outputs = defaultdict(set)
