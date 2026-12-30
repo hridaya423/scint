@@ -48,6 +48,8 @@ root=$work/$name
 mkdir -p "$root"
 cp -a --reflink=auto "$dist" "$root/toolchain"
 if $native; then
+    install -m644 -t "$root" "$here"/../../{LICENSE,NOTICE}
+    install -Dm644 "$src/compiler/rustc/mimalloc/LICENSE" "$root/licenses/mimalloc/LICENSE"
     bash "$here/install-rust-src.sh" "$root/toolchain" --standalone
     bash "$here/check-shipped-sources.sh" "$src" "$wild" "$root/toolchain" "$stock/lib/rustlib/src/rust"
     install -m755 "$src"/src/etc/rust-{gdb,gdbgui,lldb} "$root/toolchain/bin/"
@@ -66,6 +68,10 @@ for tool in cargo rustfmt clippy; do
     cp "$src/src/tools/$tool"/LICENSE-* "$root/licenses/$tool/"
 done
 {
+    if $native; then
+        printf 'Scint source, driver and code generator: '
+        cat "$dist/lib/rustlib/$host/scint-native"
+    fi
     for tool in rustc cargo rustdoc; do "$dist/bin/$tool" -vV; done
     "$dist/bin/wild-ld" --version
     git -C "$wild" rev-parse HEAD

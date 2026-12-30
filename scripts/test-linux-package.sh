@@ -11,6 +11,12 @@ tar xzf "$archive"
 mv scint-x86_64-unknown-linux-gnu 'relocated preview'
 base="$tmp/relocated preview"
 (cd "$base" && sha256sum --check --quiet FILES.sha256)
+if [[ -f $base/toolchain/lib/rustlib/x86_64-unknown-linux-gnu/scint-native ]]; then
+    test -s "$base/LICENSE"
+    test -s "$base/NOTICE"
+    test -s "$base/licenses/mimalloc/LICENSE"
+    grep -Fq "$(cat "$base/toolchain/lib/rustlib/x86_64-unknown-linux-gnu/scint-native")" "$base/BUILD-INFO"
+fi
 stock=$(rustc +1.100.0 --print sysroot)
 export RUSTUP_HOME=$tmp/rustup CARGO_HOME=$tmp/cargo
 export SCINT_TARGET_SEED=0 SCINT_SHARED_CACHE=0
@@ -49,6 +55,8 @@ cli generate-lockfile --offline
 cli build --offline --locked -v >log 2>&1 || { cat log; exit 1; }
 grep -q -- '--scint=public-api-hash' log
 [[ $(target/debug/relocated) == ready ]]
+cli build --release --offline --locked
+[[ $(target/release/relocated) == ready ]]
 cli check --locked --offline
 for token in cold warm; do
     TOKEN=$token cli test --offline --locked
