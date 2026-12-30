@@ -258,6 +258,8 @@ pub struct Count {
     pub inlined: usize,
     pub after: usize,
     pub dropped: usize,
+    /// By function, run the local optimizer at emission if the call survived.
+    pub deferred: Vec<bool>,
     pub inline_ns: u64,
     pub slots_ns: u64,
     pub walk_ns: u64,
@@ -295,12 +297,10 @@ struct Plan<'a> {
     level: Vec<u32>,
     /// Functions that lead back to themselves.
     circles: Vec<bool>,
-    /// Functions that others in the unit call.
-    called: Vec<bool>,
+    called: Vec<u32>,
     /// The function that every call goes through, or NO. Functions between the two have it as their owner too.
     owner: Vec<u32>,
-    /// Whether it has more than one call.
-    twice: Vec<bool>,
+    deferred: Vec<bool>,
     /// Whether it runs a few times only.
     few: Vec<bool>,
     limits: &'a Limits,
@@ -343,6 +343,7 @@ impl Plan<'_> {
         n.before += b.insts.len();
         self.promise(b, level);
         let (few, mut spans) = (self.few[f as usize], vec![]);
+        let defer = self.deferred[f as usize];
         for round in 0..limits.rounds {
             let t = clock();
             let mut size = b.insts.len();
@@ -352,7 +353,7 @@ impl Plan<'_> {
             // Of several calls to a function that only this one uses, those on ways that nobody can take are gone after the first round,
             // and those in functions between the two have come here.
             let only = |b: &Body, g: u32| {
-                self.owner[g as usize] == f && (!self.twice[g as usize] || round > 0 && {
+                self.owner[g as usize] == f && (self.called[g as usize] == 1 || round > 0 && {
                     let calls = b.insts.iter().filter(|i| matches!(i.op, Op::Call | Op::Invoke)).filter_map(|i| direct(b, i)).map(|x| self.at[x as usize]);
                     let mut n = 0;
                     for x in calls.filter(|&x| x != NO && self.owner[x as usize] == f) {
@@ -411,6 +412,9 @@ impl Plan<'_> {
                 crate::check_late("inline", b);
             }
             n.inline_ns += t.elapsed().as_nanos() as u64;
+            if defer && !b.insts.iter().any(|i| i.op == Op::Same) {
+                break;
+            }
             if did == 0 && round > 0 {
                 break;
             }
@@ -426,17 +430,21 @@ impl Plan<'_> {
         let t = clock();
         crate::rest::meet(b, out);
         crate::check_late("meet", b);
-        o.ways(b, out, limits.threads, if last { limits.loops } else { 0 });
-        if last {
-            o.bytes(b, out);
+        if defer {
+            crate::walk::close(b, out);
+        } else {
+            o.ways(b, out, limits.threads, if last { limits.loops } else { 0 });
+            if last {
+                o.bytes(b, out);
+            }
+            o.close(b, out);
         }
-        o.close(b, out);
         crate::check("close", b);
         n.thread_ns += t.elapsed().as_nanos() as u64;
         let card = Card::of(b, &is_quiet);
         let quiet = self.funcs[f as usize].exact && !card.throws;
         let mut promises = vec![];
-        if self.funcs[f as usize].exact && self.called[f as usize] && !self.circles[f as usize] && b.sig_args(&b.sigs[0]).iter().any(|a| a.ty == Ty::Ptr) {
+        if self.funcs[f as usize].exact && self.called[f as usize] != 0 && !self.circles[f as usize] && b.sig_args(&b.sigs[0]).iter().any(|a| a.ty == Ty::Ptr) {
             o.touch.read(b);
             o.touch.promises(b, &mut promises);
         }
@@ -540,7 +548,12 @@ pub fn run(o: &mut Opt, funcs: &mut [Func], symbols: usize, pinned: &[u32], limi
     list.sort_unstable_by_key(|&f| (level[f as usize], usize::MAX - funcs[f as usize].body.insts.len(), f));
     let bodies: Vec<Mutex<Body>> = funcs.iter_mut().map(|f| Mutex::new(std::mem::take(&mut f.body))).collect();
     let done: Vec<OnceLock<Option<Done>>> = first.iter().map(|&f| if f { OnceLock::new() } else { OnceLock::from(None) }).collect();
-    let plan = Plan { funcs, at, calls, level, circles, called: called.iter().map(|&n| n > 0).collect(), twice: called.iter().map(|&n| n > 1).collect(), few, owner, limits, known, done };
+    // A private function with one call normally disappears into its caller. Inline
+    // its callees first, then simplify the combined body with the actual arguments.
+    let deferred = funcs.iter().enumerate().map(|(i, f)| {
+        owner[i] != NO && called[i] == 1 && f.exact && f.wish != Wish::Never && limits.rounds != 0
+    }).collect();
+    let plan = Plan { funcs, at, calls, level, circles, called, deferred, few, owner, limits, known, done };
     n.scan_ns += t.elapsed().as_nanos() as u64;
 
     let own = Mutex::new(Some(&mut *o));
@@ -631,7 +644,8 @@ pub fn run(o: &mut Opt, funcs: &mut [Func], symbols: usize, pinned: &[u32], limi
             n.why.clone_from(&p.why);
         }
     }
-    let Plan { done, calls, at, .. } = plan;
+    let Plan { done, calls, at, deferred, .. } = plan;
+    n.deferred = deferred;
     // When each function is ready if it starts as soon as its callees are.
     let mut ready = vec![0u64; funcs.len()];
     for &f in &list {

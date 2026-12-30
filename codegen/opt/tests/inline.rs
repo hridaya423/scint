@@ -300,24 +300,50 @@ fn inlined_code_knows_its_callers() {
     }
 }
 
+fn calls_body(calls: &[u64]) -> Body {
+    let mut b = Body::default();
+    let sig = b.add_sig(Conv::Rust, 0, &[], &[]);
+    b.begin(false, false);
+    for &to in calls {
+        let (s, l) = (b.sym(Sym::Global(to)), b.add_list(&[]));
+        b.push(Inst { op: Op::Call, ty: Ty::None, aux: 0, a: s, b: sig, c: l }, 0);
+    }
+    let l = b.add_list(&[]);
+    b.push(Inst { op: Op::Return, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c: l }, 0);
+    b.end();
+    b
+}
+
+#[test]
+fn only_private_single_calls_can_wait_for_their_caller() {
+    let _one = ONE.read().unwrap_or_else(|e| e.into_inner());
+    for threads in [0, 3] {
+        let mut funcs: Vec<Func> = (0..7).map(|sym| {
+            let calls: &[u64] = match sym {
+                0 => &[1, 2, 3, 4, 5, 5, 6],
+                6 => &[6],
+                _ => &[7],
+            };
+            Func { sym, body: calls_body(calls), wish: if sym == 3 { Wish::Never } else { Wish::Hint }, exact: true, hidden: sym != 0, own: Default::default() }
+        }).collect();
+        // The caller cannot use this function's extra CPU features, so the call survives.
+        funcs[2].body.needs = SOME;
+        let (alive, count) = opt::unit::run(&mut opt::Opt::default(), &mut funcs, 8, &[4], &Limits::default(), &mut opt::team::Fixed::new(threads), Default::default());
+        assert_eq!(count.deferred, [false, true, true, false, false, false, false]);
+        assert!(!alive[1] && alive[2] && alive[3] && alive[4]);
+        assert_eq!(funcs[0].body.needs, 0);
+        assert_eq!(count.failed, 0);
+        for f in &funcs {
+            verify_final(&f.body).unwrap();
+        }
+    }
+}
+
 /// Without optimization a call goes only if the function asks for it. One that calls itself stays, also if the others of its circle made it
 /// so: the first of the unit goes into the second, as in LLVM.
 #[test]
 fn always_takes_what_llvm_takes() {
     let _one = ONE.read().unwrap_or_else(|e| e.into_inner());
-    let body = |calls: &[u64]| {
-        let mut b = Body::default();
-        let sig = b.add_sig(Conv::Rust, 0, &[], &[]);
-        b.begin(false, false);
-        for &to in calls {
-            let (s, l) = (b.sym(Sym::Global(to)), b.add_list(&[]));
-            b.push(Inst { op: Op::Call, ty: Ty::None, aux: 0, a: s, b: sig, c: l }, 0);
-        }
-        let l = b.add_list(&[]);
-        b.push(Inst { op: Op::Return, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c: l }, 0);
-        b.end();
-        b
-    };
     let (yes, no) = (Wish::Always, Wish::Hint);
     // Number 9 is a function of somebody else.
     let cases: [(&[(Wish, &[u64])], &[Option<&[u64]>]); 5] = [
@@ -329,7 +355,7 @@ fn always_takes_what_llvm_takes() {
         (&[(no, &[2]), (yes, &[2, 9]), (yes, &[1])], &[Some(&[2]), None, Some(&[2, 9])]),
     ];
     for (n, (unit, want)) in cases.iter().enumerate() {
-        let mut funcs: Vec<Func> = unit.iter().enumerate().map(|(k, (wish, calls))| Func { sym: k as u32, body: body(calls), wish: *wish, exact: true, hidden: k > 0, own: Default::default() }).collect();
+        let mut funcs: Vec<Func> = unit.iter().enumerate().map(|(k, (wish, calls))| Func { sym: k as u32, body: calls_body(calls), wish: *wish, exact: true, hidden: k > 0, own: Default::default() }).collect();
         let (alive, _) = opt::unit::always(&mut opt::Opt::default(), &mut funcs, 10, &[], Default::default());
         let left = |b: &Body| b.insts.iter().filter(|i| i.op == Op::Call).map(|i| opt::inline::direct(b, i).unwrap()).collect::<Vec<_>>();
         let got: Vec<Option<Vec<u64>>> = funcs.iter().zip(&alive).map(|(f, a)| a.then(|| left(&f.body))).collect();

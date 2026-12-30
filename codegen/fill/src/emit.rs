@@ -435,6 +435,9 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
             macro_rules! passes {
                 ($b:expr) => {{
                     if step >= 2 {
+                        if count.deferred[jobs[j]] {
+                            late.run($b);
+                        }
                         if on("lanes") { lanes.run(&mut *$b, &mut spare, &late.walk.data); opt::check_late("lanes", $b); }
                         if on("bundle") { bundle.run(&mut *$b, &mut spare); opt::check_late("bundle", $b); }
                         if on("sides") { sides.run(&mut *$b, &mut spare); opt::check_late("sides", $b); }
