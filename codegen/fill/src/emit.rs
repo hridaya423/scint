@@ -387,9 +387,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
             };
             #[cfg(feature = "native-only")]
             if level == OptLevel::Aggressive {
-                limits.plain = 250;
-                limits.hint = 250;
-                limits.growth = 6144;
+                limits.aggressive();
             }
             if matches!(level, OptLevel::Size | OptLevel::SizeMin) {
                 (limits.plain, limits.hint) = if level == OptLevel::SizeMin { (0, 0) } else { (9, 15) };
@@ -436,9 +434,10 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     if crew.parallel() {
         jobs.sort_by_key(|&k| std::cmp::Reverse(funcs[k].body.insts.len()));
     }
-    let bodies: Vec<std::sync::Mutex<Body>> = funcs.iter_mut().map(|f| std::sync::Mutex::new(std::mem::take(&mut f.body))).collect();
+    let bodies: Vec<_> = jobs.iter().map(|&k| std::sync::Mutex::new(std::mem::take(&mut funcs[k].body))).collect();
     drop(funcs);
     let codes: Vec<std::sync::OnceLock<Result<Code<B::Reloc>, String>>> = unit.functions.iter().map(|_| Default::default()).collect();
+    let variables = !cfg!(windows) && unit.debug.is_some() && !debug.table.watched.is_empty();
     let _checked = opt::team::each(&mut crew, jobs.len(), |next| {
         #[cfg(feature = "check")]
         let mut passed = 0usize;
@@ -452,7 +451,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
         machine.configure(step, checks);
         while let Some(j) = next() {
             let f = &unit.functions[jobs[j]];
-            let mut body = std::mem::take(&mut *bodies[jobs[j]].lock().unwrap());
+            let mut body = std::mem::take(&mut *bodies[j].lock().unwrap());
             let mut tables = vec![];
             let before = alone.then(|| body.clone());
             macro_rules! passes {
@@ -563,7 +562,17 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
                 machine = B::default();
                 machine.configure(step, checks);
             }
-            let made = made.map(|c| Code { begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines, registers: c.registers, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue, body, tables });
+            let made = made.map(|c| {
+                // Line tables omit functions with no inlined calls so backtraces use their full symbol names.
+                let scope = f.scope.filter(|&s| cfg!(windows) || unit.debug.is_none()
+                    || !matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0)
+                    || body.place.iter().any(|&p| p != 0 && debug.table.places[p as usize].inlined_at != 0));
+                Code {
+                    scope, insts: body.insts.len(), body: variables.then(|| Box::new(body)), tables,
+                    begin: c.begin, code: c.code, relocs: c.relocs, rows: c.rows, frame: c.frame, lines: c.lines,
+                    registers: c.registers, slots: c.slots, debug_size: c.debug_size, prologue: c.prologue,
+                }
+            });
             let _ = codes[jobs[j]].set(made);
         }
         #[cfg(feature = "check")]
@@ -590,7 +599,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     for (f, code) in unit.functions.iter().zip(codes) {
         let Some(made) = code.into_inner() else { continue };
         // The function starts at `begin`; rows and frame count from there, relocations do not.
-        let Code { begin, code, relocs, rows, frame, lines, registers, slots, debug_size, prologue: prologue_opt, body, tables } = made?;
+        let Code { scope, insts, begin, code, relocs, rows, frame, lines, registers, slots, debug_size, prologue: prologue_opt, body, tables } = made?;
         // Tables that the optimizer made have the numbers behind the unit's symbols.
         own.clear();
         for (k, t) in tables.iter().enumerate() {
@@ -604,8 +613,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
             o.data(sym, &name, if rels_buf.is_empty() { Where::ReadOnly } else { Where::ReadOnlyAfterLoad }, 8, &t.bytes, t.bytes.len() as u64, &rels_buf)?;
             own.push(sym);
         }
-        let b = &body;
-        size[1] += b.insts.len();
+        size[1] += insts;
         size[2] += code.len() - begin as usize;
         let fn_code = &code[begin as usize..];
         rels_buf.clear();
@@ -657,17 +665,13 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
         let mut routine = None;
         if unit.debug.is_some() {
             debug.trace(&mut o, f.scope, &lines, prologue, code.len() as u32);
-            if cfg!(windows) {
-                routine = debug.routine(&mut o, f.scope);
-            } else {
-                debug.variables(&mut o, b, size, &slots, &registers);
+            if !cfg!(windows) {
+                if let Some(b) = body.as_deref() {
+                    debug.variables(&mut o, b, size, &slots, &registers);
+                }
                 debug.blocks(&mut o, &mut blocks_buf, &mut variables_buf);
-                // With line tables only, stock leaves a function out that has nothing inlined, not even without code; a backtrace
-                // then shows its symbol's full name.
-                let bare = |s: u32| matches!(&unit.scopes[s as usize], Scope::Function(r) if r.line == 0) && !b.place.iter().filter(|p| **p != 0).map(|&p| &debug.table.places[p as usize]).any(|p| p.inlined_at != 0);
-                let shown = f.scope.filter(|&s| !bare(s));
-                routine = debug.routine(&mut o, shown);
             }
+            routine = debug.routine(&mut o, scope);
         }
         let debug_out = unit.debug.is_some().then(|| DebugOut { routine, lines: &debug.lines, blocks: &blocks_buf, variables: &variables_buf, pieces: &debug.pieces, places: &debug.places });
         o.function(sym, name, f.section.as_deref(), f.align, code, &rels_buf, &calls_buf, &frame_buf, debug_out)?;
@@ -731,7 +735,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     o.finish(&unit.types, &unit.spaces)
 }
 
-/// What the machine code generator leaves for the object, and the body it was made from.
+/// Machine code and any inputs still needed by the debug writer.
 struct Code<Rel> {
     begin: u32,
     code: Box<[u8]>,
@@ -743,7 +747,9 @@ struct Code<Rel> {
     slots: Box<[u32]>,
     debug_size: Option<u32>,
     prologue: Option<u32>,
-    body: Body,
+    scope: Option<u32>,
+    insts: usize,
+    body: Option<Box<Body>>,
     tables: Vec<opt::table::Table>,
 }
 

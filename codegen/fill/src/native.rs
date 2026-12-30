@@ -262,7 +262,7 @@ fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFacto
         }
     }
     let level = cgcx.opt_level;
-    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level, &target).unwrap_or_else(|e| fatal(e));
+    let bytes = lto::program(target.stamp, exported, rlibs, forms, &beside, level, &target).unwrap_or_else(|e| fatal(e));
     write_object(cgcx, &target.name, &bytes).unwrap_or_else(|e| fatal(e));
     let separate = write_dwarf(cgcx, &target.name, target.dwarf).unwrap_or_else(|e| fatal(e));
     ModuleCodegen::new_regular(target.name, Module::Object(vec![])).into_compiled_module(true, separate, false, false, false, &cgcx.output_filenames)

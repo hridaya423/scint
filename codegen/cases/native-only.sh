@@ -299,6 +299,31 @@ for flag in --emit=llvm-ir -Clinker-plugin-lto -Ctarget-cpu=unknown-cpu -Ctarget
 done
 test ! -f unsupported.ll
 test ! -f unsupported
+cat >scope.rs <<'RS'
+#[inline(always)]
+fn mix(x: u64) -> u64 {
+    let x = x.wrapping_add(9);
+    std::hint::black_box(x) ^ x.rotate_left(8)
+}
+#[unsafe(no_mangle)]
+pub fn check(x: u64) -> u64 {
+    let y = mix(x);
+    let x = y.wrapping_mul(7);
+    std::hint::black_box(y ^ x)
+}
+RS
+for mode in limited line-tables-only full; do
+    native --edition 2024 -Copt-level=3 -Ccodegen-units=1 --emit=obj -Cdebuginfo="$mode" --crate-type=lib scope.rs -o scope.o
+    readelf --debug-dump=info scope.o >scope.info
+    grep -q DW_TAG_inlined_subroutine scope.info
+    if [[ $mode = full ]]; then
+        grep -q DW_TAG_lexical_block scope.info
+        grep -q DW_TAG_variable scope.info
+    elif grep -q DW_TAG_lexical_block scope.info; then
+        echo "Unexpected lexical block with $mode debug info" >&2
+        exit 1
+    fi
+done
 cp "$cases/global/main.rs" global.rs
 rustc --edition 2024 global.rs -o reference
 ./reference >expected

@@ -703,7 +703,7 @@ impl WriteBackendMethods for Fill {
             Ok(Some(object))
         };
         let (level, name) = (sess.opts.optimize, format!("{}.lto", sess.opts.crate_name.as_deref().unwrap_or("program")));
-        let object = lto::program(lto::stamp(sess.cfg_version), exported, rlibs, &own, &beside, level, stock).unwrap_or_else(|e| fatal(e));
+        let object = lto::program(lto::stamp(sess.cfg_version), exported, rlibs, own, &beside, level, stock).unwrap_or_else(|e| fatal(e));
         write_object(cgcx, &name, &object).unwrap_or_else(|e| fatal(e));
         ModuleCodegen::<Module>::new_regular(name, Module::Gone).into_compiled_module(true, false, false, false, false, &cgcx.output_filenames)
     }

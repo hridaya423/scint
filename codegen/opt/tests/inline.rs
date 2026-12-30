@@ -257,6 +257,53 @@ fn circles_do_not_grow() {
 
 /// `a` calls `b` twice, `b` calls `c`, and `c` has a place that rustc had inlined before. Every place must tell the whole way.
 #[test]
+fn limit_repeated_inlining_outside_loops() {
+    let _one = ONE.read().unwrap_or_else(|e| e.into_inner());
+    let body = |calls: &[u64], cycle: bool| {
+        let mut b = Body::default();
+        let sig = b.add_sig(Conv::Rust, NO_UNWIND, &[], &[]);
+        let end = |b: &mut Body| {
+            let c = b.add_list(if cycle { &[1, 0] } else { &[] });
+            b.push(Inst { op: if cycle { Op::Jump } else { Op::Return }, ty: Ty::None, aux: 0, a: Ref::NONE, b: Ref::NONE, c }, 0);
+            b.end();
+        };
+        b.begin(false, false);
+        if cycle {
+            end(&mut b);
+            b.begin(false, false);
+        }
+        for &to in calls {
+            let (a, c) = (b.sym(Sym::Global(to)), b.add_list(&[]));
+            b.push(Inst { op: Op::Call, ty: Ty::None, aux: 0, a, b: sig, c }, 0);
+        }
+        end(&mut b);
+        verify_final(&b).unwrap();
+        b
+    };
+    let count = |calls: &[u64], cycle: bool, wish, hidden| {
+        let mut funcs = [
+            Func { sym: 0, body: body(calls, cycle), wish: Wish::None, exact: true, hidden: false, own: Default::default() },
+            Func { sym: 1, body: body(&[2; 12], false), wish, exact: true, hidden, own: Default::default() },
+        ];
+        let mut limits = Limits::default();
+        limits.aggressive();
+        let (_, n) = opt::unit::run(&mut opt::Opt::default(), &mut funcs, 3, &[], &limits, &mut opt::team::Fixed::new(0), Default::default());
+        assert_eq!(n.failed, 0);
+        verify_final(&funcs[0].body).unwrap();
+        n.inlined
+    };
+    assert_eq!(count(&[1; 12], false, Wish::Hint, false), 0);
+    assert_eq!(count(&[1; 12], true, Wish::Hint, false), 12);
+    assert_eq!(count(&[1; 12], false, Wish::Always, false), 12);
+    assert_eq!(count(&[1; 12], true, Wish::Never, false), 0);
+    assert_eq!(count(&[1; 11], false, Wish::Hint, false), 11);
+    let mut large = [2; 512];
+    large[0] = 1;
+    assert_eq!(count(&large, false, Wish::None, false), 0);
+    assert_eq!(count(&large, false, Wish::None, true), 1);
+}
+
+#[test]
 fn inlined_code_knows_its_callers() {
     let _one = ONE.read().unwrap_or_else(|e| e.into_inner());
     // Known places: 0 unknown, 1 and 2 calls in `a`, 3 a call in `b`, 4 in `c`, 5 inlined at 4.
