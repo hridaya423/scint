@@ -28,12 +28,12 @@ impl Around for World {
     }
     fn call(&mut self, m: &mut Memory, to: Callee, a: &[u64], _: &mut u64) -> Result<Result<[u64; 2], u64>, String> {
         let Callee::Symbol(f) = to else { return Err("no function".into()) };
-        let mut sum = 5;
+        let mut sum = 5u64;
         let fill = |m: &mut Memory, p: u64, n: u64, x: u64| (0..n / 8).try_for_each(|k| m.write(p + 8 * k, 8, x.wrapping_mul(k + 3)));
         match f {
             SUM => {
                 for k in 0..a[1] / 8 {
-                    sum = sum * 31 + m.read(a[0] + 8 * k, 8)?;
+                    sum = sum.wrapping_mul(31).wrapping_add(m.read(a[0] + 8 * k, 8)?);
                 }
             }
             MAKE => fill(m, a[0], a[1], a[2])?,
