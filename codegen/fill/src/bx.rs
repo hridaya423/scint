@@ -1772,7 +1772,8 @@ impl<'tcx> DebugInfoBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         s
     }
     fn dbg_create_lexical_block(&mut self, _: BytePos, parent: u32) -> u32 {
-        self.scope(Scope::Block { parent })
+        // Lexical blocks describe variable scopes. Source locations and inlined calls use their parent.
+        if self.cx.full() { self.scope(Scope::Block { parent }) } else { parent }
     }
     fn dbg_location_clone_with_discriminator(&mut self, l: u32, _: u32) -> Option<u32> {
         Some(l)

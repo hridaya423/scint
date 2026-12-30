@@ -263,7 +263,7 @@ fn allocator(u: &mut Unit) {
 
 /// The program's object. `own`: forms of the crate itself; `beside`: machine code of LLVM's part and the allocator's functions.
 /// `stock` makes one object of the libraries with bitcode and keeps the names that it is given.
-pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8>], beside: &[Vec<u8>], level: OptLevel, #[cfg(feature = "native-only")] target: &crate::native::Target, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
+pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: Vec<Vec<u8>>, beside: &[Vec<u8>], level: OptLevel, #[cfg(feature = "native-only")] target: &crate::native::Target, #[cfg(not(feature = "native-only"))] stock: impl FnOnce(&[PathBuf], &[String]) -> Result<Option<Vec<u8>>, String>) -> Result<Vec<u8>, String> {
     let start = std::time::Instant::now();
     let files = rlibs.iter().map(|p| std::fs::read(p).map(|b| (p, b)).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
     let (mut forms, mut names, mut read_by_stock) = (vec![], vec!["main"], vec![]);
@@ -291,7 +291,7 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
     for o in beside {
         look(&"this crate", o)?;
     }
-    for f in own {
+    for f in &own {
         forms.push(Reader::new(f, stamp)?);
     }
     #[cfg(feature = "native-only")]
@@ -352,31 +352,39 @@ pub fn program(stamp: u64, exported: &[String], rlibs: &[PathBuf], own: &[Vec<u8
         unit
     };
     crate::log("lto", unit.functions.len(), "ours");
-    let (functions, read) = (unit.functions.len(), start.elapsed());
+    let (functions, symbols, read) = (unit.functions.len(), p.len(), start.elapsed());
+    #[cfg(not(feature = "native-only"))]
     let object = match crate::emit::object(unit, false, level, true, None) {
         // Each body as its library stored it, which is what the trials of that library accepted.
-        Err(why) if level != OptLevel::No && !cfg!(feature = "native-only") => {
+        Err(why) if level != OptLevel::No => {
             crate::log("lto", functions, &format!("not optimized: {why}"));
             crate::emit::object(crate::keep::join(&p, &roots)?, false, OptLevel::No, true, None)?
         }
         r => r?,
     };
-    crate::checked("lto");
     #[cfg(feature = "native-only")]
-    let object = if assembly.is_empty() {
-        object
-    } else {
-        let mut local = vec![];
-        for &id in &roots {
-            let symbol = p.symbol(id)?;
-            if symbol.flags & form::store::ASM_LOCAL != 0 {
-                local.push(symbol.name);
+    let object = {
+        let emit = || crate::emit::object(unit, false, level, true, None);
+        if assembly.is_empty() {
+            // Only global assembly and the hybrid retry still borrow the original archives.
+            drop(p);
+            drop(files);
+            drop(own);
+            emit()?
+        } else {
+            let mut local = vec![];
+            for &id in &roots {
+                let symbol = p.symbol(id)?;
+                if symbol.flags & form::store::ASM_LOCAL != 0 {
+                    local.push(symbol.name);
+                }
             }
+            crate::global::combine(&emit()?, &assembly, local.into_iter()).map_err(|e| format!("global assembly: {e}"))?
         }
-        crate::global::combine(&object, &assembly, local.into_iter()).map_err(|e| format!("global assembly: {e}"))?
     };
+    crate::checked("lto");
     if form::switch_os("FILL_TIMES").is_some() {
-        eprintln!("LTO: {count} units, {} symbols, {} roots, {functions} functions; read {read:?}, made in {:?}", p.len(), roots.len(), start.elapsed() - read);
+        eprintln!("LTO: {count} units, {symbols} symbols, {} roots, {functions} functions; read {read:?}, made in {:?}", roots.len(), start.elapsed() - read);
     }
     Ok(object)
 }
