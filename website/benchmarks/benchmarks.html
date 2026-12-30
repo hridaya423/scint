@@ -27,20 +27,20 @@
 #benchmarks .bm-ratio[data-winner="stock"] strong { color: var(--steel) }
 #benchmarks .bm-ratio[data-winner="stock"] i { color: var(--steel) }
 #benchmarks .bm-tasks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: clamp(18px, 2vw, 28px) }
-#benchmarks button {
+#benchmarks .bm-tasks button {
   appearance: none; background: none; border: 0; border-radius: 0; margin: 0; cursor: pointer;
   text-align: left; color: var(--steel); font: inherit; padding: 8px 10px 11px 0; position: relative;
   min-width: 0; -webkit-tap-highlight-color: transparent;
   transition: color .15s ease, transform .14s cubic-bezier(.23,1,.32,1);
 }
-#benchmarks button b { display: block; font-size: clamp(13px, 1.35vw, 19px); font-weight: 600; letter-spacing: -.025em; line-height: 1.2 }
-#benchmarks button small { display: block; margin-top: 3px; font: clamp(11px, 1vw, 14px)/1.4 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.03em; color: var(--steel) }
-#benchmarks button::after { content: ""; position: absolute; left: 0; right: 14px; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, #8791a540 0 4px, transparent 4px 8px) }
-#benchmarks button[aria-checked="true"] { color: var(--ice) }
-#benchmarks button[aria-checked="true"]::after { background: var(--blue); box-shadow: 0 0 18px #275bff }
-#benchmarks button:active { transform: scale(.97) }
-#benchmarks button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px }
-@media (hover: hover) { #benchmarks button:hover { color: var(--ice) } }
+#benchmarks .bm-tasks button b { display: block; font-size: clamp(13px, 1.35vw, 19px); font-weight: 600; letter-spacing: -.025em; line-height: 1.2 }
+#benchmarks .bm-tasks button small { display: block; margin-top: 3px; font: clamp(11px, 1vw, 14px)/1.4 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.03em; color: var(--steel) }
+#benchmarks .bm-tasks button::after { content: ""; position: absolute; left: 0; right: 14px; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, #8791a540 0 4px, transparent 4px 8px) }
+#benchmarks .bm-tasks button[aria-checked="true"] { color: var(--ice) }
+#benchmarks .bm-tasks button[aria-checked="true"]::after { background: var(--blue); box-shadow: 0 0 18px #275bff }
+#benchmarks .bm-tasks button:active { transform: scale(.97) }
+#benchmarks .bm-tasks button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px }
+@media (hover: hover) { #benchmarks .bm-tasks button:hover { color: var(--ice) } }
 #benchmarks .bm-race { margin-top: clamp(16px, 2.2vw, 30px) }
 #benchmarks .bm-lane + .bm-lane { margin-top: clamp(8px, 1vw, 14px) }
 #benchmarks .bm-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px }
@@ -52,31 +52,6 @@
 #benchmarks .bm-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 6px 24px; margin-top: 12px; color: var(--steel); font: clamp(11px, .95vw, 13px)/1.55 var(--mono); letter-spacing: -.025em }
 #benchmarks .bm-foot p { margin: 0 }
 #benchmarks .bm-clock { flex: none; color: var(--ice); font-variant-numeric: tabular-nums; text-align: right }
-#results { margin-top: clamp(42px, 6vw, 88px) }
-#results .results-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap }
-#results h2 { font-size: clamp(28px, 3.8vw, 54px) }
-#result-select { appearance: auto; max-width: 100%; min-height: 44px; padding: 8px 16px; border: 1px solid #506382; background: #080e1d; border-radius: 6px; color: var(--ice); font: 500 clamp(15px, 1.35vw, 19px) Flight, sans-serif }
-#result-select:focus-visible { outline: 2px solid #82c3ff; outline-offset: 4px }
-#results .results-note { margin: 14px 0 0; font-size: clamp(14px,1.25vw,18px); text-wrap: pretty }
-#results .results-note strong { color: #a8c6ff; font-weight: 600 }
-#results .results-key { color: var(--steel); margin: 1em 0 0; font-size: clamp(12px, 1.1vw, 15px); line-height: 1.55 }
-#results .tracks { width: 38%; padding: 0 3% }
-#results .tracks i { display: block; height: 4px; margin: 3px 0; min-width: 1px; background: var(--steel) }
-#results .tracks i:nth-child(2):not(:last-child) { background: #9386d9 }
-#results .tracks i:last-child { background: #5482ff }
-#results td.neutral { color: var(--steel) }
-#results td.cost { color: #ffb378 }
-#results td.saving { color: #6de5c7 }
-#results td:nth-last-child(2) { color: #99baff; font-weight: 650 }
-#results a { display: inline-block; margin-top: 1.15em; font-size: clamp(14px,1.25vw,18px) }
-#benchmarks #results caption { padding-top: .55em; max-width: 96ch; text-wrap: pretty }
-@media (max-width: 760px) { #results .tracks { display: none } }
-@media (max-width: 490px) {
-  #result-select { width: 100% }
-  #results table { font-size: clamp(10.5px, 3.2vw, 13px); letter-spacing: -.025em }
-  #results th:first-child { width: 23%; line-height: 1.25; padding-right: .3em; overflow-wrap: anywhere }
-  #benchmarks #results td:last-child { white-space: nowrap; font-family: inherit }
-}
 #benchmarks table { width: 100%; border-collapse: collapse; font-size: clamp(12px, 1.22vw, 17px); text-align: right; font-variant-numeric: tabular-nums }
 #benchmarks caption { color: var(--steel); padding: 0 0 1em; font-size: clamp(12px, 1.1vw, 15px); text-align: left; line-height: 1.55; text-wrap: balance }
 #benchmarks th, #benchmarks td { padding: .75em 0; border-top: 1px solid var(--rule) }
@@ -85,6 +60,7 @@
 #benchmarks thead, #benchmarks td:nth-child(3) { color: var(--steel) }
 #benchmarks td:last-child { font-family: var(--mono) }
 #benchmarks .bm-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+{{resultStyles}}
 @media (max-width: 600px) {
   #benchmarks .bm-head { flex-direction: column; align-items: stretch; gap: 16px }
   #benchmarks .bm-sub { margin-top: 6px; max-width: none }
@@ -95,7 +71,7 @@
   #benchmarks .bm-foot { flex-direction: column }
   #benchmarks .bm-clock { text-align: left }
 }
-@media (prefers-reduced-motion: reduce) { #benchmarks button { transition: none } }
+@media (prefers-reduced-motion: reduce) { #benchmarks .bm-tasks button { transition: none } }
 </style>
 
 <div class="bm-wrap">

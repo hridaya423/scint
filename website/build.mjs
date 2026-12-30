@@ -4,6 +4,7 @@ import { readFileSync as read, writeFileSync, mkdirSync, copyFileSync } from 'no
 import { execFileSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 
+const pages=process.argv.includes('--pages')
 const text = file => read(file,'utf8')
 const stars = []
 let seed = 18336
@@ -18,7 +19,8 @@ for (let i = 0; i<175; i++) {
   stars.push(`<circle cx="${x}" cy="${y}" r="${r.toFixed(2)}" opacity="${(.22+random()*.56).toFixed(2)}"/>`)
 }
 execFileSync(process.execPath,['art/planet.mjs'])
-const {commands,rounds,resources} = JSON.parse(text('../benchmarks/v0.1.0/linux.json'))
+const {commands,rounds,resources,compiler} = JSON.parse(text('../benchmarks/v0.1.0/linux.json'))
+if (!/^[0-9a-f]{40}$/.test(compiler)) throw new Error('Missing or invalid benchmark compiler hash')
 const programs = JSON.parse(text('../benchmarks/v0.1.0/programs.json'))
 const forge = JSON.parse(text('../benchmarks/v0.1.0/forge.json'))
 const memory = text('../benchmarks/v0.1.0/memory.jsonl').trim().split('\n').map(line=>JSON.parse(line))
@@ -46,6 +48,7 @@ const buttons=tasks.map(({name,r,winner},i)=>
 ).join('\n    ')
 const timings = (html,d)=>html.replace('{{scintTime}}',d.t[0]).replace('{{stockTime}}',d.t[1]).replace('{{ratio}}',d.r)
 const race=timings(text('benchmarks/benchmarks.html'),release)
+  .replace('{{resultStyles}}',()=>text('benchmarks/results.css'))
   .replace('{{results}}',()=>results({commands,programs,forge,resources,memory,median}))
   .replace('{{tasks}}',JSON.stringify(tasks)).replace('{{buttons}}',buttons)
   .replace('{{winner}}',release.winner).replace('{{verdict}}',release.verdict)
@@ -55,8 +58,18 @@ const source = text('src/flight.html')
   .replace('{{support}}',support)
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
+  .replaceAll('{{compilerHash}}',compiler.slice(0,8))
   .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
 const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
+const hare=mark.match(/<path [^>]+\/>/)[0]
+const icon=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
+  <path fill="#2258f8" d="M4 0h24v2h2v2h2v24h-2v2h-2v2H4v-2H2v-2H0V4h2V2h2Z"/>
+  <style>.small{display:none}@media(max-width:24px){.small{display:block}.full{display:none}}</style>
+  <g class="full" fill="white" transform="translate(2 8)">${hare}</g>
+  <path class="small" fill="white" fill-rule="evenodd" transform="scale(2)" d="M3 3h4v1h3v1h2v1h2v3h-2v1h3v1h-4v1h1v1h-2v-1H9v-1H8v-1H6v1H5v1H3v1H1v-1h1v-1h1v-1h1V9h1V8h3v1h2V7H6V6H4V5h4v1h2V5H7V4H3Zm9 4v1h1V7ZM3 8h1v1H3Z"/>
+</svg>`
+const iconURL=pages ? '/favicon.svg' : 'data:image/svg+xml,'+encodeURIComponent(icon)
+const favicon=`<link rel="icon" type="image/svg+xml" sizes="any" href="${iconURL}">`
 const asset=/(src|poster)="((?:art|vehicle|launch)\/[\w.-]+\.(?:png|jpg|mp4))"/g
 function embed(file){
  const mime=file.endsWith('mp4')?'video/mp4':file.endsWith('jpg')?'image/jpeg':'image/png'
@@ -71,15 +84,16 @@ const bundleScript=async(entry,define={})=>{
   const result=await build({entryPoints:[entry],define,bundle:true,write:false,minify:true,format:'iife',target:'es2022'})
   return result.outputFiles[0].text
 }
+const picker=await bundleScript('benchmarks/picker.js')
 const terrain=await bundleScript('src/terrain.worker.js')
 const moon=await bundleScript('src/lunar.js',{TERRAIN_WORKER:JSON.stringify(terrain)})
 const controls=text('src/launch.js')+'\n;'+moon
-const home=source.replace('{{css}}',()=>css).replace('<head>',()=>'<head>'+licenses).replace('{{controls}}',()=>controls)
+const home=source.replace('{{picker}}',()=>picker).replace('{{css}}',()=>css).replace('<head>',()=>'<head>'+favicon+licenses).replace('{{controls}}',()=>controls)
 
 const samples=commands['check-after-build'].ripgrep
 function bar(label,time,color){
   const width=100*time/Math.max(check.stock,check.scint)
-  return `<div>${label}<strong>${ms(time)} ms</strong></div><svg aria-hidden="true" width="100%" height="12"><rect width="100%" height="12" fill="#212c41"/><rect width="${width}%" height="12" fill="${color}"/></svg>`
+  return `<div>${label}<strong>${ms(time)} ms</strong></div><i aria-hidden="true" style="width:${width}%;color:${color}"></i>`
 }
 const row=(label,a,b)=>'<tr><th scope="row">'+label+'</th><td>'+ms(a)+'</td><td>'+ms(b)+'</td></tr>'
 const story=timings(text('src/article.html'),check)
@@ -104,10 +118,10 @@ mkdirSync('qa/output',{recursive:true})
 writeFileSync('qa/output/inline.html',inline)
 writeFileSync('qa/output/story.html',article)
 if(process.argv.includes('--inline'))process.exit()
-const pages=process.argv.includes('--pages')
 const output=pages?'dist/':'qa/output/'
 if(pages){
   mkdirSync(output,{recursive:true})
+  writeFileSync(output+'favicon.svg',icon)
   writeFileSync(output+'_redirects','/liftoff / 301\n/liftoff.html / 301\n')
 }
 writeFileSync(output+'how-it-works.html',pages?article.replaceAll('href="liftoff.html','href="/'):article)
@@ -143,4 +157,4 @@ async function standalone(entry, html, name, controller) {
   console.log(name,Buffer.byteLength(page),'bytes')
 }
 await standalone('src/flight-engine.js',home,pages?'index.html':'liftoff.html','src/renderer.js')
-await standalone('src/inspect.js',text('src/inspect.html').replace('{{mark}}',mark),'rocket.html')
+await standalone('src/inspect.js',text('src/inspect.html').replace('<head>','<head>'+favicon).replace('{{mark}}',mark),'rocket.html')

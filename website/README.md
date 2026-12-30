@@ -18,7 +18,7 @@ Open `qa/output/liftoff.html` for a self-contained local preview. The checks sav
 ## Work on the site
 
 - [Homepage](src/flight.html), [styles](src/style.css) and [flight controls](src/launch.js)
-- [Rabbit race](benchmarks/benchmarks.html) and [benchmark tables](benchmarks/results.mjs)
+- [Rabbit race](benchmarks/benchmarks.html), [benchmark tables](benchmarks/results.mjs), [chart styles](benchmarks/results.css) and [metric picker](benchmarks/picker.js)
 - [How Scint works](src/article.html)
 - [Design](DESIGN.md) and [motion](choreography.md)
 

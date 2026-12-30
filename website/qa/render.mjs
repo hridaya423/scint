@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { mkdir, readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 
-const {commands} = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
+const {commands,compiler} = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
 const programs=JSON.parse(await readFile('../benchmarks/v0.1.0/programs.json','utf8'))
 const memory=(await readFile('../benchmarks/v0.1.0/memory.jsonl','utf8')).trim().split('\n').map(line=>JSON.parse(line))
 const traces=memory.filter(sample=>sample.group_kib!=null)
@@ -179,18 +179,64 @@ try {
   assert.match(await clock.innerText(),/^replay /)
   await page.emulateMedia({reducedMotion:'reduce'})
   await page.waitForFunction(t=>document.querySelector('.bm-clock').textContent===t,races[1].first)
-  const menu=page.locator('#result-select')
+  await page.locator('link[rel=icon]').evaluate(async link=>{
+    const icon=new Image()
+    icon.src=link.href
+    await icon.decode()
+  })
+  const menu=page.locator('#result-button')
+  const picker=page.locator('#result-menu')
+  const choose=async i=>{
+    await menu.click()
+    const anchor=await menu.boundingBox()
+    const bounds=await picker.boundingBox()
+    assert.ok(Math.abs(anchor.x-bounds.x)<1 && Math.abs(anchor.width-bounds.width)<1)
+    assert.ok(bounds.height<=300 && bounds.y>=0 && bounds.y+bounds.height<=page.viewportSize().height)
+    const choice=picker.locator('[value="result-'+i+'"]')
+    const category=await choice.locator('..').getAttribute('aria-labelledby')
+    await picker.locator('#'+category).click()
+    await choice.click()
+    assert.equal(await menu.getAttribute('aria-expanded'),'false')
+  }
+  assert.ok((await page.locator('.results-key').innerText()).includes(compiler.slice(0,8)))
+  assert.equal(await page.locator('details').getByText(compiler.slice(0,8),{exact:true}).count(),1)
   const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3]
-  assert.equal(await menu.locator('option').count(),rowCounts.length)
-  const release=Object.values(commands.release).map(({scint})=>(median(scint)/1000).toFixed(2))
+  assert.equal(await picker.locator('[value]').count(),rowCounts.length)
+  await menu.click()
+  await picker.getByRole('tab',{name:'Test'}).click()
+  await menu.click()
+  assert.ok(await picker.isHidden())
+  await menu.focus()
+  await page.keyboard.press('ArrowDown')
+  await picker.locator('[value="result-0"]:focus').waitFor()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  assert.equal(await menu.locator('.selection').innerText(),'Clean check')
+  await page.keyboard.press('Enter')
+  await picker.locator('[value="result-5"]:focus').waitFor()
+  await page.keyboard.type('whole')
+  await picker.locator('[value="result-14"]:focus').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await menu.getAttribute('aria-expanded'),'false')
+  assert.equal(await menu.locator('.selection').innerText(),'Clean check')
+  assert.ok(await menu.evaluate(el=>el===document.activeElement))
+  await choose(0)
+  const release=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(({scint})=>(median(scint)/1000).toFixed(2))
   assert.deepEqual(await page.locator('#result-0 tbody td:nth-last-child(2)').allTextContents(),release)
   const speedup=Object.values(commands.release).reduce((x,s)=>x*median(s.stock)/median(s.scint),1)**(1/release.length)
   assert.equal(await page.locator('#result-0 strong').innerText(),speedup.toFixed(2)+'× as fast')
   for (const [i, count] of rowCounts.entries()) {
-    await menu.selectOption({index:i})
+    await choose(i)
     assert.equal(await page.locator('.result-panel:visible').count(),1)
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
     assert.equal(await page.locator('#result-'+i+' thead th').count(),i<16 ? 5 : 6)
+    const bars=await page.locator('#result-'+i+' tbody i').evaluateAll(items=>items.map(bar=>({
+      width:bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width,
+      value:Number(bar.closest('td').parentNode.cells[2+[...bar.parentElement.children].indexOf(bar)].textContent)
+    })))
+    const max=Math.max(...bars.map(bar=>bar.value))
+    for(const bar of bars) assert.ok(Math.abs(bar.width - bar.value/max)<.005,'shared scale for result '+i)
     if(i===12){
       const neutral=Object.values(programs.workloads).filter(({vsStock:[,lo,hi]})=>lo<=0 && hi>=0)
       const names=await page.locator('#result-12 tr:has(.neutral) th').allTextContents()
@@ -198,29 +244,33 @@ try {
       await shot('runtime','#results')
     }
     if(i===14 || i===15){
-      const label=i===14 ? 'Whole-build memory' : 'Memory · default Scint'
-      assert.equal(await menu.locator('option:checked').innerText(),label)
+      const label=i===14 ? 'Whole-build memory' : 'Memory · THP off'
+      const arm=i===14 ? 'scint' : 'no-thp'
+      assert.equal(await menu.locator('.selection').innerText(),label)
       const view=page.locator('#result-'+i)
       assert.match(await view.locator('caption').innerText(),/Cargo.*PSS/)
-      const expected=Object.keys(commands.release).map(project=>['stock',i===14?'no-thp':'scint'].map(tool=>{
+      const expected=Object.keys(commands.release).map(project=>['stock',arm].map(tool=>{
         const sample=traces.filter(row=>row.project===project && row.tool===tool)
         return (median(sample.map(row=>row.group_kib))/1024).toFixed(2)
-      }))
+      })).sort((a,b)=>b[0]-a[0])
       const values=await view.locator('tbody tr').evaluateAll(rows=>
         rows.map(r=>[r.cells[2].textContent,r.cells[3].textContent]))
       assert.deepEqual(values,expected)
       const note=await view.locator('.results-note').innerText()
-      const delta=comparison(traces,'group_kib','stock',i===14?'no-thp':'scint')
+      const delta=comparison(traces,'group_kib','stock',arm)
       assert.ok(note.includes(delta+' peak RAM'))
-      if(i===14){
+      if(arm==='no-thp'){
         assert.ok(note.includes('MIMALLOC_ALLOW_THP=0'))
         assert.ok(note.includes(comparison(timings,'ns','scint','no-thp')+' time'))
-      }else assert.ok(note.includes('default settings'))
-      await shot(i===14 ? 'memory-thp-off' : 'memory','#results')
+      }else{
+        assert.ok(note.includes('default settings') && note.includes('2 MiB'))
+        assert.ok(!note.includes('MIMALLOC_ALLOW_THP=0'))
+      }
+      await shot(arm==='no-thp' ? 'memory-thp-off' : 'memory','#results')
     }
     if(i===16) await shot('forge','#results')
   }
-  await menu.selectOption({index:0})
+  await choose(0)
   await page.emulateMedia({reducedMotion:'no-preference'})
   await page.getByRole('link',{name:'FAQ',exact:true}).click()
   await page.waitForTimeout(790)
@@ -264,12 +314,13 @@ try {
     if(warnings.length)errors.push([width,warnings])
     if(width===320 || width===375){
       for(const i of [0,12,13,14,15,16,17]){
-        await menu.selectOption({index:i})
+        await choose(i)
         assert.ok(await page.locator('#results').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
         if(i===12) await shot('runtime-'+width,'#results')
-        if(i===14) await shot('memory-thp-off-'+width,'#results')
+        if(i===14) await shot('memory-'+width,'#results')
+        if(i===15) await shot('memory-thp-off-'+width,'#results')
       }
-      await menu.selectOption({index:0})
+      await choose(0)
     }
     if (width===320 || width===601) await shot('small-'+width)
     if (width===375) for(const d of await page.locator('summary').all()){

@@ -131,7 +131,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
         <div class="answer">
           <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
           <pre>sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256</pre>
-          <p>After installation, run <code>rustc +scint-0.1.0 -vV</code>. The compiler used for these benchmarks has a commit hash beginning with <code>cd621c13</code>.</p>
+          <p>Run <code>rustc +scint-0.1.0 -vV</code>. If the commit hash starts with <code>{{compilerHash}}</code>, you have the compiler we benchmarked.</p>
         </div>
       </details>
     </div>
