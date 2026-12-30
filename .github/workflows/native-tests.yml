@@ -39,6 +39,7 @@ jobs:
             python3 toolchain/dist-opt/build-backend.py "$tc" "$cargo" native --release --native-only
             native=( "$PWD"/native/libscint_native-*.so )
             SO="${native[0]}" bash codegen/cases/native-only.sh
+            SO="${native[0]}" bash codegen/cases/parallel.sh
             SO="${native[0]}" bash codegen/cases/held.sh
             SO="${native[0]}" bash codegen/cases/asm.sh
             python3 scripts/native-abi/check.py "$tc" --backend "${native[0]}" --native-only

@@ -7,7 +7,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 cat >probe.rs <<'RS'
-#![feature(linkage, thread_local)]
+#![feature(core_intrinsics, linkage, thread_local)]
+#![allow(internal_features)]
 
 #[thread_local]
 static INDEX: usize = 5;
@@ -19,6 +20,9 @@ unsafe extern "C" {
 
 #[inline(never)]
 fn step<const N: u64>(word: u64) -> u64 {
+    if word == u64::MAX {
+        core::intrinsics::assert_zero_valid::<std::num::NonZeroU32>();
+    }
     let table = std::hint::black_box(b"first repeated constant");
     let mask = std::hint::black_box(&[1u64, 5, 11, 9, 5, 6, 2, 3]);
     let mut low = (word as u32) ^ (N as u32);

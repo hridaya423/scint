@@ -79,13 +79,18 @@ fn merge<'tcx>(cx: &mut Cx<'tcx>, mut part: Part<'tcx>, known: &mut FxHashMap<Lo
     let mut data = Vec::new();
     for (i, mut symbol) in part.symbols.into_iter().enumerate() {
         let n = i as u32;
-        let id = if let Some(&key) = part.local.get(&n) {
-            *known.entry(key).or_insert_with(|| {
+        let id = if i >= part.declared && symbol.data.is_some() {
+            let add = || {
                 symbol.name = format!(".Lanon.{}", cx.symbols.get_mut().len());
                 let id = cx.add_symbol(symbol);
                 data.push(id);
                 id
-            })
+            };
+            match part.local.get(&n) {
+                Some(&key) => *known.entry(key).or_insert_with(add),
+                // const_str creates a fresh private constant for each panic message.
+                None => add(),
+            }
         } else if let Some(mut r) = part.raw.remove(&n) {
             if let Some(old) = cx.raw.get_mut().iter().find(|old| old.code == r.code) {
                 old.sym
@@ -101,7 +106,6 @@ fn merge<'tcx>(cx: &mut Cx<'tcx>, mut part: Part<'tcx>, known: &mut FxHashMap<Lo
             let out = &mut cx.symbols.get_mut()[id as usize];
             out.weak |= symbol.weak;
             if let Some(value) = symbol.data {
-                assert!(i < part.declared);
                 out.data = Some(value);
                 data.push(id);
             }
