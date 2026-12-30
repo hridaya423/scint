@@ -387,9 +387,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
             };
             #[cfg(feature = "native-only")]
             if level == OptLevel::Aggressive {
-                limits.plain = 250;
-                limits.hint = 250;
-                limits.growth = 6144;
+                limits.aggressive();
             }
             if matches!(level, OptLevel::Size | OptLevel::SizeMin) {
                 (limits.plain, limits.hint) = if level == OptLevel::SizeMin { (0, 0) } else { (9, 15) };

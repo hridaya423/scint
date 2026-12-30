@@ -31,6 +31,8 @@ pub struct Limits {
     pub caller: usize,
     /// Stop growing a large caller except for small wrappers and mandated inlines.
     pub growth: usize,
+    /// Smaller budget for repeated work outside loops in large callers and for widely shared functions.
+    pub repeated: Option<i32>,
     /// A callee of up to so many times the limit is looked at with the arguments of the call.
     pub look: i32,
     /// Percent on top of the limit: for a callee that is half vectors, and for one that runs a single block.
@@ -52,10 +54,18 @@ pub struct Limits {
     /// For a test: the function that `crate::WRECK` is for, and the pass.
     pub broken: (u32, &'static str),
 }
+impl Limits {
+    pub fn aggressive(&mut self) {
+        self.plain = 250;
+        self.hint = 250;
+        self.growth = 6144;
+        self.repeated = Some(30);
+    }
+}
 impl Default for Limits {
     fn default() -> Self {
         let get = |k: &str, d: i32| form::switch(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        Limits { plain: get("INLINE", 50), hint: get("INLINE_HINT", 65), cold: get("INLINE_COLD", 9), only: get("INLINE_ONLY", 100_000), caller: get("INLINE_CALLER", 20_000) as usize, growth: 1024, look: get("INLINE_LOOK", 6), vector: get("INLINE_VECTOR", 150), one: get("INLINE_ONE", 50), rounds: get("INLINE_ROUNDS", 4) as u32, threads: get("THREAD_ROUNDS", 2) as u32, loops: get("LOOP_ROUNDS", 3) as u32, upto: get("LOOP_UPTO", i32::MAX) as u32, few: get("INLINE_FEW", 1000) as u32, start: NO, alone: false, checked: true, broken: (NO, "") }
+        Limits { plain: get("INLINE", 50), hint: get("INLINE_HINT", 65), cold: get("INLINE_COLD", 9), only: get("INLINE_ONLY", 100_000), caller: get("INLINE_CALLER", 20_000) as usize, growth: 1024, repeated: None, look: get("INLINE_LOOK", 6), vector: get("INLINE_VECTOR", 150), one: get("INLINE_ONE", 50), rounds: get("INLINE_ROUNDS", 4) as u32, threads: get("THREAD_ROUNDS", 2) as u32, loops: get("LOOP_ROUNDS", 3) as u32, upto: get("LOOP_UPTO", i32::MAX) as u32, few: get("INLINE_FEW", 1000) as u32, start: NO, alone: false, checked: true, broken: (NO, "") }
     }
 }
 
@@ -364,7 +374,7 @@ impl Plan<'_> {
                     n == 1
                 })
             };
-            if few {
+            if few || limits.repeated.is_some() {
                 loops(b, &mut spans);
             }
             let mut pick = |b: &Body, v: u32, cold: bool| {
@@ -389,8 +399,18 @@ impl Plan<'_> {
                     Wish::Always => i32::MAX,
                     _ if to.hidden && only(b, g) => limits.only,
                     _ if cold => limits.cold,
-                    Wish::Hint => limits.hint,
-                    _ => limits.plain,
+                    wish => {
+                        let usual = if wish == Wish::Hint { limits.hint } else { limits.plain };
+                        if let Some(cap) = limits.repeated
+                            && (size >= 512 || self.called[g as usize] >= 12)
+                            && d.card.vectors == 0
+                            && !inside(&spans, v)
+                        {
+                            usual.min(cap)
+                        } else {
+                            usual
+                        }
+                    }
                 };
                 let mut fits = price <= limit;
                 if !fits && !cold && limit > 0 && d.card.weight as i32 <= limits.look * limit {
