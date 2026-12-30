@@ -122,7 +122,7 @@ def cargo_cmd(bootstrap):
     return [bootstrap / "bin/cargo"] if bootstrap else ["cargo", "+" + VERSION]
 
 
-def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None, mimalloc=False):
+def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None, mimalloc=False, tool_lib=None):
     flags = "--cap-lints=allow -Zunstable-options -Zbinary-dep-depinfo -Cforce-frame-pointers=no -Cprefer-dynamic=no"
     identity = hashlib.sha256(RUST.encode() + key.encode() + PATCH.read_bytes() + Path(__file__).read_bytes())
     if native_std:
@@ -149,6 +149,7 @@ def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=
         CFG_DEFAULT_CODEGEN_BACKEND="scint",
         CFG_DISABLE_UNSTABLE_FEATURES="1",
         CFG_VER_HASH=identity.hexdigest()[:40],
+        CFG_VIRTUAL_RUST_SOURCE_BASE_DIR=f"/rustc/{identity.hexdigest()[:40] if native_std else RUST}",
         FILL_HASH=key,
         RUSTC_BOOTSTRAP="1",
         CARGO_INCREMENTAL="0",
@@ -176,7 +177,24 @@ def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=
     if profile or thin_lto:
         args.extend(["--target", HOST])
         target /= HOST
-    run(*args, cwd=rust, env=env)
+    if tool_lib is None:
+        run(*args, cwd=rust, env=env)
+    else:
+        # Cargo can place dependencies outside release/deps. Only expose this build's crates.
+        result = subprocess.run(
+            [*args, "--message-format=json-render-diagnostics"], cwd=rust, env=env,
+            check=True, stdout=subprocess.PIPE,
+        )
+        root = target.resolve()
+        for line in result.stdout.splitlines():
+            msg = json.loads(line)
+            if msg["reason"] != "compiler-artifact":
+                continue
+            for file in map(Path, msg["filenames"]):
+                if (file.suffix == ".rlib" and file.resolve().is_relative_to(root)) or (
+                    file.suffix == ".so" and "proc-macro" in msg["target"]["kind"]
+                ):
+                    (tool_lib / file.name).symlink_to(file)
     return target / "release"
 
 
@@ -215,6 +233,51 @@ def install(build, base, dest, docs=True):
             raise SystemExit("Failed the native compiler probe")
 
 
+def companion_tools(rust, dest, sysroot, bootstrap, jobs):
+    # rustc_private must see the bootstrap std and the new driver, even with rustc-dev installed.
+    lib = Path("lib/rustlib") / HOST / "lib"
+    if bootstrap:
+        files = (bootstrap / lib).iterdir()
+    else:
+        stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
+        manifest = stock / "lib/rustlib" / f"manifest-rust-std-{HOST}"
+        files = (stock / line.removeprefix("file:") for line in manifest.read_text().splitlines())
+    for file in files:
+        if file.suffix in {".rlib", ".rmeta", ".so"}:
+            (sysroot / lib / file.name).symlink_to(file)
+    driver, = (dest / "lib").glob("librustc_driver-*.so")
+    (sysroot / lib / driver.name).symlink_to(driver)
+    target = rust.parent / "build-tools"
+    flags = [f"--sysroot={sysroot}", "--cap-lints=allow", "-Cprefer-dynamic=no", "-Clink-arg=-Wl,-rpath,$ORIGIN/../lib"]
+    env = dict(
+        os.environ,
+        RUSTC_BOOTSTRAP="1",
+        CARGO_TARGET_DIR=str(target),
+        CARGO_PROFILE_RELEASE_DEBUG="0",
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="8",
+        CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags),
+        CFG_RELEASE=VERSION,
+        CFG_RELEASE_CHANNEL="stable",
+        CFG_COMPILER_HOST_TRIPLE=HOST,
+    )
+    if bootstrap:
+        env.update(RUSTC=str(bootstrap / "bin/rustc"), RUSTDOC=str(bootstrap / "bin/rustdoc"))
+    for tool, package, binary in [("clippy", "clippy", "clippy-driver"), ("fmt", "rustfmt-nightly", "rustfmt")]:
+        subcommand = "cargo-" + tool
+        run(
+            *cargo_cmd(bootstrap), "build", "--locked", "--release", "--target", HOST, "-j", str(jobs),
+            "-p", package, "--bin", binary, "--bin", subcommand,
+            cwd=rust / "src/tools" / ("rustfmt" if tool == "fmt" else tool), env=env,
+        )
+        for name in (binary, subcommand):
+            exe = dest / "bin" / name
+            shutil.copy2(target / HOST / "release" / name, exe)
+            check_linkage(exe)
+            run(exe, "--version")
+        if driver.name not in output("readelf", "-d", dest / "bin" / binary):
+            raise SystemExit(f"{binary} did not link the installed driver")
+
+
 def profile_runtime(compiler, target):
     # Rebuild Rust's profiler_builtins for this sysroot. Its C runtime is the
     # one from the pinned bootstrap, independent of the codegen backend.
@@ -240,7 +303,7 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     env = dict(
         os.environ,
         __CARGO_DEFAULT_LIB_METADATA=metadata,
-        __CARGO_RUSTC_BOOTSTRAP_WS_REMAP=f"/rustc/{RUST}/library",
+        __CARGO_RUSTC_BOOTSTRAP_WS_REMAP=f"/rustc/{metadata}/library",
         LLVM_PROFILER_RT_LIB=str(profile_runtime(compiler, target)),
         RUSTC=str(compiler),
         RUSTC_BOOTSTRAP="1",
@@ -363,6 +426,7 @@ def main():
     )
     parser.add_argument("--pgo", action="store_true", help="Profile the driver on three pinned projects")
     parser.add_argument("--native-std", action="store_true", help="Build the standard library with Scint")
+    parser.add_argument("--tools", action="store_true", help="Build Clippy and rustfmt against this compiler")
     parser.add_argument("--self-host", action="store_true", help="Use a standalone Scint package to rebuild all Rust tools and std")
     parser.add_argument("--thin-lto", action="store_true", help="Optimize across compiler crates at link time")
     parser.add_argument("--mimalloc", action="store_true", help="Build rustc with the bundled mimalloc allocator (requires CMake)")
@@ -410,8 +474,13 @@ def main():
     native_std = args.native_std or args.self_host
     options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap, bolt=args.bolt, mimalloc=args.mimalloc)
     profile = train(rust, base, key, args.jobs, **options) if args.pgo else ""
-    build = compiler(rust, work / "build-driver", key, args.jobs, profile, **options)
     with tempfile.TemporaryDirectory(dir=work) as probe:
+        sysroot = Path(probe) / "private"
+        tool_lib = None
+        if args.tools:
+            tool_lib = sysroot / "lib/rustlib" / HOST / "lib"
+            tool_lib.mkdir(parents=True)
+        build = compiler(rust, work / "build-driver", key, args.jobs, profile, tool_lib=tool_lib, **options)
         os.environ["LLVM_PROFILE_FILE"] = str(Path(probe) / "%m.profraw")
         try:
             if native_std:
@@ -426,6 +495,8 @@ def main():
             del os.environ["LLVM_PROFILE_FILE"]
         if any(Path(probe).glob("*.profraw")):
             raise SystemExit("The installed compiler is still instrumented")
+        if args.tools:
+            companion_tools(rust, dest, sysroot, bootstrap, args.jobs)
     bin_dir = dest / "bin"
     shutil.copy2(base / "bin/wild-ld", bin_dir)
     link = dest / "lib/rustlib" / HOST / "bin/wild-ld"

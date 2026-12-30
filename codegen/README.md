@@ -82,6 +82,11 @@ The second pass uses stage one's Cargo and compiler. Each pass copies the seed's
 linker. The package still requires a system C toolchain and the native libraries
 that Cargo links against. Check dynamic dependencies with `ldd -r` on the intended host.
 
+Add `--tools` to either pass to build Clippy and rustfmt. The builder links
+them against that pass's driver, includes `cargo-clippy` and `cargo-fmt`,
+and checks that all four executables start. Fetch the tool dependencies
+before building offline.
+
 Add `--mimalloc` to build the compiler with the bundled mimalloc allocator.
 This requires CMake on the build host. The default is jemalloc. The choice
 affects rustc itself and leaves the allocator in user programs alone.
