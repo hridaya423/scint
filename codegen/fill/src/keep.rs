@@ -10,6 +10,40 @@ use rustc_middle::mono::Visibility;
 use crate::Unit;
 use crate::cx::{self, Function, Kind, Named, Raw};
 
+/// Optimizing a library function uses only that function. Write the results in
+/// symbol order. On failure the serial path reports the original first error.
+fn together(of: &[Option<&Function>], checked: bool) -> Option<impl Iterator<Item = Body>> {
+    if of.len() < 256 {
+        return None;
+    }
+    let input: Vec<_> = of.iter().flatten().map(|f| f.body.as_ref().ok()).collect::<Option<_>>()?;
+    let size = input.iter().map(|b| b.insts.len()).sum::<usize>();
+    if size < 20_000 || input.len() < 2 {
+        return None;
+    }
+    let mut crew = crate::crew::Crew::new(size);
+    if !crew.parallel() {
+        return None;
+    }
+    let bodies: Vec<_> = input.iter().map(|_| std::sync::OnceLock::new()).collect();
+    let complete = opt::team::each(&mut crew, input.len(), |next| {
+        let mut opt = opt::Opt::default();
+        opt::quiet::catch(|| {
+            while let Some(k) = next() {
+                let mut b = input[k].clone();
+                opt::LOST.set(false);
+                opt.run(&mut b);
+                if checked && opt::verify(&b).is_err() {
+                    return false;
+                }
+                let _ = bodies[k].set(b);
+            }
+            true
+        }).unwrap_or(false)
+    });
+    complete.into_iter().all(|ok| ok).then(|| bodies.into_iter().map(|b| b.into_inner().unwrap()))
+}
+
 /// The functions of `unit`, with `optimize` each after the passes that look at one function alone, its data, and what a debugger wants to know.
 pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec<u8>, String> {
     let mut w = Writer::new(stamp, options);
@@ -57,8 +91,13 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
     }
     let mut opt = opt::Opt::default();
     let (broken, checked) = (crate::wrecks("store", unit), std::env::var("FILL_CHECK").as_deref() != Ok("0"));
+    let mut ready = if optimize && broken.1.is_empty() { together(&of, checked) } else { None };
     for (k, (n, f)) in unit.symbols.iter().zip(&of).enumerate() {
         if let Some(f) = f {
+            if let Some(bodies) = &mut ready {
+                w.body(k as u32, &bodies.next().unwrap());
+                continue;
+            }
             let mut b = f.body.as_ref().map_err(|e| e.clone())?.clone();
             if optimize {
                 opt::WRECK.set(if broken.0 == k as u32 { broken.1 } else { "" });
