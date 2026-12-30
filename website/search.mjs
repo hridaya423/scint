@@ -89,8 +89,10 @@ export function publishSearch(forge, median) {
 
 `
   const full = ['# Scint v0.1.0',...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
-    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre>')[0])+'\n\n    curl -fsSL '+release+'/install.sh | sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
-    'Check for commit 37763b0b. The installer verifies the archive and its files. To verify the archive yourself, download it and its .sha256 file from '+repo+'/releases/tag/v0.1.0 and run the following command in that directory.',
+    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre>')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "ded84f702c66383a9a1f324b9337525c6589961aee20912de5237275ebff3f8a  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
+    'The compiler should report a commit-hash starting with 37763b0b. If rustup cannot find Scint, run rustup toolchain list and check that scint-0.1.0 appears. Use the same shell and user account you installed it with.',
+    'The first check creates Cargo.lock. The sample library has one unit test. Look for “1 passed” and then a successful release build. This example builds a library, so there is no executable to launch.',
+    'The installer verifies the archive and its files. To verify the archive yourself, download it and its .sha256 file from '+repo+'/releases/tag/v0.1.0 and run the following command in that directory.',
     '    sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256']
   for(const [path,name,description,article] of guides) {
     const url = origin+path

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 
 const read = path => readFileSync('dist/'+path,'utf8')
@@ -8,7 +9,11 @@ assert.deepEqual(urls,['/','/how-it-works','/faster-rust-builds','/scint-vs-forg
 assert.ok(read('robots.txt').includes('Sitemap: '+origin+'/sitemap.xml'))
 assert.ok(read('rocket.html').includes('noindex'))
 assert.ok(read('404.html').includes('Page not found'))
-assert.ok(read('llms-full.txt').includes('cargo +scint-0.1.0 check'))
+const guide = read('llms-full.txt')
+const installer = createHash('sha256').update(readFileSync('../scripts/install-preview.sh')).digest('hex')
+assert.ok(guide.includes(installer+'  install.sh'))
+assert.ok(guide.includes('sha256sum -c - && sh install.sh'))
+assert.ok(guide.includes('cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked'))
 const titles = new Set()
 for(const url of urls) {
   const path = new URL(url).pathname.slice(1)
