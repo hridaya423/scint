@@ -522,7 +522,9 @@ fn fill_unit<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Unit {
         item.predefine::<Bx<'_, '_>>(&mut cx, name.as_str(), data.linkage, data.visibility);
     }
     for &(item, data) in &items {
-        breaks(true, item.symbol_name(tcx).name);
+        if !form::SHIPPED {
+            breaks(true, item.symbol_name(tcx).name);
+        }
         item.define::<Bx<'_, '_>>(&mut cx, name.as_str(), data);
         cx.finish();
     }

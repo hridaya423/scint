@@ -197,8 +197,8 @@ pub struct Cx<'tcx> {
     /// Functions that the source wants at a multiple of more than 16 bytes.
     pub aligned: RefCell<FxHashMap<u32, u32>>,
     pub sections: FxHashMap<u32, Box<str>>,
+    wish: Vec<opt::inline::Wish>,
     /// Functions that may use AVX.
-    pub wish: RefCell<FxHashMap<u32, opt::inline::Wish>>,
     pub avx: RefCell<rustc_data_structures::fx::FxHashSet<u32>>,
     /// `form::Body::needs` of the functions that have any.
     pub needs: RefCell<rustc_data_structures::fx::FxHashMap<u32, u32>>,
@@ -244,6 +244,7 @@ fn unwinding_cleanups_are_trivial(b: &Body) -> bool {
 
 impl<'tcx> Cx<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>) -> Self {
+        let count = unit.items().len();
         Cx {
             tcx,
             unit,
@@ -251,16 +252,16 @@ impl<'tcx> Cx<'tcx> {
             target_needs: tcx.sess.internal_target_features.iter().fold(0, |n, f| n | crate::vectors::needs(f.as_str())),
             shapes: Default::default(),
             sigs: Default::default(),
-            sig_of: Default::default(),
+            sig_of: RefCell::new(FxHashMap::with_capacity_and_hasher(count, Default::default())),
             parts: Default::default(),
-            symbols: RefCell::new(Vec::with_capacity(2 * unit.items().len())),
-            by_name: Default::default(),
-            functions: Default::default(),
+            symbols: RefCell::new(Vec::with_capacity(2 * count)),
+            by_name: RefCell::new(FxHashMap::with_capacity_and_hasher(2 * count, Default::default())),
+            functions: RefCell::new(FxHashMap::with_capacity_and_hasher(count, Default::default())),
             statics: Default::default(),
             allocations: Default::default(),
             vtables: Default::default(),
             filling: Default::default(),
-            done: RefCell::new(Vec::with_capacity(unit.items().len())),
+            done: RefCell::new(Vec::with_capacity(count)),
             fields_of: Default::default(),
             flat: Default::default(),
             words: Default::default(),
@@ -283,7 +284,7 @@ impl<'tcx> Cx<'tcx> {
             assembly: Assembly::default(),
             aligned: Default::default(),
             sections: Default::default(),
-            wish: Default::default(),
+            wish: Vec::with_capacity(count),
             avx: Default::default(),
             needs: Default::default(),
             raw: Default::default(),
@@ -443,12 +444,7 @@ impl<'tcx> Cx<'tcx> {
         self.add_symbol(Named { name, kind: Kind::Data, linkage: Some((Linkage::Internal, Visibility::Default)), weak: false, data: Some(d) })
     }
     pub fn function_symbol(&self, instance: Instance<'tcx>) -> u32 {
-        if let Some(&s) = self.functions.borrow().get(&instance) {
-            return s;
-        }
-        let s = self.outside(self.tcx.symbol_name(instance).name, Kind::Function);
-        self.functions.borrow_mut().insert(instance, s);
-        s
+        *self.functions.borrow_mut().entry(instance).or_insert_with(|| self.outside(self.tcx.symbol_name(instance).name, Kind::Function))
     }
     pub fn static_symbol(&self, def: DefId) -> u32 {
         if let Some(&s) = self.statics.borrow().get(&def) {
@@ -513,7 +509,7 @@ impl<'tcx> Cx<'tcx> {
     /// Begins to fill the function `sym`.
     pub fn start(&self, sym: u32, sig: u32) {
         self.finish();
-        let s = self.sigs.borrow()[sig as usize].clone();
+        let s = &self.sigs.borrow()[sig as usize];
         self.parts.borrow_mut().clear();
         {
             let mut f = self.filling.borrow_mut();
@@ -546,10 +542,10 @@ impl<'tcx> Cx<'tcx> {
                     f.draft.body.know(k, form::Fact { lo, hi, flags: form::RANGE });
                 }
             }
+            let mut all = (0..s.args.len() as u32).map(Ref::value);
+            f.params.clear();
+            f.params.extend(s.params.iter().map(|&t| if s.refused.is_some() { Val::undef(t) } else { self.gather(t, &mut all) }));
         }
-        let mut all = (0..s.args.len() as u32).map(Ref::value);
-        let params = s.params.iter().map(|&t| if s.refused.is_some() { Val::undef(t) } else { self.gather(t, &mut all) }).collect();
-        self.filling.borrow_mut().params = params;
     }
     /// Closes the function that is being filled, if there is one.
     pub fn finish(&self) {
@@ -582,7 +578,7 @@ impl<'tcx> Cx<'tcx> {
             _ => 16,
         });
         let section = self.sections.get(&sym).cloned();
-        self.done.borrow_mut().push(Function { sym, align, section, scope: f.scope, body, wish: self.wish.borrow().get(&sym).copied().unwrap_or_default() });
+        self.done.borrow_mut().push(Function { sym, align, section, scope: f.scope, body, wish: self.wish.get(sym as usize).copied().unwrap_or_default() });
     }
 
     fn registers_of(&self, t: T, how: How, out: &mut Vec<Arg>) -> Result<(), &'static str> {
@@ -622,14 +618,11 @@ impl<'tcx> Cx<'tcx> {
     }
     fn signature(&self, abi: &FnAbi<'tcx, Ty<'tcx>>) -> u32 {
         let key = abi as *const _ as *const ();
-        if let Some(&s) = self.sig_of.borrow().get(&key) {
-            return s;
-        }
-        let mut s = Signature { conv: Conv::C, flags: 0, args: vec![], results: vec![], params: vec![], ret: T::Void, alone: vec![], real: vec![], ranges: vec![], refused: None };
-        s.refused = self.fill_signature(abi, &mut s).err();
-        let s = self.add_signature(s);
-        self.sig_of.borrow_mut().insert(key, s);
-        s
+        *self.sig_of.borrow_mut().entry(key).or_insert_with(|| {
+            let mut s = Signature { conv: Conv::C, flags: 0, args: vec![], results: vec![], params: vec![], ret: T::Void, alone: vec![], real: vec![], ranges: vec![], refused: None };
+            s.refused = self.fill_signature(abi, &mut s).err();
+            self.add_signature(s)
+        })
     }
     fn arm64_darwin(&self) -> bool {
         self.tcx.sess.target.arch.desc() == "aarch64" && self.tcx.sess.target.is_like_darwin
@@ -1014,7 +1007,7 @@ impl<'tcx> LayoutTypeCodegenMethods<'tcx> for Cx<'tcx> {
         match l.backend_repr {
             BackendRepr::Scalar(s) => self.primitive(s.primitive()),
             BackendRepr::ScalarPair { a, b, b_offset } => {
-                let parts = vec![(0, self.primitive(a.primitive())), (b_offset.bytes() as u32, self.primitive(b.primitive()))];
+                let parts = [(0, self.primitive(a.primitive())), (b_offset.bytes() as u32, self.primitive(b.primitive()))];
                 self.shape(Shape::Parts(parts.into(), l.size.bytes() as u32))
             }
             BackendRepr::SimdVector { element, count } => self.vector(self.primitive(element.primitive()), count.as_u64()),
@@ -1248,7 +1241,10 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for Cx<'tcx> {
                 _ if cold => Wish::Never,
                 _ => Wish::None,
             };
-            self.wish.borrow_mut().insert(s, wish);
+            if self.wish.len() <= s as usize {
+                self.wish.resize(s as usize + 1, Wish::None);
+            }
+            self.wish[s as usize] = wish;
         }
         if let Some(section) = attrs.link_section {
             if cfg!(all(feature = "native-only", target_os = "linux")) {

@@ -24,6 +24,18 @@ const FLOAT: u8 = 4;
 const BOOLEAN: u8 = 2;
 const UTF: u8 = 16;
 
+struct RoutineDef<'tcx> {
+    name: String,
+    generics: &'tcx ty::Generics,
+    owner: Option<DefId>,
+    source: Arc<rustc_span::SourceFile>,
+    line: u32,
+    main: bool,
+    external: bool,
+}
+
+type Cached<K, V> = FxHashMap<K, (V, DepNodeIndex)>;
+
 /// What is known about the crate's types, namespaces and declarations. All units that one thread fills share it, since most
 /// types occur in many of them. Numbers count for the whole crate and depend on the order of the units; nothing that is written does.
 pub struct World<'tcx> {
@@ -44,6 +56,9 @@ pub struct World<'tcx> {
     own: Option<(FxHashMap<Ty<'tcx>, u32>, FxHashMap<u32, Arc<Type>>)>,
     spaces: Vec<(Arc<Space>, DepNodeIndex)>,
     space_of: FxHashMap<DefId, u32>,
+    definitions: Cached<DefId, RoutineDef<'tcx>>,
+    suffixes: Cached<GenericArgsRef<'tcx>, String>,
+    short: String,
     routines: FxHashMap<Instance<'tcx>, (Arc<Routine>, DepNodeIndex)>,
 }
 thread_local! {
@@ -69,6 +84,9 @@ impl<'tcx> World<'tcx> {
                 own: None,
                 spaces: Vec::new(),
                 space_of: Default::default(),
+                definitions: Default::default(),
+                suffixes: Default::default(),
+                short: String::new(),
                 routines: Default::default(),
             })
         })
@@ -279,19 +297,25 @@ impl<'tcx> Cx<'tcx> {
     fn space_around(&self, id: DefId) -> Within {
         self.tcx.def_key(id).parent.map_or(Within::Unit, |index| self.space(DefId { krate: id.krate, index }))
     }
-    fn params(&self, id: DefId, args: GenericArgsRef<'tcx>) -> Vec<(Name, u32)> {
-        if args.types().next().is_none() {
-            return Vec::new();
+    fn params(&self, generics: &'tcx ty::Generics, args: GenericArgsRef<'tcx>) -> Vec<(Name, u32)> {
+        args.iter().take(generics.count()).enumerate().filter_map(|(k, a)| {
+            let t = a.as_type()?;
+            let name = generics.param_at(k, self.tcx).name;
+            let ty = self.tcx.normalize_erasing_regions(self.typing_env(), ty::Unnormalized::new_wip(t));
+            Some((name.as_str().into(), self.number_of(ty)))
+        }).collect()
+    }
+    // with_anon_task records the first read. Each later use must depend on the same rustc queries.
+    fn cached<'a, K: Eq + std::hash::Hash, V>(&self, map: &'a mut Cached<K, V>, key: K, make: impl FnOnce() -> V) -> &'a V {
+        use std::collections::hash_map::Entry;
+        match map.entry(key) {
+            Entry::Occupied(e) => {
+                let (v, reads) = e.into_mut();
+                self.tcx.dep_graph.read_index(*reads);
+                v
+            }
+            Entry::Vacant(e) => &e.insert(self.tcx.dep_graph.with_anon_task(self.tcx, DepKind::TraitSelect, make)).0,
         }
-        let mut names = Vec::new();
-        let mut from = Some(id);
-        while let Some(id) = from {
-            let g = self.tcx.generics_of(id);
-            names.splice(0..0, g.own_params.iter().map(|p| p.name));
-            from = g.parent;
-        }
-        let known = |t| self.number_of(self.tcx.normalize_erasing_regions(self.typing_env(), ty::Unnormalized::new_wip(t)));
-        args.iter().zip(names).filter_map(|(a, name)| Some((name.as_str().into(), known(a.as_type()?)))).collect()
     }
 
     /// The declaration of a function.
@@ -309,17 +333,46 @@ impl<'tcx> Cx<'tcx> {
         }
         r
     }
+    fn routine_def(&self, id: DefId) -> RoutineDef<'tcx> {
+        let tcx = self.tcx;
+        let mut name = String::new();
+        push_item_name(tcx, id, cfg!(target_os = "windows"), &mut name);
+        let (source, line) = self.source(tcx.def_span(id));
+        RoutineDef {
+            name,
+            generics: tcx.generics_of(tcx.typeck_root_def_id(id)),
+            owner: tcx.inherent_impl_of_assoc(id),
+            source,
+            line,
+            main: tcx.entry_fn(()).is_some_and(|(main, _)| main == id),
+            external: tcx.is_reachable_non_generic(id),
+        }
+    }
     fn new_routine(&self, instance: Instance<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>) -> Arc<Routine> {
         let (tcx, id) = (self.tcx, instance.def_id());
-        let around = tcx.typeck_root_def_id(id);
+        let mut world = self.world.borrow_mut();
+        let World { definitions, suffixes, short, .. } = &mut **world;
+        let item = self.cached(definitions, id, || self.routine_def(id));
+        let RoutineDef { generics, owner, line, main, external, .. } = *item;
+        let file = self.file_name(&item.source);
         // A closure's own arguments do not count.
-        let args = instance.args.truncate_to(tcx, tcx.generics_of(around));
-        let mut short = String::new();
-        push_item_name(tcx, id, cfg!(target_os = "windows"), &mut short);
-        push_generic_args(tcx, tcx.normalize_erasing_regions(self.typing_env(), ty::Unnormalized::new_wip(args)), &mut short);
+        let args = if instance.args.len() == generics.count() { instance.args } else { instance.args.truncate_to(tcx, generics) };
+        short.clear();
+        short.push_str(&item.name);
+        if !args.is_empty() {
+            let suffix = self.cached(suffixes, args, || {
+                let mut text = String::new();
+                let normalized = tcx.normalize_erasing_regions(self.typing_env(), ty::Unnormalized::new_wip(args));
+                push_generic_args(tcx, normalized, &mut text);
+                text
+            });
+            short.push_str(suffix);
+        }
+        let short = Name::from(short.as_str());
+        drop(world);
         let bare = tcx.sess.opts.debuginfo == DebugInfo::LineTablesOnly;
         // A method stands in its type, a method of a trait in the namespace of its `impl`.
-        let own = tcx.inherent_impl_of_assoc(id).map(|i| tcx.instantiate_and_normalize_erasing_regions(instance.args, self.typing_env(), tcx.type_of(i)));
+        let own = owner.map(|i| tcx.instantiate_and_normalize_erasing_regions(instance.args, self.typing_env(), tcx.type_of(i)));
         let within = match own.map(|t| (t, t.kind())) {
             _ if bare => Within::Unit,
             Some((t, ty::Adt(def, _))) if !def.is_box() => {
@@ -327,24 +380,23 @@ impl<'tcx> Cx<'tcx> {
             }
             _ => self.space_around(id),
         };
-        let (file, line) = self.declared(tcx.def_span(id));
         Arc::new(Routine {
             name: object::keep(tcx.symbol_name(instance).name),
-            short: Name::from(&*short),
+            short,
             file,
             line: if bare && !cfg!(target_os = "windows") { 0 } else { line },
             within,
             result: (self.full() && !abi.ret.is_ignore()).then(|| self.number_of(abi.ret.layout.ty)),
-            params: if self.full() { self.params(around, args) } else { Vec::new() },
-            main: tcx.entry_fn(()).is_some_and(|(main, _)| main == id),
-            external: tcx.is_reachable_non_generic(id),
+            params: if self.full() { self.params(generics, args) } else { Vec::new() },
+            main,
+            external,
         })
     }
-    fn declared(&self, at: rustc_span::Span) -> (Arc<str>, u32) {
+    fn source(&self, at: rustc_span::Span) -> (Arc<rustc_span::SourceFile>, u32) {
         let at = at.lo();
         let f = self.tcx.sess.source_map().lookup_source_file(at);
         let line = f.lookup_line(f.relative_position(at)).map_or(0, |l| l as u32 + 1);
-        (self.file_name(&f), line)
+        (f, line)
     }
     /// A static variable, if the source gives it a name.
     pub fn global(&self, id: DefId, sym: u32, thread: bool) {
@@ -353,7 +405,8 @@ impl<'tcx> Cx<'tcx> {
             return;
         }
         let instance = Instance::mono(tcx, id);
-        let (file, line) = self.declared(rustc_span::hygiene::walk_chain_collapsed(tcx.def_span(id), rustc_span::DUMMY_SP));
+        let (source, line) = self.source(rustc_span::hygiene::walk_chain_collapsed(tcx.def_span(id), rustc_span::DUMMY_SP));
+        let file = self.file_name(&source);
         let g = object::Global {
             name: object::keep(tcx.symbol_name(instance).name),
             short: tcx.item_name(id).as_str().into(),
@@ -469,7 +522,7 @@ impl<'tcx> Cx<'tcx> {
             ty::Adt(def, args) => {
                 let l = self.layout_of(t);
                 let within = self.space_around(def.did());
-                let params = self.params(def.did(), args);
+                let params = if args.types().next().is_some() { self.params(tcx.generics_of(def.did()), args) } else { Vec::new() };
                 let size = l.size.bytes();
                 let kind = if !def.is_enum() {
                     TypeKind::Fields { union: def.is_union(), size, members: self.fields_of(def.non_enum_variant(), l), params, variants: None }
