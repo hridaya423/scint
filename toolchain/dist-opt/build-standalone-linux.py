@@ -246,7 +246,7 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
         RUSTC_BOOTSTRAP="1",
         CARGO_TARGET_DIR=str(target),
         CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags),
-        CARGO_PROFILE_RELEASE_DEBUG="line-tables-only",
+        CARGO_PROFILE_RELEASE_DEBUG="1",
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1",
     )
     result = subprocess.run(
@@ -285,6 +285,13 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     run(stage / "check", env=dict(os.environ, LLVM_PROFILE_FILE=str(profile)))
     if not profile.stat().st_size:
         raise SystemExit("Empty coverage profile")
+    probe.write_text("fn main() { [0][std::hint::black_box(1)]; }")
+    run(compiler, "--sysroot", stage, "-g", probe, "-o", stage / "check")
+    panic = subprocess.run(
+        [stage / "check"], env=dict(os.environ, RUST_BACKTRACE="1"), stderr=subprocess.PIPE
+    )
+    if panic.returncode != 101 or b"core::panicking::panic_fmt" not in panic.stderr:
+        raise SystemExit("Missing standard library frames in panic backtrace")
 
 
 def train(rust, base, key, jobs, **options):
