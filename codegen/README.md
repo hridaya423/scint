@@ -35,7 +35,18 @@ Use `--no-debug-info` to test dependency builds. The release build uses LLVM as 
 The experimental x86-64 Linux package links the Scint backend into the compiler.
 It can compile optimized code and rebuild rustc, rustdoc, the standard library and
 Cargo. Unsupported features stop the build. Keep the regular package available for
-other targets, LLVM bitcode, sanitizers and optimized builds with full debug info.
+other targets, LLVM bitcode and sanitizers.
+
+With full debug info, the standalone compiler records where optimized variables
+live in general-purpose registers within a basic block. GDB may show a variable
+as optimized out when its location changes or control flow merges. With the
+native-only plugin and GDB, the following command checks the reported values
+at each instruction. Set `DWARFDUMP` to the path to `llvm-dwarfdump` to verify
+the DWARF 4 and 5 objects too.
+
+```sh
+SO=/path/to/libfill.so bash codegen/cases/vars-registers.sh
+```
 
 Use a matching Scint 1.100.0 package with Wild 0.11.0 as the seed. Prepare a fresh
 source directory for each build. The first pass uses stock Rust 1.100.0 and its
