@@ -15,6 +15,10 @@ try{
     const now=Date.now()
     await page.clock.install({time:new Date(now)})
     await page.clock.pauseAt(new Date(now+1000))
+    const films=new Set()
+    page.on('request',request=>{
+      if(request.url().endsWith('.mp4'))films.add(request.url().split('/').pop())
+    })
     await page.goto(url)
     const film=page.locator('#take')
     await film.evaluate(async el=>{
@@ -27,6 +31,9 @@ try{
     const dims=await stage.boundingBox()
     assert.equal(await film.evaluate(v=>v.playbackRate),1)
     assert.equal(await film.evaluate(v=>v.duration),2.8)
+    if(await film.getAttribute('data-mobile-src')){
+      assert.deepEqual([...films],[width<=800?'intro.mp4':'liftoff.mp4'])
+    }
     console.log(width,height,dims)
     await page.screenshot({path:out+'/'+width+'-start.jpg',quality:92})
     assert.ok(Math.abs(dims.y)<1 && Math.abs(dims.x)<1 && Math.abs(dims.height-height)<1 && Math.abs(dims.width-width)<1,'The launch must fill the viewport')

@@ -147,7 +147,7 @@ async function standalone(entry, html, name, controller) {
   }
   if(controller)scripts+=`<script>${await bundleScript(controller)}</script>`
   if(pages && controller){
-    html=html.replace('src="launch/liftoff.mp4">','><source media="(max-width: 800px)" src="launch/intro.mp4" type="video/mp4"><source src="launch/liftoff.mp4" type="video/mp4">')
+    html=html.replace('src="launch/liftoff.mp4">','data-mobile-src="launch/intro.mp4" data-desktop-src="launch/liftoff.mp4">')
       .replace('<head>', '<head><link rel="preload" as="image" href="/launch/mark.jpg" fetchpriority="high">')
   }
   const page=html

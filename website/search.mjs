@@ -89,7 +89,9 @@ export function publishSearch(forge, median) {
 
 `
   const full = ['# Scint v0.1.0',...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
-    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre>')[0])+'\n\n    curl -fsSL '+release+'/install.sh | sh\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked']
+    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre>')[0])+'\n\n    curl -fsSL '+release+'/install.sh | sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
+    'Check for commit 37763b0b. The installer verifies the archive and its files. To verify the archive yourself, download it and its .sha256 file from '+repo+'/releases/tag/v0.1.0 and run the following command in that directory.',
+    '    sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256']
   for(const [path,name,description,article] of guides) {
     const url = origin+path
     const page = story.replace(/<article>[^]*?<\/article>/,()=>article.replace('</article>',

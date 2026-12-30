@@ -107,6 +107,9 @@
      film.playbackRate=Math.min(1.25,Math.max(1,rate))
    },{signal})
    timeout=setTimeout(finish,limit)
+   if(film.dataset.mobileSrc){
+     film.src=matchMedia('(max-width: 800px)').matches?film.dataset.mobileSrc:film.dataset.desktopSrc
+   }
    film.play().catch(()=>{if(!signal.aborted)finish()})
  }
  const steps=document.querySelector('.instructions')
