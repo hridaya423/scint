@@ -234,18 +234,13 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     target = rust.parent / "build-std"
     lib = stage / "lib/rustlib" / HOST / "lib"
     lib.mkdir(parents=True)
-    # Cargo passes workspace sources relative to library/, but dependencies can be absolute.
-    flags = [
-        "-Zforce-unstable-if-unmarked",
-        "-Cforce-frame-pointers=no",
-        f"--remap-path-prefix==/rustc/{RUST}/library",
-        f"--remap-path-prefix={rust}=/rustc/{RUST}",
-    ]
+    flags = ["-Zforce-unstable-if-unmarked", "-Cforce-frame-pointers=no"]
     # Bootstrap sets this so two otherwise compatible libstd builds cannot load each other's dylib.
     metadata = output(compiler, "-vV").split("commit-hash: ")[1].splitlines()[0]
     env = dict(
         os.environ,
         __CARGO_DEFAULT_LIB_METADATA=metadata,
+        __CARGO_RUSTC_BOOTSTRAP_WS_REMAP=f"/rustc/{RUST}/library",
         LLVM_PROFILER_RT_LIB=str(profile_runtime(compiler, target)),
         RUSTC=str(compiler),
         RUSTC_BOOTSTRAP="1",
@@ -257,6 +252,7 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     result = subprocess.run(
         [
             *cargo_cmd(bootstrap), "build", "--locked", "--release", "--target", HOST,
+            "-Ztrim-paths", "--config", "profile.release.trim-paths='all'",
             "-p", "sysroot", "--features", "backtrace,panic-unwind,profiler", "-j", str(jobs),
             "--message-format=json-render-diagnostics",
         ],
@@ -271,6 +267,8 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
             continue
         for file in map(Path, msg["filenames"]):
             if file.is_relative_to(target / HOST) and file.suffix in {".rlib", ".rmeta", ".so"}:
+                if file.suffix == ".rlib" and os.fsencode(Path(msg["manifest_path"]).parent) + b"/" in file.read_bytes():
+                    raise SystemExit(f"Local source path in {file.name}")
                 copy_library(file, lib)
     for name in ("core", "std", "test", "proc_macro", "panic_abort", "panic_unwind", "compiler_builtins", "profiler_builtins"):
         if len(list(lib.glob(f"lib{name}-*.rlib"))) != 1:
