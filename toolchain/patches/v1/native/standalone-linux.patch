@@ -172,7 +172,6 @@ index 63d96ff2a..c9326770a 100644
 +[profile.dev.package."*"]
 +debug = false
 diff --git a/compiler/rustc/build.rs b/compiler/rustc/build.rs
-index ecb68f647..649dfc055 100644
 --- a/compiler/rustc/build.rs
 +++ b/compiler/rustc/build.rs
 @@ -3,6 +3,7 @@
@@ -183,6 +182,15 @@ index ecb68f647..649dfc055 100644
      #[cfg(feature = "mimalloc")]
      mimalloc();
 
+@@ -25,7 +26,7 @@ fn mimalloc() {
+         .profile("Release")
+         // Keep Rust's target baseline instead of requiring ARMv8.1 atomics.
+         .define("MI_OPT_ARCH", "OFF")
+-        .define("MI_ALLOW_THP", "OFF")
++        .define("MI_ALLOW_THP", "FULL")
+         .define("MI_BUILD_SHARED", "OFF")
+         .define("MI_BUILD_OBJECT", "OFF")
+         .define("MI_BUILD_TESTS", "OFF")
 diff --git a/compiler/rustc_ast/src/tokenstream.rs b/compiler/rustc_ast/src/tokenstream.rs
 --- a/compiler/rustc_ast/src/tokenstream.rs
 +++ b/compiler/rustc_ast/src/tokenstream.rs

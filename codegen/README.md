@@ -47,6 +47,10 @@ and run the test below. The readers are only needed to inspect the reports.
 python3 codegen/cases/coverage.py /path/to/standalone
 ```
 
+With `--mimalloc`, the standalone Linux compiler asks the kernel for
+transparent huge pages. This reduces page faults at the cost of higher peak
+memory usage. Set `MIMALLOC_ALLOW_THP=0` to disable the request.
+
 With full debug info, the standalone compiler records where optimized variables
 live in general-purpose registers within a basic block. GDB may show a variable
 as optimized out when its location changes or control flow merges. With the
