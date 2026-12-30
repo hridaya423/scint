@@ -20,8 +20,8 @@ HOST = "x86_64-unknown-linux-gnu"
 VERSION = "1.100.0"
 RUST = "fcb495d4281481c2f9fc34d69f61f0107e4df9af"
 # Only the Cargo gitlink changed. The bootstrap std still requires RUST above.
-RUST_CHECKOUT = "80bcee7f7996ad4d52779055e740ab9de5049181"
-CARGO = "647e520d6bc3b422ab38492e63d257b7fcdb0cc6"
+RUST_CHECKOUT = "b5a753bde1baf91b9ea8372585f7ac58a0377c49"
+CARGO = "01b29026bcf470f93ce1b6ad6506f30e5408a61e"
 TRAIN = ("mini-redis", "serde", "heapless")
 
 
