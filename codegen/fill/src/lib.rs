@@ -199,13 +199,18 @@ fn changed(o: &Options) -> Option<&'static str> {
     look!(&o.cg, CodegenOptions::default(), force_frame_pointers force_unwind_tables jump_tables no_prepopulate_passes no_redzone no_vectorize_loops no_vectorize_slp profile_sample_use relocation_model remark);
     look!(&o.unstable_opts, UnstableOptions::default(),
         annotate_moves autodiff autodiff_post_passes branch_protection cf_protection codegen_emit_retag codegen_source_order debug_info_type_line_numbers debuginfo_compression
-        debuginfo_for_profiling default_visibility direct_access_external_data ehcont_guard embed_source emit_stack_sizes fixed_x18 function_return
+        debuginfo_for_profiling direct_access_external_data ehcont_guard embed_source emit_stack_sizes fixed_x18 function_return
         function_sections has_thread_local indirect_branch_cs_prefix inline_llvm instrument_mcount instrument_xray large_data_threshold lint_llvm_ir llvm_module_flag
         llvm_plugins llvm_target_feature llvm_time_trace llvm_writable merge_functions min_function_alignment no_generate_arange_section no_unique_section_names offload packed_stack
         panic_in_drop patchable_function_entry plt pointer_authentication print_codegen_stats print_codegen_stats_json print_llvm_passes reg_struct_return regparm
         relax_elf_relocations remark_dir retpoline retpoline_external_thunk small_data_threshold split_dwarf_inlining split_dwarf_kind split_lto_unit src_hash_algorithm
         stack_protector time_llvm_passes trap_unreachable tune_cpu use_ctors_section use_sync_unwind verbose_asm verify_llvm_ir
         virtual_function_elimination);
+    if let Some(visibility) = o.unstable_opts.default_visibility
+        && !(cfg!(feature = "native-only") && matches!(visibility, rustc_target::spec::SymbolVisibility::Protected))
+    {
+        return Some("whole crate: the option default_visibility");
+    }
     if let Some(model) = o.unstable_opts.tls_model
         && !(cfg!(all(feature = "native-only", target_os = "linux", target_arch = "x86_64"))
             && matches!(model, rustc_target::spec::TlsModel::InitialExec | rustc_target::spec::TlsModel::GeneralDynamic))

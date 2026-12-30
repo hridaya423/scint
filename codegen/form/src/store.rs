@@ -50,6 +50,8 @@ pub const RAW: u16 = 2048;
 pub const ASM_LOCAL: u16 = 4096;
 /// A compiler-generated profile or coverage section, including counter-relative references.
 pub const COVERAGE: u16 = 8192;
+/// A protected ELF definition binds locally but is still visible outside the library.
+pub const PROTECTED: u16 = 1 << 14;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Symbol<'a> {

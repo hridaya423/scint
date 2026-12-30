@@ -1,7 +1,7 @@
 rustc 40fcb4cb486d1392b54c2f8f5165dc996fdea66e
 cargo cb42cb7be261be7c6e540fdaf30f289b85295151
 wild 684732ec6beef736c5a28667172bb524f855abaa
-codegen 614c1e484ff8ab97
+codegen 2fc59ac2646153bf
 codegen-features shipped
 cargo-macos 7185c518e145414ab3dab7c06b32c054508f9513
 cargo-macos-loader 3e6d8478bd4f09eb05455d3d43ee44291caefe6f

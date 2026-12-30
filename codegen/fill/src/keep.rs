@@ -33,6 +33,7 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
             flags |= on(unit.assembly.local.iter().any(|s| s == name), store::ASM_LOCAL);
         }
         flags |= on(n.weak, store::WEAK);
+        flags |= on(matches!(n.linkage, Some((_, Visibility::Protected))), store::PROTECTED);
         flags |= n.data.as_ref().map_or(0, |d| on(d.mutable, store::MUTABLE) | on(d.kept, store::USED) | on(d.coverage, store::COVERAGE));
         flags |= f.map_or(0, |f| match f.wish {
             Wish::None => 0,
@@ -104,7 +105,10 @@ pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
         let mut n = Named {
             name: s.name.into(),
             kind: match s.what { What::Function => Kind::Function, What::Data => Kind::Data, What::Thread => Kind::Thread },
-            linkage: (s.home == Home::Form).then_some((if open[id as usize] { Linkage::External } else { Linkage::Internal }, Visibility::Default)),
+            linkage: (s.home == Home::Form).then_some((
+                if open[id as usize] { Linkage::External } else { Linkage::Internal },
+                if has(store::PROTECTED) { Visibility::Protected } else { Visibility::Default },
+            )),
             weak: s.home != Home::Form && has(store::WEAK),
             data: None,
         };

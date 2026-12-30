@@ -146,6 +146,21 @@ for mode in yes thin fat; do
     native --edition 2024 -O -Clto="$mode" --extern l=libdual.rlib "$cases/shipped/main.rs" -o dual
     test "$(./dual)" = "42 [1, 4, 9]"
 done
+cat >visibility.rs <<'RS'
+#[inline(never)]
+pub fn kept_in_rust(a: u64) -> u64 { a.wrapping_mul(7) }
+pub static SCINT_PUBLIC_DATA: u64 = 73;
+#[unsafe(no_mangle)]
+pub extern "C" fn scint_entry(a: u64) -> u64 { kept_in_rust(a) + SCINT_PUBLIC_DATA }
+RS
+for mode in off thin fat; do
+    native --edition 2024 --crate-type dylib -O -Ccodegen-units=1 -Clto="$mode" -Zdylib-lto -Cembed-bitcode=yes \
+        -Cprefer-dynamic=no -Zdefault-visibility=protected visibility.rs -o libvisibility.so
+    readelf -W --dyn-syms libvisibility.so >visibility.syms
+    grep -Eq 'FUNC +GLOBAL +PROTECTED .*kept_in_rust' visibility.syms
+    grep -Eq 'OBJECT +GLOBAL +PROTECTED .*SCINT_PUBLIC_DATA' visibility.syms
+    grep -Eq 'FUNC +GLOBAL +DEFAULT .* scint_entry$' visibility.syms
+done
 native --edition 2024 --crate-type rlib --crate-name l -O -Clinker-plugin-lto -Cdebuginfo=1 "$cases/shipped/lib.rs" -o libl.rlib
 objdump -h libl.rlib >sections
 grep -q '[.]scint[.]form' sections
