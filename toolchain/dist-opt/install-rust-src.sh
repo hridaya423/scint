@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 1 ]] || { echo "usage: $0 DIST" >&2; exit 2; }
+[[ $# == 1 || ( $# == 2 && $2 == --standalone ) ]] || {
+    echo "usage: $0 DIST [--standalone]" >&2
+    exit 2
+}
 dist=$(realpath "$1")
 src=$(realpath "${SCINT_RUST_SRC:?use the Rust checkout that built DIST}")
 rustc=$dist/bin/rustc
 version=$("$rustc" -vV)
 commit=$(git -C "$src" rev-parse HEAD)
 [[ $("$rustc" --print sysroot) == "$dist" ]]
-grep -Fxq "commit-hash: $commit" <<<"$version"
+driver=$commit
+if [[ ${2:-} == --standalone ]]; then
+    # The native compiler reports a build identity that includes its generator and bootstrap.
+    read -r checkout driver key < "$dist/lib/rustlib/x86_64-unknown-linux-gnu/scint-native"
+    [[ $checkout == "$commit" && $driver =~ ^[0-9a-f]{40}$ ]]
+    grep -Fxq "codegen $key" "$(dirname "$0")/../patches/v1/TREES"
+fi
+grep -Fxq "commit-hash: $driver" <<<"$version"
 grep -Fxq 'release: 1.100.0' <<<"$version"
 [[ $(cat "$src/src/version") == 1.100.0 ]]
 backtrace=$(git -C "$src" rev-parse "$commit:library/backtrace")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: check-shipped-sources.sh RUST_ROOT|- WILD_SRC|- [PACKAGED_TOOLCHAIN]
+# usage: check-shipped-sources.sh RUST_ROOT|- WILD_SRC|- [PACKAGED_TOOLCHAIN [STOCK_RUST_SRC]]
 # Fails when a patched tree differs from the one recorded in toolchain/patches/v1/TREES.
 set -euo pipefail
 trees=$(cd "$(dirname "$0")" && pwd)/../patches/v1/TREES
@@ -22,7 +22,10 @@ if [[ -n ${3:-} ]]; then
     src=$3/lib/rustlib/src/rust n=0 bad=0
     while IFS= read -r f; do
         n=$((n + 1))
-        cmp -s "$src/$f" "$1/$f" || { echo "DIFFERS packaged source $f" >&2; bad=$((bad + 1)); }
+        from=$1
+        # install-rust-src.sh copies libunwind from rust-src. Standalone builds have no LLVM checkout.
+        if [[ -n ${4:-} && $f == ./src/llvm-project/libunwind/* ]]; then from=$4; fi
+        cmp -s "$src/$f" "$from/$f" || { echo "DIFFERS packaged source $f" >&2; bad=$((bad + 1)); }
     # The bootstrap adds library/vendor (the crates.io sources Cargo.lock pins) and the config that points at it.
     done < <(cd "$src" && find . -type f ! -path "./library/vendor/*" ! -path "./library/.cargo/config.toml")
     echo "packaged source: $n files (vendored crates and their config not compared), $bad differ"

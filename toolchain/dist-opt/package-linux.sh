@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# usage: package-linux.sh DIST NEW_ARCHIVE.tar.gz
+# usage: package-linux.sh [--standalone] DIST NEW_ARCHIVE.tar.gz
 set -euo pipefail
-[[ $# == 2 ]] || { echo "usage: $0 DIST NEW_ARCHIVE.tar.gz" >&2; exit 2; }
+native=false
+if [[ ${1:-} == --standalone ]]; then native=true; shift; fi
+[[ $# == 2 ]] || { echo "usage: $0 [--standalone] DIST NEW_ARCHIVE.tar.gz" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 dist=$(realpath "$1")
 archive=$(realpath -m "$2")
@@ -12,22 +14,31 @@ host=x86_64-unknown-linux-gnu
 [[ $archive == *.tar.gz && ! -e $archive && ! -L $2 ]]
 [[ -z $(find "$dist" -type l -print -quit) ]]
 [[ $("$dist/bin/rustc" --print sysroot) == "$dist" ]]
-[[ -f $dist/lib/rustlib/src/rust/library/core/src/lib.rs ]]
-bash "$here/check-llvm.sh" "$dist/lib" "$stock"
 [[ $(git -C "$src" rev-parse HEAD:src/tools/cargo) == "$(git -C "$src/src/tools/cargo" rev-parse HEAD)" ]]
-bash "$here/check-shipped-sources.sh" "$src" "$wild" "$dist"
+driver=$(git -C "$src" rev-parse HEAD)
+if $native; then
+    read -r _ driver _ < "$dist/lib/rustlib/$host/scint-native"
+    [[ -z $(find "$dist" \( -name 'libLLVM*' -o -name 'libhostcodegen*' \) -print -quit) ]]
+    cmp "$dist/bin/wild-ld" "$dist/lib/rustlib/$host/bin/wild-ld/ld.bfd"
+    for tool in rustc cargo rustdoc clippy-driver cargo-clippy rustfmt cargo-fmt wild-ld; do
+        deps=$(ldd -r "$dist/bin/$tool")
+        if grep -Eq 'libLLVM|not found|undefined symbol' <<<"$deps"; then echo "$deps" >&2; exit 1; fi
+    done
+else
+    [[ -f $dist/lib/rustlib/src/rust/library/core/src/lib.rs ]]
+    bash "$here/check-llvm.sh" "$dist/lib" "$stock"
+    [[ $(ls "$dist/lib/rustlib/$host/scint/"libhostcodegen-*.so | wc -l) == 1 ]]
+    bash "$here/check-shipped-sources.sh" "$src" "$wild" "$dist"
+fi
 [[ $("$dist/bin/wild-ld" --version) == *0.11.0* ]]
 for tool in rustc cargo rustdoc; do
     version=$("$dist/bin/$tool" -vV)
     grep -Fxq 'release: 1.100.0' <<<"$version"
     grep -Fxq "host: $host" <<<"$version"
-    if [[ $tool == cargo ]]; then checkout=$src/src/tools/cargo; else checkout=$src; fi
-    grep -Fxq "commit-hash: $(git -C "$checkout" rev-parse HEAD)" <<<"$version"
+    want=$driver
+    if [[ $tool == cargo ]]; then want=$(git -C "$src/src/tools/cargo" rev-parse HEAD); fi
+    grep -Fxq "commit-hash: $want" <<<"$version"
 done
-for tool in clippy-driver cargo-clippy rustfmt cargo-fmt rust-gdb rust-lldb; do
-    test -x "$dist/bin/$tool"
-done
-[[ $(ls "$dist/lib/rustlib/$host/scint/"libhostcodegen-*.so | wc -l) == 1 ]]
 python3 "$here/../../scripts/check-scint-hints.py" "$dist/bin/rustc" "$src/src/tools/cargo"
 mkdir -p "$(dirname "$archive")"
 work=$(mktemp -d "$(dirname "$archive")/.package.XXXXXXXX")
@@ -36,6 +47,16 @@ name=scint-$host
 root=$work/$name
 mkdir -p "$root"
 cp -a --reflink=auto "$dist" "$root/toolchain"
+if $native; then
+    bash "$here/install-rust-src.sh" "$root/toolchain" --standalone
+    bash "$here/check-shipped-sources.sh" "$src" "$wild" "$root/toolchain" "$stock/lib/rustlib/src/rust"
+    install -m755 "$src"/src/etc/rust-{gdb,gdbgui,lldb} "$root/toolchain/bin/"
+    install -d "$root/toolchain/lib/rustlib/etc"
+    install -m644 -t "$root/toolchain/lib/rustlib/etc" "$src"/src/etc/{rust_types,gdb_load_rust_pretty_printers,{gdb,lldb}_{lookup,providers}}.py
+fi
+for tool in clippy-driver cargo-clippy rustfmt cargo-fmt rust-gdb rust-lldb; do
+    test -x "$root/toolchain/bin/$tool"
+done
 mkdir -p "$root/licenses"/{rust,wild} "$root/toolchain/share/doc/rust"
 cp -r "$stock/share/doc/rust/"{COPYRIGHT*.html,licenses} "$root/toolchain/share/doc/rust/"
 cp -r "$src/"{COPYRIGHT,LICENSE-*,LICENSES} "$root/licenses/rust/"

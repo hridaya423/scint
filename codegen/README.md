@@ -73,7 +73,7 @@ dist=toolchain/dist-opt
 bash "$dist/prepare-sources.sh" stage1
 python3 "$dist/build-standalone-linux.py" stage1 "$SCINT_SEED" --native-std --pgo --thin-lto
 bash "$dist/prepare-sources.sh" stage2
-python3 "$dist/build-standalone-linux.py" stage2 stage1/standalone --self-host
+python3 "$dist/build-standalone-linux.py" stage2 stage1/standalone --self-host --tools --build-wild
 stage2/standalone/bin/rustc -vV
 python3 scripts/native-abi/check.py stage2/standalone
 ```
@@ -89,6 +89,19 @@ Add `--tools` to either pass to build Clippy and rustfmt. The builder links
 them against that pass's driver, includes `cargo-clippy` and `cargo-fmt`,
 and checks that all four executables start. Fetch the tool dependencies
 before building offline.
+
+To package the second pass, run the following from the same Scint checkout.
+The standalone packager verifies the checkout, generator and driver identities
+and copies the matching standard library sources and debugger helpers.
+It rejects a missing tool or a runtime dependency on LLVM.
+
+```sh
+rustup component add --toolchain 1.100.0 rust-src
+archive=scint-native-x86_64-unknown-linux-gnu.tar.gz
+SCINT_RUST_SRC=$PWD/stage2/rust WILD_SRC=$PWD/stage2/wild \
+  bash "$dist/package-linux.sh" --standalone stage2/standalone "$archive"
+bash scripts/test-linux-package.sh "$archive" "$(sha256sum "$archive" | cut -d' ' -f1)"
+```
 
 Add `--mimalloc` to build the compiler with the bundled mimalloc allocator.
 This requires CMake on the build host. The default is jemalloc. The choice

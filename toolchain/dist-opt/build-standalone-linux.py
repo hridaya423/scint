@@ -555,6 +555,9 @@ def main():
             raise SystemExit("Unexpected version of the rebuilt linker")
         for file in (bin_dir / "wild-ld", link / "ld.bfd"):
             shutil.copy2(wild, file)
+    if native_std:
+        driver = output(bin_dir / "rustc", "-vV").split("commit-hash: ")[1].splitlines()[0]
+        (dest / "lib/rustlib" / HOST / "scint-native").write_text(f"{RUST_CHECKOUT} {driver} {key}\n")
     print(f"Experimental toolchain: {dest}")
 
 
