@@ -4,9 +4,9 @@
 </picture>
 
 <p align="center">
-  <a href="https://tryscint.pages.dev/">Website</a> ·
+  <a href="https://tryscint.dev/">Website</a> ·
   <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">Download v0.1.0</a> ·
-  <a href="https://tryscint.pages.dev/#results">Benchmarks</a> ·
+  <a href="https://tryscint.dev/#results">Benchmarks</a> ·
   <a href="#how-it-works">How it works</a>
 </p>
 
@@ -70,11 +70,11 @@ We timed whole Cargo commands on Linux with eight vCPUs and the dependencies alr
 | Repeat check | 9 | 58.0 ms | 39.3 ms | **1.47×** |
 | Repeat tests | 2 | 1.22 s | 1.21 s | **1.01×** |
 
-**What about the edit loop?** After a one-line edit in ripgrep, a dev build went from 909 to 361 ms. A check went from 216 to 137 ms. Run a check immediately after a dev build with no edits and the difference gets much bigger. Scint can reuse the dependency metadata the build just produced. That check took 29 ms instead of 2.93 s. [See why the order matters](https://tryscint.pages.dev/how-it-works).
+**What about the edit loop?** After a one-line edit in ripgrep, a dev build went from 909 to 361 ms. A check went from 216 to 137 ms. Run a check immediately after a dev build with no edits and the difference gets much bigger. Scint can reuse the dependency metadata the build just produced. That check took 29 ms instead of 2.93 s. [See why the order matters](https://tryscint.dev/how-it-works).
 
 **What about the program itself?** Across [ten workloads](benchmarks/v0.1.0#running-the-programs), Scint’s binaries took 1.9% less time overall. All 1,440 timed runs matched the expected output. Some programs ran slower. A ripgrep regex search took 21.1% less time, while literal search took 8.6% more. Test your own hot paths.
 
-[Explore the results](https://tryscint.pages.dev/#results) or [inspect the raw measurements](benchmarks/v0.1.0), including the first runs on restored machines and a separate [comparison with Forge](benchmarks/v0.1.0#forge).
+[Explore the results](https://tryscint.dev/#results) or [inspect the raw measurements](benchmarks/v0.1.0), including the first runs on restored machines and a separate [comparison with Forge](benchmarks/v0.1.0#forge).
 
 ## How it works
 
@@ -91,7 +91,9 @@ For dev and release builds, [Scint’s backend](codegen) turns Rust’s intermed
 
 ## Where it can fall short
 
-This preview targets Linux x86-64. It can reject target features, sanitizers and requests for LLVM bitcode. There’s no automatic LLVM fallback. Across the seven release executables, files were **32% larger** on average. Peak resident memory reported for release builds was **69% higher** across the nine projects. [The raw runs](benchmarks/v0.1.0/commands.csv) include executable sizes and peak resident memory.
+This preview targets Linux x86-64. It can reject target features, sanitizers and requests for LLVM bitcode. There’s no automatic LLVM fallback. The seven release executables were **32% larger** on average.
+
+Across nine projects, clean release builds with Scint used **29% more peak RAM** than stock Rust when we measured Cargo and its child processes together. If RAM is tight, try `MIMALLOC_ALLOW_THP=0 cargo +scint-0.1.0 build --release`. With that setting we saw **3.7% less peak RAM** than stock. The builds took **5.5% longer** than default Scint. [See the measurements for each project](benchmarks/v0.1.0#whole-build-memory).
 
 If a build fails or behaves differently, [open an issue](https://github.com/hridaya423/scint/issues) with a small reproduction, the two commands and their outputs. Include `cargo +scint-0.1.0 -vV` and `rustc +scint-0.1.0 -vV`. A wrong answer matters more than a slow build.
 

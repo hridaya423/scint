@@ -4,6 +4,8 @@ import { mkdir, readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 
 const {commands} = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
+const traces=(await readFile('../benchmarks/v0.1.0/memory.jsonl','utf8')).trim().split('\n')
+  .map(line=>JSON.parse(line)).filter(sample=>sample.group_kib!=null)
 const median=times=>{
   assert.equal(times.length,6)
   const sorted=[...times].sort((a,b)=>a-b)
@@ -167,7 +169,7 @@ try {
   await page.emulateMedia({reducedMotion:'reduce'})
   await page.waitForFunction(t=>document.querySelector('.bm-clock').textContent===t,races[1].first)
   const menu=page.locator('#result-select')
-  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,4,3]
+  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3]
   assert.equal(await menu.locator('option').count(),rowCounts.length)
   const release=Object.values(commands.release).map(({scint})=>(median(scint)/1000).toFixed(2))
   assert.deepEqual(await page.locator('#result-0 tbody td:nth-last-child(2)').allTextContents(),release)
@@ -175,12 +177,27 @@ try {
     await menu.selectOption({index:i})
     assert.equal(await page.locator('.result-panel:visible').count(),1)
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
-    assert.equal(await page.locator('#result-'+i+' thead th').count(),i<15 ? 5 : 6)
+    assert.equal(await page.locator('#result-'+i+' thead th').count(),i<16 ? 5 : 6)
     if(i===12){
       assert.equal(await page.locator('#result-12 .neutral').count(),4)
       await shot('runtime','#results')
     }
-    if(i===15) await shot('forge','#results')
+    if(i===14 || i===15){
+      const label=i===14 ? 'Whole-build memory' : 'Memory · huge pages off'
+      assert.equal(await menu.locator('option:checked').innerText(),label)
+      const view=page.locator('#result-'+i)
+      assert.match(await view.locator('caption').innerText(),/Cargo.*PSS/)
+      const expected=Object.keys(commands.release).map(project=>['stock',i===14?'scint':'no-thp'].map(tool=>{
+        const sample=traces.filter(row=>row.project===project && row.tool===tool)
+        return (median(sample.map(row=>row.group_kib))/1024).toFixed(2)
+      }))
+      const values=await view.locator('tbody tr').evaluateAll(rows=>
+        rows.map(r=>[r.cells[2].textContent,r.cells[3].textContent]))
+      assert.deepEqual(values,expected)
+      if(i===15) assert.match(await view.innerText(),/MIMALLOC_ALLOW_THP=0/)
+      await shot(i===14 ? 'memory' : 'memory-thp-off','#results')
+    }
+    if(i===16) await shot('forge','#results')
   }
   await menu.selectOption({index:0})
   await page.emulateMedia({reducedMotion:'no-preference'})
@@ -225,10 +242,11 @@ try {
     })
     if(warnings.length)errors.push([width,warnings])
     if(width===320 || width===375){
-      for(const i of [0,12,13,14,15,16]){
+      for(const i of [0,12,13,14,15,16,17]){
         await menu.selectOption({index:i})
         assert.ok(await page.locator('#results').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
         if(i===12) await shot('runtime-'+width,'#results')
+        if(i===15) await shot('memory-thp-off-'+width,'#results')
       }
       await menu.selectOption({index:0})
     }

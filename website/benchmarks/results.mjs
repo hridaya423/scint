@@ -1,3 +1,5 @@
+const change = ratios => Math.expm1(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / ratios.length)
+const percent = delta => (100 * Math.abs(delta)).toFixed(1) + '% ' + (delta > 0 ? 'more' : 'less')
 const format = (value, unit) => (unit === 's' ? value / 1000 : value).toFixed(2)
 
 function row(name, unit, sample, interval) {
@@ -15,7 +17,7 @@ function row(name, unit, sample, interval) {
   return `<tr><th scope="row">${name}</th><td class="tracks" aria-hidden="true">${track}</td>${times}<td class="${tone}">${delta}</td></tr>`
 }
 
-export function results({ commands, programs, forge, resources, median }) {
+export function results({ commands, programs, forge, resources, memory, median }) {
   const groups = new Map(), tables = []
   function panel(group, name, unit, note, rows, summary, withForge=false) {
     const id = 'result-' + tables.length
@@ -44,30 +46,48 @@ export function results({ commands, programs, forge, resources, median }) {
     ['Test', 'repeat-test', 'Repeat tests', 's', 'We ran the tests again without editing any files.']
   ]
   for (const [group, key, name, unit, note] of cargo) {
-    const rows = Object.entries(commands[key]).map(([label, s]) => row(label, unit, {
-      stock: median(s.stock), scint: median(s.scint)
+    const samples = Object.entries(commands[key]).map(([label, s]) => ({
+      label, stock: median(s.stock), scint: median(s.scint)
     }))
-    const samples = Object.values(commands[key])
-    const mean = samples.reduce((sum, t) => sum + Math.log(median(t.scint) / median(t.stock)), 0) / samples.length
+    const rows = samples.map(s => row(s.label, unit, s))
+    const delta = change(samples.map(s => s.scint / s.stock))
     const where = samples.length === 1 ? 'for ripgrep' : 'across ' + samples.length + ' projects'
     const weight = samples.length === 1 ? '' : ' Each project has equal weight in the geometric mean.'
-    const summary = `Scint took <strong>${(Math.abs(Math.exp(mean) - 1) * 100).toFixed(1)}% ${mean < 0 ? 'less' : 'more'} time</strong> ${where}.${weight}`
+    const summary = `Scint took <strong>${percent(delta)} time</strong> ${where}.${weight}`
     panel(group, name, unit, note + ' Medians of six runs on eight Linux vCPUs.', rows, summary)
   }
   panel('Programs', 'Program runtime', 'ms',
     'Four programs, ten tasks. Each time is the geometric mean of 72 launches. Gray means the paired 95% interval includes zero.',
     Object.values(programs.workloads).map(s => row(s.label, 'ms', s.geometricMs, s.vsStock)),
     `Scint’s binaries took <strong>${Math.abs(programs.overall.vsStock[0]).toFixed(1)}% less time</strong> overall. Literal search took ${programs.workloads.literal.vsStock[0].toFixed(1)}% longer.`)
-  for (const [key, name, scale, note] of [
-    ['exe_bytes', 'Executable size', 1024 ** 2, 'Release binaries as built. The bstr and pest projects produce libraries.'],
-    ['peak_kib', 'Peak process memory', 1024, 'Largest resident set reported by Linux for a release build. Concurrent processes can use more memory in total.']
-  ]) {
-    const samples = Object.entries(resources[key]).map(([label, s]) => ({
-      label, stock: median(s.stock) / scale, scint: median(s.scint) / scale
+  const sizes = Object.entries(resources.exe_bytes).map(([label, s]) => ({
+    label, stock: median(s.stock) / 1024 ** 2, scint: median(s.scint) / 1024 ** 2
+  }))
+  panel('Programs', 'Executable size', 'MiB',
+    'Release binaries as built. The bstr and pest projects produce libraries. Medians of six runs.',
+    sizes.map(s => row(s.label, 'MiB', s)),
+    `Scint’s executables took up <strong>${percent(change(sizes.map(s => s.scint / s.stock)))} disk space</strong> across seven projects.`)
+
+  const projects = Object.keys(commands.release)
+  const traces = memory.filter(m => m.group_kib != null)
+  const timings = memory.filter(m => m.group_kib == null)
+  function measure(data, project, tool, key) {
+    return median(data.filter(m => m.project === project && m.tool === tool).map(m => m[key]))
+  }
+  const timeCost = change(projects.map(label =>
+    measure(timings, label, 'no-thp', 'ns') / measure(timings, label, 'scint', 'ns')
+  ))
+  for (const [tool, name] of [['scint', 'Whole-build memory'], ['no-thp', 'Memory · huge pages off']]) {
+    const samples = projects.map(label => ({
+      label, stock: measure(traces, label, 'stock', 'group_kib') / 1024,
+      scint: measure(traces, label, tool, 'group_kib') / 1024
     }))
-    const change = Math.exp(samples.reduce((sum, t) => sum + Math.log(t.scint / t.stock), 0) / samples.length) - 1
-    panel('Programs', name, 'MiB', note + ' Medians of six runs.', samples.map(s => row(s.label, 'MiB', s)),
-      `${name} was <strong>${(100 * Math.abs(change)).toFixed(1)}% ${change > 0 ? 'higher' : 'lower'}</strong> with Scint. Each project has equal weight in the geometric mean.`)
+    const setting = tool === 'scint' ? 'At default settings, Scint' : 'With <code>MIMALLOC_ALLOW_THP=0</code>, Scint'
+    const cost = tool === 'scint' ? '' : ` With transparent huge pages off, the same builds took ${percent(timeCost)} time than with default Scint.`
+    panel('Build memory', name, 'MiB',
+      'We sampled Cargo and its child processes together, splitting shared memory proportionally (PSS). Each row shows the median peak of six clean release builds. Each project has equal weight in the geometric mean.',
+      samples.map(s => row(s.label, 'MiB', s)),
+      `${setting} used <strong>${percent(change(samples.map(s => s.scint / s.stock)))} peak RAM</strong> than stock across nine projects.${cost}`)
   }
   for (const [part, name, labels, note] of [
     ['builds', 'Forge · builds', {clean:'Clean release', unchanged:'Unchanged',comment:'Comment edit',edit:'Print a marker'}, 'Six runs per tool. Clean builds started with downloaded sources and empty build caches.'],
@@ -95,7 +115,7 @@ export function results({ commands, programs, forge, resources, median }) {
     </div>
     <p class="results-key">The last column compares Scint v0.1.0 with Rust 1.100.0. Lower is better. Each row has its own scale.</p>
     ${tables.join('\n')}
-    <a class="article-link" href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Method and raw timings</a>
+    <a class="article-link" href="https://github.com/hridaya423/scint/tree/main/benchmarks/v0.1.0">Method and raw data</a>
   </section>
   <script>
     const selectResult = document.getElementById('result-select')

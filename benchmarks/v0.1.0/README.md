@@ -1,6 +1,6 @@
 # Scint v0.1.0 benchmarks
 
-On 30 December 2026 we timed [Scint v0.1.0](https://github.com/hridaya423/scint/releases/tag/v0.1.0) and Rust 1.100.0 on x86-64 Linux. The [interactive tables](https://tryscint.pages.dev/#results) cover builds, checks, tests, the size of the binaries and how they ran. The [Forge experiment](#forge) used a different host and a different ripgrep revision.
+On 30 December 2026 we timed [Scint v0.1.0](https://github.com/hridaya423/scint/releases/tag/v0.1.0) and Rust 1.100.0 on x86-64 Linux. The [interactive tables](https://tryscint.dev/#results) cover builds, checks, tests, the size of the binaries and how they ran. The [Forge experiment](#forge) used a different host and a different ripgrep revision.
 
 ## Check the numbers
 
@@ -9,6 +9,7 @@ From this directory, run `python3 verify.py`. It checks the recorded times, test
 | Files | Contents |
 |:--|:--|
 | [commands.csv](commands.csv) · [linux.json](linux.json) | All 786 Cargo observations for these two tools, including warmups and setup builds. The JSON groups the six timed samples in milliseconds. |
+| [memory.jsonl](memory.jsonl) | 162 release builds with memory sampling and 108 separate builds to time the allocator setting. |
 | [projects.json](projects.json) · [locks](locks) | Project commits and SHA-256 hashes of the lockfiles. We supply the lockfiles for bstr and pest. |
 | [programs.csv](programs.csv) · [programs.json](programs.json) | 1,440 timed launches of the two sets of release binaries, binary hashes, elapsed time and paired intervals. |
 | [forge.json](forge.json) | Three tools, 72 Cargo or Forge commands and 324 searches. |
@@ -35,7 +36,31 @@ In six rounds, each tool ran before the other three times. We kept the original 
 
 **What the build checked.** After each binary build we ran a small ripgrep search or requested help from the executable. The output hashes agreed. For bstr and pest we checked the expected library files. Only ripgrep and hyperfine ran their test suites. A successful build or help message says little about behavior under load.
 
-**Size and memory.** The site uses the median release file size in bytes and the Linux `wait4` peak resident set in KiB. It converts both to MiB. The latter tracks the largest reported process footprint, so adding up the memory of concurrent compiler processes could give a different result. The figures exclude warmups.
+**Executable size.** Scint’s seven release executables were 32.4% larger on average. We used the median of six file sizes for each project, then the geometric mean of the seven ratios. The two library projects, bstr and pest, appear in the memory table too.
+
+## Whole-build memory
+
+Scint used **29.1% more peak RAM** than stock Rust by default. Setting `MIMALLOC_ALLOW_THP=0` reduced the peak by 25.4% compared with default Scint. That put it **3.7% below stock** overall, with four of nine projects below stock. In separate timing runs the setting cost **5.5% more build time** compared with default Scint. Each Scint executable had the same size and machine code with either setting.
+
+| Median peak in MiB | Rust 1.100.0 | Scint | Scint with huge pages off |
+|:--|--:|--:|--:|
+| StyLua | 1165.3 | 1794.3 | 1287.9 |
+| bstr | 329.6 | 458.5 | 258.4 |
+| dufs | 1418.2 | 1432.4 | 1192.0 |
+| hyperfine | 1096.6 | 1547.8 | 1242.1 |
+| just | 1267.9 | 1415.8 | 1080.9 |
+| mdBook | 1455.6 | 1835.9 | 1471.7 |
+| pest | 1258.4 | 1617.1 | 1288.8 |
+| ripgrep | 854.4 | 1294.8 | 863.9 |
+| tokei | 1048.4 | 1251.2 | 1014.7 |
+
+How much RAM does a build need while several crates compile at once? In a separate run on one Debian 13 VM with eight AMD EPYC vCPUs and 16 GiB of RAM, we launched each Cargo command in a fresh process group. We added up the proportional set size (PSS) of the processes in that group at each sample and kept the highest sum. A shared page contributes a fraction to each process that uses it. The peak of the sum accounts for overlapping work without counting that page in full for every process.
+
+The sampler reads `/proc/<pid>/smaps_rollup` and sleeps 30 ms between sweeps. A sweep takes time. It can miss a short peak or a child that exits between reads. The estimate excludes processes outside the group and filesystem cache outside their mappings. The `peak_kib` column records Linux’s `wait4` high-water mark for a single process. The website uses `group_kib` for the whole build.
+
+We ran all six orders of stock Rust (`stock`), default Scint (`scint`) and Scint with `MIMALLOC_ALLOW_THP=0` (`no-thp`). That variable asks mimalloc to skip transparent huge pages. The guest’s kernel policy was `madvise`. Each row compares the medians of six fresh builds. We give each project the same weight in the geometric mean of the ratios.
+
+We timed both Scint configurations again with the sampler off, alternating the order for six rounds per project. Those records omit `group_kib` and `pss_samples`. We recorded 47,855 process group samples across the 162 instrumented builds. None of the 270 builds in this experiment used swap. The website’s clean build timings come from the original runs with default Scint.
 
 ## Try it locally
 
@@ -49,7 +74,11 @@ cargo +1.100.0 fetch --locked --manifest-path fixtures/ripgrep/Cargo.toml
 python3 builds.py release.jsonl --projects ripgrep --tasks release --warmup
 python3 builds.py dev.jsonl --projects ripgrep --tasks dev check
 python3 builds.py tests.jsonl --projects ripgrep --tasks test-build test
+python3 builds.py memory-samples.jsonl --projects ripgrep --memory sample
+python3 builds.py memory-times.jsonl --projects ripgrep --memory time
 ```
+
+The two memory runs use GNU `objcopy` to hash the `.text` section of each executable. To reproduce the full memory run, give `--projects` the list `ripgrep hyperfine just bstr pest dufs tokei mdBook StyLua` for both commands.
 
 Use a recent Git with `clone --revision`. For other projects, check out the matching revision from [projects.json](projects.json) under `fixtures/<name>`. For bstr or pest, copy the corresponding file from [locks](locks) to `Cargo.lock` before fetching. If your Cargo cache is elsewhere, pass its directory with `--cache`.
 

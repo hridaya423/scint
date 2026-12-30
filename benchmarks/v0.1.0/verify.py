@@ -78,6 +78,52 @@ def builds():
     assert not resources
 
 
+def memory():
+    projects = load("projects.json")
+    orders = defaultdict(dict)
+    samples = defaultdict(list)
+    output = defaultdict(set)
+    code = defaultdict(set)
+    for line in (HERE / "memory.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        project, tool, turn = row["project"], row["tool"], row["turn"]
+        assert project in projects and turn in range(6) and row["task"] == "release"
+        assert row["ns"] > 0 and row["swap"] == 0 and row["compiled"] > 0
+        sampled = "group_kib" in row
+        key = "group_kib" if sampled else "ns"
+        if sampled:
+            assert row["group_kib"] > 0 and row["pss_samples"] > 0
+            assert row["peak_kib"] > 0
+        order = orders[key, project, turn]
+        assert row["order"] not in order
+        order[row["order"]] = tool
+        samples[key, project, tool].append(row[key])
+        probe = row["output"]
+        if project in ("bstr", "pest"):
+            assert probe["libraries"] == (["bstr"] if project == "bstr" else ["pest", "pest_meta"])
+        else:
+            assert len(probe["stdout"]) == len(probe["text"]) == 64
+            output[project].add(probe["stdout"])
+            if tool != "stock":
+                code[project].add((probe["text"], probe["text_bytes"]))
+    assert len(output) == len(code) == 7
+    assert all(len(hashes) == 1 for hashes in (*output.values(), *code.values()))
+    for key, tools in [("group_kib", ("stock", "scint", "no-thp")), ("ns", ("scint", "no-thp"))]:
+        for project in projects:
+            observed = []
+            for turn in range(6):
+                order = orders.pop((key, project, turn))
+                assert set(order) == set(range(len(tools)))
+                observed.append(tuple(order[i] for i in range(len(tools))))
+            expected = list(itertools.permutations(tools))
+            assert sorted(observed) == sorted(expected * (6 // len(expected)))
+        for tool in tools[1:]:
+            ratio = geometric_mean(median(samples[key, p, tool]) / median(samples[key, p, tools[0]])
+                                   for p in projects)
+            print(f"{key:20} {tool} vs {tools[0]}  {ratio - 1:+.2%}")
+    assert not orders
+
+
 def programs():
     result = load("programs.json")
     times = defaultdict(dict)
@@ -117,5 +163,6 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O so the measurement checks stay enabled.")
     builds()
+    memory()
     programs()
     forge()

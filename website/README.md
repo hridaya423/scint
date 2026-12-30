@@ -1,6 +1,6 @@
 # The Scint website
 
-[tryscint.pages.dev](https://tryscint.pages.dev/) runs from this directory. The rabbit race, the results tables and the article all read the [published measurements](../benchmarks/v0.1.0). The site needs no server at runtime.
+[tryscint.dev](https://tryscint.dev/) runs from this directory. The rabbit race, the results tables and the article all read the [published measurements](../benchmarks/v0.1.0). The site needs no server at runtime.
 
 ## Build and check it
 
