@@ -78,8 +78,11 @@ stage2/standalone/bin/rustc -vV
 python3 scripts/native-abi/check.py stage2/standalone
 ```
 
-The second pass uses stage one's Cargo and compiler. Each pass copies the seed's
-linker. The package still requires a system C toolchain and the native libraries
+The second pass uses stage one's Cargo and compiler. Both passes copy the seed's
+linker by default. Add `--build-wild` to rebuild the pinned, patched Wild checkout
+with the newly built Cargo and compiler. The builder checks the source tree
+before compiling and installs the resulting linker in both locations.
+The package still requires a system C toolchain and the native libraries
 that Cargo links against. Check dynamic dependencies with `ldd -r` on the intended host.
 
 Add `--tools` to either pass to build Clippy and rustfmt. The builder links

@@ -427,6 +427,7 @@ def main():
     parser.add_argument("--pgo", action="store_true", help="Profile the driver on three pinned projects")
     parser.add_argument("--native-std", action="store_true", help="Build the standard library with Scint")
     parser.add_argument("--tools", action="store_true", help="Build Clippy and rustfmt against this compiler")
+    parser.add_argument("--build-wild", action="store_true", help="Rebuild Wild with the new Cargo and compiler")
     parser.add_argument("--self-host", action="store_true", help="Use a standalone Scint package to rebuild all Rust tools and std")
     parser.add_argument("--thin-lto", action="store_true", help="Optimize across compiler crates at link time")
     parser.add_argument("--mimalloc", action="store_true", help="Build rustc with the bundled mimalloc allocator (requires CMake)")
@@ -469,6 +470,8 @@ def main():
         os.environ.pop(name, None)
     os.environ["RUSTUP_TOOLCHAIN"] = VERSION
     check_sources(rust, base, args.self_host)
+    if args.build_wild:
+        run("bash", HERE / "check-shipped-sources.sh", "-", work / "wild")
     key = generator(rust)
     run("git", "-C", rust, "apply", PATCH)
     native_std = args.native_std or args.self_host
@@ -535,6 +538,23 @@ def main():
     run(bin_dir / "cargo", "-vV")
     if (bin_dir / "rustc").read_bytes() not in (bin_dir / "cargo").read_bytes():
         raise SystemExit("Cargo did not embed the installed launcher")
+    if args.build_wild:
+        target = work / "build-wild"
+        run(
+            bin_dir / "cargo", "build", "--locked", "--release", "-j", str(args.jobs),
+            "-p", "wild-linker", "--bin", "wild",
+            cwd=work / "wild",
+            env=dict(
+                os.environ, CARGO_TARGET_DIR=str(target),
+                RUSTC=str(bin_dir / "rustc"), RUSTDOC=str(bin_dir / "rustdoc"),
+            ),
+        )
+        wild = target / "release/wild"
+        check_linkage(wild)
+        if "0.11.0" not in output(wild, "--version"):
+            raise SystemExit("Unexpected version of the rebuilt linker")
+        for file in (bin_dir / "wild-ld", link / "ld.bfd"):
+            shutil.copy2(wild, file)
     print(f"Experimental toolchain: {dest}")
 
 
