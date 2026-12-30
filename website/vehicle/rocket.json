@@ -1,0 +1,32 @@
+{
+  "model_size_gltf_xyz": [
+    15.08,
+    52,
+    9.122
+  ],
+  "triangles": 85192,
+  "vertices": 91778,
+  "materials": [
+    "Carbon",
+    "Forged alloy",
+    "Stainless 2",
+    "Stainless 3",
+    "Stainless 0",
+    "Stainless 1",
+    "Hare",
+    "Ceramic 0",
+    "Ceramic 1",
+    "Ceramic 2",
+    "Burnished",
+    "Shadow",
+    "Chamber",
+    "Exit plane",
+    "Polished bead"
+  ],
+  "draw_calls": 15,
+  "glb_bytes": 2711100,
+  "png_size": [
+    870,
+    2050
+  ]
+}

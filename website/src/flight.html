@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#01040b">
+<title>Scint · Faster Rust builds with Cargo</title>
+<meta name="description" content="Compare nine Rust projects on Linux. Try Scint v0.1.0 alongside your usual Cargo toolchain.">
+<style>{{css}}</style>
+</head>
+<body>
+<main>
+<script>
+if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  document.documentElement.classList.add('launching')
+}
+</script>
+<div class="page" id="top">
+  <section class="hero" aria-labelledby="headline">
+    {{stars}}
+    <div class="sky">
+      <header>
+        <div class="signature" role="img" aria-label="Scint">
+          <svg id="scint-mark" aria-hidden="true" viewBox="0 0 65 15" shape-rendering="crispEdges">
+            <path fill-rule="evenodd" d="M6 0h7v1h3v1h3v1h2v1h3v1h1v1h1v2h-1v1h-3v1h6v1h-7v1h2v1h-3v-1h-2v-1h-2v-1h-5v1h-1v1H8v1H6v1H5v1H3v-1h1v-1h2v-1H4v1H2v1H0v-1h2v-1h1v-1h3V9h1V8h1V7h5v1h5V7h1V6h-9V5H7V4h6v1h7V4h-4V3h-3V2H8V1H6ZM22 6v1h1V6ZM5 6h2v2H5Z"/>
+            <path d="M32 4h5v1h1v1h-5v1h4v1h1v3h-1v1h-5v-1h-1v-1h5V9h-4V8h-1V5h1Z"/>
+            <path d="M40 4h5v1h1v2h-2V6h-3v4h3V9h2v2h-1v1h-5v-1h-1V5h1Z"/>
+            <path d="M47 1h2v2h-2ZM47 4h2v8h-2ZM51 4h5v1h1v7h-2V7h-1V6h-2v6h-2V5h1ZM59 2h2v2h2v2h-2v4h1V9h2v2h-1v1h-3v-1h-1V6h-1V4h1Z"/>
+          </svg>
+        </div>
+        <nav aria-label="Main">
+          <a href="#benchmarks">Benchmarks</a>
+          <a href="how-it-works.html">How it works</a>
+          <a href="#faq">FAQ</a>
+          <a class="primary" href="#get-started">Get started</a>
+        </nav>
+      </header>
+      <div class="pitch">
+        <h1 id="headline">Faster Rust builds <span>with Cargo.</span></h1>
+        <p>Scint v0.1.0 for x86-64 Linux</p>
+      </div>
+    </div>
+    <div class="stage" role="img" aria-label="Scint, with a black Starship in place of the letter i">
+      <svg class="lettering" viewBox="0 0 1671 450" fill="currentColor" aria-hidden="true">
+        <path d="M120 90H362V140H412V182H174V222H354V263H412V395H360V444H120V395H69V348H134V360H296V305H119V260H69V140H120Z"/>
+        <path d="M501 90H715V140H766V216H661V180H557V355H661V314H766V395H715V444H501V395H451V140H501Z"/>
+        <path d="M953 90H1193V140H1245V444H1136V216H1090V180H1007V444H903V140H953Z"/>
+        <path d="M1361 8H1467V90H1569V180H1467V355H1513V314H1618V395H1567V444H1413V395H1361V180H1295V90H1361Z"/>
+      </svg>
+      <div class="sun"><img src="art/planet.png" alt=""></div>
+      <div class="exhaust">
+        <img alt="" src="art/vapor-wide.png">
+        <canvas aria-hidden="true"></canvas>
+      </div>
+      <div class="ship">
+        <img alt="" src="vehicle/rocket.png">
+        <canvas aria-hidden="true"></canvas>
+      </div>
+    </div>
+    <div class="launch-screen">
+      <video id="take" aria-hidden="true" muted playsinline disablepictureinpicture preload="none" poster="launch/mark.jpg" src="launch/liftoff.mp4"></video>
+      <button class="skip" type="button">Skip intro
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <circle opacity=".28" cx="12" cy="12" r="10"/>
+          <circle class="elapsed" transform="rotate(-90 12 12)" cx="12" cy="12" r="10" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"/>
+          <path d="m10 8 4 4-4 4"/>
+        </svg>
+      </button>
+    </div>
+  </section>
+  {{benchmarks}}
+  <section id="faq" aria-labelledby="questions">
+    <div>
+      <h2 id="questions">FAQ</h2>
+      <a class="article-link" href="how-it-works.html">How Scint works</a>
+    </div>
+    <div class="questions">
+      <details>
+        <summary>Do I need to change my project?</summary>
+        <p>Keep your manifest and lockfile. Run <code>cargo +scint-0.1.0 check</code> in your project. Rustup selects Scint for that command only.</p>
+      </details>
+      <details>
+        <summary>Which builds get faster?</summary>
+        <p>Try a clean release build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. See the <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">full results</a>.</p>
+      </details>
+      <details>
+        <summary>Can I use Scint in production?</summary>
+        <p>Use stock Rust for production. v0.1.0 has a new code generator. A program can take less time to build and still run slower. Try your tests, compare the output and <a href="https://github.com/hridaya423/scint/issues">tell us where Scint falls short</a>.</p>
+      </details>
+      <details>
+        <summary>Which platforms can I try?</summary>
+        <p>v0.1.0 runs on x86-64 Linux with glibc, including Ubuntu under WSL 2. Native Windows and macOS builds aren’t available for this version.</p>
+      </details>
+      <details>
+        <summary>How do I switch back?</summary>
+        <p>Leave off <code>+scint-0.1.0</code> to use the toolchain your project normally selects. To remove the local link, run <code>rustup toolchain uninstall scint-0.1.0</code>.</p>
+      </details>
+    </div>
+  </section>
+  <section class="start" id="get-started" aria-labelledby="start-title">
+    <div class="moon" aria-hidden="true">
+      <canvas class="landscape"></canvas>
+      <canvas class="flag"></canvas>
+    </div>
+    <div class="instructions">
+      <h2 id="start-title">Get started</h2>
+      <p>Install Scint alongside your usual Rust toolchain. Your default stays in place.</p>
+      <details name="platform">
+        <summary>Linux or WSL 2 · x86-64</summary>
+        <p>You’ll need rustup, curl, a C toolchain, OpenSSL 3 and zlib. Read the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">download v0.1.0</a> and verify it yourself.</p>
+        <pre>curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh</pre>
+        <p>From your project directory, give Scint a fresh target and run your tests.</p>
+        <pre>CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 test</pre>
+      </details>
+      <details name="platform">
+        <summary>Verify the download</summary>
+        <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
+        <pre>sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256</pre>
+      </details>
+    </div>
+  </section>
+  <footer>
+    <div class="signature" role="img" aria-label="Scint">
+      <svg aria-hidden="true" viewBox="0 0 65 15"><use href="#scint-mark"/></svg>
+    </div>
+    <a href="https://github.com/hridaya423/scint">GitHub</a>
+    <a href="#top">Back to top</a>
+  </footer>
+</div>
+</main>
+<script>{{controls}}</script>
+{{renderer}}
+</body>
+</html>

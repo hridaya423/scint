@@ -1,0 +1,25 @@
+# The Scint website
+
+[tryscint.pages.dev](https://tryscint.pages.dev/) runs from this directory. The rabbit race, the results tables and the article all read the [published measurements](../benchmarks/v0.1.0). The site needs no server at runtime.
+
+## Build and check it
+
+From this directory, use Node.js 24 and npm. The tests launch an installed copy of Chrome with WebGPU. They also exercise reduced motion and the fallback for machines without GPU access.
+
+```sh
+npm ci
+npm run build
+npm test
+npm run build:pages
+```
+
+Open `qa/output/liftoff.html` for a self-contained local preview. The checks save screenshots in `qa/output`. The Pages build puts the public site in `dist`, with a separate 3D bundle and video.
+
+## Work on the site
+
+- [Homepage](src/flight.html), [styles](src/style.css) and [flight controls](src/launch.js)
+- [Rabbit race](benchmarks/benchmarks.html) and [benchmark tables](benchmarks/results.mjs)
+- [How Scint works](src/article.html)
+- [Design](DESIGN.md) and [motion](choreography.md)
+
+The build includes the licenses for [Geist](type/Geist-OFL.txt), [Departure Mono](type/DepartureMono-OFL.txt) and Three.js. The rocket, film and terrain assets are checked in. You can edit the page and run its tests without rendering the film again.

@@ -1,0 +1,270 @@
+import { open } from './gpu.mjs'
+import { pathToFileURL } from 'node:url'
+import { mkdir, readFile } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+
+const {commands} = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
+const median=times=>{
+  assert.equal(times.length,6)
+  const sorted=[...times].sort((a,b)=>a-b)
+  return (sorted[2]+sorted[3])/2
+}
+const ms=n=>n.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
+const races=['release','edit-dev','check-after-build','repeat-check'].map(key=>{
+  const {scint,stock}=commands[key].ripgrep
+  const a=median(scint),b=median(stock)
+  return {
+    times:[ms(a),ms(b)], first:'photo finish at '+ms(Math.min(a,b))+' ms',
+    winner:a<b?'scint':'stock',ratio:Math.max(a/b,b/a).toPrecision(3)
+  }
+})
+const url=pathToFileURL(process.argv[2] || 'qa/output/liftoff.html').href
+const output='qa/output/'
+await mkdir(output,{recursive:true})
+const browser=await open()
+try {
+  const errors=[]
+  const page=await browser.newPage({viewport:{width:1440,height:900}})
+  page.on('console',m=>{
+    if(['error','warning'].includes(m.type())) console.log(m.text().slice(0,360))
+    if(m.type()==='error')errors.push(m.text().slice(0,320))
+  })
+  page.on('pageerror',e=>{console.error(e.message.slice(0,320));errors.push(e.message)})
+  const shot=(name,selector='.hero')=>page.locator(selector).screenshot({path:output+name+'.png',timeout:9000})
+  await page.goto(url)
+  const state=()=>page.locator('.hero').getAttribute('data-renderer')
+  const take=page.locator('#take')
+  await page.waitForFunction(()=>document.querySelector('#take').currentTime>0,null,{timeout:7500})
+  await page.waitForFunction(()=>document.querySelector('#take').ended,null,{timeout:9500})
+  const quality=await take.evaluate(v=>[v.duration,v.videoWidth,v.getVideoPlaybackQuality().totalVideoFrames,v.getVideoPlaybackQuality().droppedVideoFrames])
+  console.log('Autoplay',quality)
+  assert.equal(quality[1],1800)
+  assert.equal(quality[0],2.8)
+  assert.equal(quality[2],168)
+  await page.waitForFunction(()=>document.querySelector('.hero').dataset.renderer==='webgpu',null,{timeout:6000})
+  await page.evaluate(()=>document.fonts.ready)
+  await page.waitForTimeout(390)
+  assert.ok(await page.evaluate(()=>[...document.fonts].filter(font=>font.status==='loaded' && /^(Flight|Pixel|Departure)$/.test(font.family)).length===3))
+  assert.equal(await page.locator('.pitch p').textContent(),'Scint v0.1.0 for x86-64 Linux')
+  assert.equal(await page.locator('.instructions pre').first().textContent(),'curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh')
+  assert.equal(await page.locator('footer a').first().getAttribute('href'),'https://github.com/hridaya423/scint')
+  const checkPixels=async name=>{
+    const image=await shot(name)
+    const counts=await page.evaluate(async encoded=>{
+      const blob=await (await fetch('data:image/png;base64,'+encoded)).blob()
+      const img=await createImageBitmap(blob)
+      const c=document.createElement('canvas')
+      c.width=img.width;c.height=img.height
+      const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0)
+      const w=c.width
+      function light(x,y,r,h){
+        const d=ctx.getImageData(w*x,c.height-w*y,w*r,w*h).data
+        let lit=0
+        for(let j=0;j<d.length;j+=4)if(d[j]>92&&d[j+1]>112&&d[j+2]>132)lit++
+        return lit/(d.length/4)
+      }
+      function blue(x,y,r,h){
+        const d=ctx.getImageData(w*x,c.height-w*y,w*r,w*h).data
+        let b=0
+        for(let i=2;i<d.length;i+=4)b+=d[i]
+        return b/(d.length/4)
+      }
+      return {
+        shield:blue(.492,.288,.016,.046),
+        sky:blue(.468,.345,.007,.025),
+        hare:light(.484,.35,.03,.044),
+        fire:light(.49,.15,.02,.082),
+        steam:light(.04,.124,.92,.091)
+      }
+    },image.toString('base64'))
+    console.log(name,counts)
+    assert.ok(counts.shield+35 < counts.sky,'The black ship must stand out against the sky')
+    assert.ok(counts.hare>.025,'The hare must be visible on the heat shield')
+    assert.ok(counts.fire>.21&&counts.steam>.03)
+  }
+  await checkPixels('desktop')
+  console.log('Live',await state(),await page.evaluate(async()=>{
+    const adapter=await navigator.gpu?.requestAdapter()
+    const times=[]
+    for(let i=0;i<38;i++) times.push(await new Promise(r=>requestAnimationFrame(r)))
+    const ms=times.slice(1).map((n,i)=>n-times[i]).sort((a,b)=>a-b)
+    return [adapter?.info.vendor,adapter?.info.architecture,'RAF median / p90',ms[18],ms[33]]
+  }))
+  assert.equal(await state(),'webgpu')
+  await page.mouse.move(1280,640)
+  await page.waitForTimeout(510)
+  await page.screenshot({path:output+'turn.png',clip:{x:528,y:165,width:384,height:635}})
+  if(process.argv.includes('--flight-only')) {
+    await browser.close()
+    process.exit(0)
+  }
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.waitForTimeout(120)
+  assert.equal(await state(),'poster')
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await page.waitForTimeout(120)
+  assert.equal(await state(),'webgpu')
+  assert.equal(await page.locator('.replay').count(),0)
+  const intro=()=>page.waitForFunction(()=>document.documentElement.classList.contains('launching')&&!document.querySelector('video').paused)
+  await page.reload()
+  await intro()
+  await page.waitForFunction(()=>document.querySelector('video').currentTime>.18)
+  await shot('fairing-light')
+  await take.evaluate(video=>{video.pause();video.currentTime=2.16})
+  await page.waitForFunction(()=>!document.querySelector('video').seeking)
+  await page.waitForTimeout(120)
+  assert.equal(await page.locator('.pitch').isVisible(),false)
+  assert.equal(await page.locator('.sun').isVisible(),false)
+  await take.evaluate(video=>{video.currentTime=2.35})
+  await page.waitForFunction(()=>document.documentElement.classList.contains('arriving'))
+  assert.equal(await page.locator('.sun').isVisible(),false)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.locator('.skip').isVisible(),false)
+  await page.reload()
+  await intro()
+  await page.locator('.skip').click()
+  assert.equal(await page.locator('.skip').isVisible(),false)
+  await page.locator('nav a[href="how-it-works.html"]').click()
+  await page.waitForURL(/how-it-works.html$/)
+  await page.evaluate(()=>document.fonts.ready)
+  assert.equal(await page.locator('article tbody tr').count(),6)
+  assert.deepEqual(await page.locator('article tfoot td').allTextContents(),races[2].times.toReversed())
+  assert.deepEqual(await page.locator('figure strong').allTextContents(),races[2].times.toReversed().map(t=>t+' ms'))
+  await page.screenshot({path:output+'story.png'})
+  await page.locator('.home').click()
+  await page.waitForURL(url)
+  await intro()
+  await page.locator('.skip').click()
+  assert.equal(await page.locator('.skip').isVisible(),false)
+  await page.evaluate(()=>document.querySelector('a[href="#benchmarks"]').click())
+  await page.waitForTimeout(850)
+  await page.screenshot({path:output+'sprint.png'})
+  await page.waitForTimeout(1000)
+  await shot('finish','#benchmarks')
+  const runningHare=page.locator('[data-runner=scint] canvas')
+  assert.ok(await runningHare.evaluate(c=>getComputedStyle(c).imageRendering==='pixelated' && !!c.getContext('2d')))
+  assert.deepEqual(await page.locator('[data-time]').allTextContents(),races[0].times)
+  await page.locator('[data-task="0"]').click()
+  const pose=await runningHare.evaluate(c=>c.toDataURL())
+  await page.waitForTimeout(240)
+  assert.notEqual(await runningHare.evaluate(c=>c.toDataURL()),pose)
+  const clock=page.locator('.bm-clock')
+  for(const i of [1,2,3,0]){
+    const {times,ratio,winner}=races[i]
+    const button=page.locator('[data-task="'+i+'"]')
+    await button.click()
+    assert.deepEqual(await page.locator('[data-time]').allTextContents(),times)
+    assert.equal(await page.locator('[data-ratio]').innerText(),ratio)
+    assert.equal(await button.locator('small').innerText(),(winner==='scint'?'Scint ':'Stock ')+ratio+'× faster')
+    assert.equal(await page.locator('[data-runs]').innerText(),'6')
+    assert.equal(await page.locator('.bm-ratio').getAttribute('data-winner'),winner)
+  }
+  await page.keyboard.press('End')
+  assert.equal(await clock.innerText(),races[3].first)
+  await page.locator('[data-task="1"]').click()
+  await page.waitForTimeout(160)
+  assert.match(await clock.innerText(),/^replay /)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.waitForFunction(t=>document.querySelector('.bm-clock').textContent===t,races[1].first)
+  const menu=page.locator('#result-select')
+  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,4,3]
+  assert.equal(await menu.locator('option').count(),rowCounts.length)
+  const release=Object.values(commands.release).map(({scint})=>(median(scint)/1000).toFixed(2))
+  assert.deepEqual(await page.locator('#result-0 tbody td:nth-last-child(2)').allTextContents(),release)
+  for (const [i, count] of rowCounts.entries()) {
+    await menu.selectOption({index:i})
+    assert.equal(await page.locator('.result-panel:visible').count(),1)
+    assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
+    assert.equal(await page.locator('#result-'+i+' thead th').count(),i<15 ? 5 : 6)
+    if(i===12){
+      assert.equal(await page.locator('#result-12 .neutral').count(),4)
+      await shot('runtime','#results')
+    }
+    if(i===15) await shot('forge','#results')
+  }
+  await menu.selectOption({index:0})
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await page.getByRole('link',{name:'FAQ',exact:true}).click()
+  await page.waitForTimeout(790)
+  const question=page.locator('#faq summary').first()
+  await question.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.locator('#faq details[open]').count(),1)
+  await page.keyboard.press('Enter')
+  await page.evaluate(()=>document.querySelector('a[href="#get-started"]').click())
+  await page.waitForTimeout(900)
+  await shot('landing','#get-started')
+  await page.evaluate(()=>document.querySelector('footer a[href="#top"]').click())
+  await page.waitForTimeout(1350)
+  await page.setViewportSize({width:390,height:844})
+  await page.waitForTimeout(850)
+  await checkPixels('phone')
+  await page.screenshot({path:output+'full.png',fullPage:true})
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.goto(url)
+  await page.reload()
+  await page.waitForTimeout(160)
+  assert.equal(await state(),'poster')
+  assert.equal(await take.evaluate(v=>v.paused&&v.currentTime===0),true)
+  await shot('still-phone')
+  const imagesReady=()=>page.evaluate(async()=>{
+    const imgs=[...document.images]
+    await Promise.all(imgs.map(i=>i.decode()))
+    return imgs.every(i=>i.naturalWidth>0)
+  })
+  assert.ok(await imagesReady())
+  for (const width of [320,360,375,390,414,600,601,720,768,980,1280,1920]){
+    await page.setViewportSize({width,height:width<601?844:960})
+    const warnings=await page.evaluate(()=>{
+      const b=s=>document.querySelector(s).getBoundingClientRect()
+      const list=[]
+      if (b('.signature').right+2>b('nav').left) list.push('header')
+      if (b('.pitch').bottom+1>=b('.sun').top || b('.pitch').top<b('header').bottom) list.push('headline')
+      for (const el of document.querySelectorAll('.page,nav,#faq,.bm-wrap,.instructions,.pitch,pre')) if(el.scrollWidth-el.clientWidth>1)list.push(el.className||el.nodeName)
+      return list
+    })
+    if(warnings.length)errors.push([width,warnings])
+    if(width===320 || width===375){
+      for(const i of [0,12,13,14,15,16]){
+        await menu.selectOption({index:i})
+        assert.ok(await page.locator('#results').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+        if(i===12) await shot('runtime-'+width,'#results')
+      }
+      await menu.selectOption({index:0})
+    }
+    if (width===320 || width===601) await shot('small-'+width)
+    if (width===375) for(const d of await page.locator('summary').all()){
+      await d.click()
+      assert.ok(await d.evaluate(el=>el.parentElement.open))
+      await d.click()
+    }
+  }
+  await page.setViewportSize({width:1440,height:900})
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'gpu',{value:undefined})
+    const getContext=HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext=function(type,...args){
+      return type==='2d' ? getContext.call(this,type,...args) : null
+    }
+  })
+  await page.reload()
+  await page.evaluate(()=>scrollTo({top:0,behavior:'instant'}))
+  await intro()
+  await page.keyboard.press('Escape')
+  assert.equal(await state(),'poster')
+  assert.ok(await imagesReady())
+  await checkPixels('still-wide')
+  await page.setViewportSize({width:375,height:812})
+  await page.reload()
+  await intro()
+  await page.waitForFunction(()=>document.querySelector('video').currentTime>1.14)
+  await page.screenshot({path:output+'ignite-phone.png'})
+  await page.mouse.wheel(0,640)
+  await page.waitForFunction(()=>!document.documentElement.classList.contains('launching'))
+  assert.ok(await take.evaluate(v=>v.paused))
+  console.log('Layout and interaction exceptions',errors)
+  assert.deepEqual(errors,[])
+}finally{
+  await browser.close()
+}

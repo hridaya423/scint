@@ -1,0 +1,167 @@
+import { landscape } from './regolith.js'
+import { fabric, weave } from './cloth.js'
+import { hardware, software } from './silk.js'
+
+const moon=document.querySelector('.moon')
+const ground=moon.querySelector('.landscape')
+const inline=document.documentElement.hasAttribute("data-inline")
+const motion=matchMedia('(prefers-reduced-motion: reduce)')
+let flag=moon.querySelector('.flag')
+let mesh, tile, draw, width, height, frame, grab, visible=false
+let last=0, time=0, accumulator=0
+
+function paint(){
+  mesh.project(width/height,time)
+  draw(width,height)
+}
+
+function tick(now){
+  frame=0
+  if(!visible || document.hidden || motion.matches)return
+  const dt=Math.max(0,Math.min(.06,(now-last)/1000))
+  if(moon.dataset.renderer==='software' && dt<.03){
+    frame=requestAnimationFrame(tick)
+    return
+  }
+  last=now
+  time+=dt
+  accumulator+=dt
+  while(accumulator>=1/120){
+    mesh.step(grab)
+    accumulator-=1/120
+  }
+  paint()
+  frame=requestAnimationFrame(tick)
+}
+
+let worker
+function terrain(width,height,pole){
+  worker?.terminate()
+  function finish(bitmap){
+    ground.width=width
+    ground.height=height
+    if(bitmap){
+      ground.getContext('2d').drawImage(bitmap,0,0)
+      bitmap.close()
+    }else landscape(ground,pole)
+    worker?.terminate()
+    worker=null
+    moon.classList.add('landed')
+    sync()
+  }
+  if(inline || !window.OffscreenCanvas || !window.Worker)return finish()
+  const url=URL.createObjectURL(new Blob([TERRAIN_WORKER],{type:'text/javascript'}))
+  try{
+    worker=new Worker(url)
+    worker.onmessage=e=>finish(e.data)
+    worker.onerror=()=>finish()
+    worker.postMessage({width,height,pole})
+  }catch{finish()}
+  finally{URL.revokeObjectURL(url)}
+}
+function resize(){
+  const w=moon.clientWidth, h=moon.clientHeight
+  if(!w || !h || !mesh)return
+  const scale=Math.min(2400/w,Math.max(1.55,devicePixelRatio))
+  const gw=Math.round(w*scale),gh=Math.round(h*scale)
+  const nextWidth=Math.round(flag.clientWidth*scale),nextHeight=Math.round(flag.clientHeight*scale)
+  if(width===nextWidth && height===nextHeight)return
+  width=nextWidth
+  height=nextHeight
+  terrain(gw,gh,Math.round((flag.offsetLeft+.021*h)*scale))
+  paint()
+}
+const clamp=x=>Math.max(-1,Math.min(1,x))
+function touch(e){
+  const r=flag.getBoundingClientRect()
+  const u=(e.clientX-r.left-.058*r.height)/(r.width-.122*r.height)
+  const v=((e.clientY-r.top)/r.height-.26+.07*u)/.56
+  if(u<0 || u>1 || v<0 || v>1)return
+  return {u,v}
+}
+moon.addEventListener('pointerdown',e=>{
+  if(e.target!==flag || !e.isPrimary || e.button!==0 || motion.matches || !mesh)return
+  const hit=touch(e)
+  if(!hit)return
+  moon.setPointerCapture(e.pointerId)
+  grab={...hit,id:e.pointerId,startX:e.clientX,startY:e.clientY,x:0,y:0}
+  mesh.pluck(hit.u,hit.v,1.05)
+})
+moon.addEventListener('pointermove',e=>{
+  if(!e.isPrimary || motion.matches || !mesh)return
+  if(grab){
+    grab.x=clamp((e.clientX-grab.startX)/(.13*flag.clientWidth))*31
+    grab.y=clamp((e.clientY-grab.startY)/(.2*flag.clientHeight))*47
+  }else if(e.target===flag && e.pointerType==='mouse'){
+    const hit=touch(e)
+    if(!hit)return
+    mesh.pluck(hit.u,hit.v,clamp((e.movementX+e.movementY)*.018)*.68)
+  }
+})
+moon.addEventListener('lostpointercapture',e=>{
+  if(!grab || grab.id!==e.pointerId)return
+  mesh.pluck(grab.u,grab.v,-1.4)
+  grab=null
+})
+
+async function initialize(){
+  mesh=fabric()
+  tile=weave()
+  draw=software(flag,mesh,tile)
+  resize()
+  new ResizeObserver(resize).observe(moon)
+  if(inline || !navigator.gpu)return
+  const target=flag.cloneNode()
+  function fallback(){
+    if(flag!==target)return
+    flag=target.cloneNode()
+    target.replaceWith(flag)
+    moon.dataset.renderer='software'
+    draw=software(flag,mesh,tile)
+    grab=null
+    paint()
+  }
+  try{
+    const render=await hardware(target,mesh,tile,fallback)
+    if(!render)return
+    render(width,height)
+    flag.replaceWith(target)
+    flag=target
+    draw=render
+    moon.dataset.renderer='webgpu'
+  }catch(e){console.warn("Using software cloth",e);fallback()}
+}
+
+function sync(){
+  if(!mesh)return
+  if(visible && !document.hidden && !motion.matches && moon.classList.contains('landed')){
+    if(!frame){
+      last=performance.now()
+      frame=requestAnimationFrame(tick)
+    }
+    return
+  }
+  cancelAnimationFrame(frame)
+  frame=0
+  grab=null
+  mesh.reset()
+  if(motion.matches && time){
+    time=0
+    paint()
+  }
+}
+function prepare(){
+  moon.dataset.renderer='software'
+  initialize()
+}
+new IntersectionObserver(([entry],observer)=>{
+  if(!entry.isIntersecting)return
+  observer.disconnect()
+  prepare()
+},{rootMargin:'720px'}).observe(moon)
+new IntersectionObserver(([entry])=>{
+  visible=entry.isIntersecting
+  sync()
+}).observe(moon)
+motion.addEventListener('change',sync)
+document.addEventListener('visibilitychange',sync)

@@ -1,0 +1,47 @@
+{
+  "StyLua": {
+    "repo": "JohnnyMorganz/StyLua",
+    "commit": "5b8e3eb3b415b312bab9d185a05b7deffc859c9f",
+    "lock": "4a5827af28e1a722f506380479b8c65c00eea7ebd1d4cf58e8ac0c64fd57ab0a"
+  },
+  "bstr": {
+    "repo": "BurntSushi/bstr",
+    "commit": "cb7e1d40741ce6415233d1cd4e211c0cae179165",
+    "lock": "48d5ffd3ccee93403cafd793b9dea5f8b2d85df70e179e6996bfc31800bcb177"
+  },
+  "dufs": {
+    "repo": "sigoden/dufs",
+    "commit": "6af96977e1e920c98f1dcc401b3279bbab3119e9",
+    "lock": "1f6d55ac9fed51c1779278ddf8518601a4ff012cb1ea87e2d73becc71c22ebdb"
+  },
+  "hyperfine": {
+    "repo": "sharkdp/hyperfine",
+    "commit": "c5161524980522320c7d3425e714cc0965a869a5",
+    "lock": "190e5ac0a53fb5ceb73136b275f21ac9591fddfadcdc28dd0bb4a67dd84b3d83"
+  },
+  "just": {
+    "repo": "casey/just",
+    "commit": "d3ddfb5f461a56d4ff12682e00365f039e536ca8",
+    "lock": "753318da2c003842d080f318e670c87b6f9b5664d31fcf12936aa7956d91f10c"
+  },
+  "mdBook": {
+    "repo": "rust-lang/mdBook",
+    "commit": "fa459cce6a11308d9e8e522ea98e7e194dc8ce65",
+    "lock": "a906837ad1d08dec451bc9acc5eac2490c3b01876f18b2a0ceb2f5532dfcffdb"
+  },
+  "pest": {
+    "repo": "pest-parser/pest",
+    "commit": "81eeedbae691ad1bc026e76012f5ce79c56c2385",
+    "lock": "8f96dcc410b8ca671323150b003732414bf29499da1e394a8e5287fee1b2b887"
+  },
+  "ripgrep": {
+    "repo": "BurntSushi/ripgrep",
+    "commit": "496a9db8afade4e21334133af92fabff15f7cf4e",
+    "lock": "4216c9689e2f80812a51abde30731dbbf5f36d404fda3945bb50f10973336361"
+  },
+  "tokei": {
+    "repo": "XAMPPRocky/tokei",
+    "commit": "c14f744716272fadeb27a74443cdffa0af35f82f",
+    "lock": "99552aa36b2763e9662aa36a783e6a010f90dae794f796659eeb721d2cb99000"
+  }
+}

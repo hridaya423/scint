@@ -1,0 +1,175 @@
+{
+  "unit": "ms",
+  "cpus": [
+    0,
+    3,
+    6
+  ],
+  "workloads": {
+    "literal": {
+      "label": "ripgrep \u00b7 literal",
+      "stock": 23.96101032252531,
+      "scint": 26.171394763333975,
+      "vsStock": [
+        8.57467,
+        6.19934,
+        10.53172
+      ],
+      "geometricMs": {
+        "stock": 24.190067374233735,
+        "scint": 26.264286810382504
+      }
+    },
+    "alt": {
+      "label": "ripgrep \u00b7 alternation",
+      "stock": 36.07988294986241,
+      "scint": 32.393929606567276,
+      "vsStock": [
+        -9.97302,
+        -10.70086,
+        -9.21268
+      ],
+      "geometricMs": {
+        "stock": 36.08390733715371,
+        "scint": 32.48525081507024
+      }
+    },
+    "regex": {
+      "label": "ripgrep \u00b7 regex",
+      "stock": 43.11965284136961,
+      "scint": 34.089374526708966,
+      "vsStock": [
+        -21.07421,
+        -21.6857,
+        -20.42389
+      ],
+      "geometricMs": {
+        "stock": 43.263793625788026,
+        "scint": 34.146292306247496
+      }
+    },
+    "unicode": {
+      "label": "ripgrep \u00b7 Unicode",
+      "stock": 76.01095822543736,
+      "scint": 76.60587461462013,
+      "vsStock": [
+        0.8702,
+        0.10874,
+        1.81342
+      ],
+      "geometricMs": {
+        "stock": 76.25053898992338,
+        "scint": 76.91407059697642
+      }
+    },
+    "list": {
+      "label": "just \u00b7 list",
+      "stock": 34.44620144159599,
+      "scint": 35.14391165914847,
+      "vsStock": [
+        -0.13156,
+        -5.14257,
+        3.01935
+      ],
+      "geometricMs": {
+        "stock": 35.282126861827756,
+        "scint": 35.23571127226386
+      }
+    },
+    "summary": {
+      "label": "just \u00b7 summary",
+      "stock": 26.736346757947615,
+      "scint": 27.052370310456773,
+      "vsStock": [
+        -0.93124,
+        -2.66718,
+        0.76043
+      ],
+      "geometricMs": {
+        "stock": 26.683147619423774,
+        "scint": 26.43466420805465
+      }
+    },
+    "dump": {
+      "label": "just \u00b7 dump",
+      "stock": 36.289609088473256,
+      "scint": 37.256949179987465,
+      "vsStock": [
+        2.63188,
+        1.29216,
+        4.06552
+      ],
+      "geometricMs": {
+        "stock": 36.28006483261392,
+        "scint": 37.23491158749291
+      }
+    },
+    "dry-run": {
+      "label": "just \u00b7 dry run",
+      "stock": 26.044363350865495,
+      "scint": 26.352421331361864,
+      "vsStock": [
+        1.38453,
+        -3e-05,
+        2.77103
+      ],
+      "geometricMs": {
+        "stock": 26.1380745286786,
+        "scint": 26.499962890918944
+      }
+    },
+    "format": {
+      "label": "StyLua \u00b7 format",
+      "stock": 17.507179776097317,
+      "scint": 17.424818691844827,
+      "vsStock": [
+        -0.68735,
+        -2.34101,
+        0.83282
+      ],
+      "geometricMs": {
+        "stock": 17.521505386740277,
+        "scint": 17.401071157862834
+      }
+    },
+    "count": {
+      "label": "Tokei \u00b7 count",
+      "stock": 4.028918731181033,
+      "scint": 4.076750342712154,
+      "vsStock": [
+        3.7225,
+        1.21136,
+        6.38908
+      ],
+      "geometricMs": {
+        "stock": 3.9631751731023543,
+        "scint": 4.110704348593326
+      }
+    }
+  },
+  "overall": {
+    "vsStock": [
+      -1.9025,
+      -2.55203,
+      -1.27326
+    ]
+  },
+  "sha256": {
+    "ripgrep": {
+      "stock": "677d93e5ab5494e0c952d100473a77aa46956e5ab3c578aa9c45d07c54f61678",
+      "scint": "cc64f0eb4a189c32d853c43289281f1a285adf4d3d840c8f2f2bc75f22ab1e44"
+    },
+    "just": {
+      "stock": "98f91b19545c318586d6d2256d582f7570eab6aad8afab7aecf1f8db8d8d537b",
+      "scint": "3a9f7d2e16189cad51edf0421401dd5608ddcf4885a32e5164ee33d5e82351e6"
+    },
+    "StyLua": {
+      "stock": "7b1688d469425cf7d10625a7cbe097a9a64cdbd0a59e755e6091ec311432ed72",
+      "scint": "ceb32c0da002465c0ebccfefb49128960483ff6cdc30a90e502b40390a2c25ca"
+    },
+    "tokei": {
+      "stock": "7bfa8bc361f1e9a8a5ebcb16563263bf5748bb4e3a8115624312e77430dbff7f",
+      "scint": "a4d70d3d56bd677fa7140887d3517ad6f2eb6d7b8350353437d1adae3138d1c2"
+    }
+  }
+}

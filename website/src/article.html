@@ -1,0 +1,37 @@
+<div class="story page" id="how-it-works">
+  <header>
+    <a class="signature home" href="liftoff.html" aria-label="Scint homepage">{{mark}}</a>
+    <nav aria-label="Main">
+      <a href="liftoff.html#benchmarks">Benchmarks</a>
+      <a href="liftoff.html#faq">FAQ</a>
+      <a class="primary" href="liftoff.html#get-started">Get started</a>
+    </nav>
+  </header>
+  <article>
+    <p class="topic">How Scint works</p>
+    <h1>What can a check skip?</h1>
+    <p class="lede">Run <code>cargo build</code> on ripgrep, then <code>cargo check</code> without editing a file. The check took {{stockTime}}&nbsp;ms with stock Rust and {{scintTime}}&nbsp;ms with Scint.</p>
+    <figure>
+      {{checks}}
+      <figcaption>Median time for the first check after a build. Both bars use the same scale.</figcaption>
+    </figure>
+    <h2>What the build leaves behind</h2>
+    <p>To compile a crate, Rust needs information about the types and functions its dependencies expose. When <code>rustc</code> builds a dependency, it writes that information to disk alongside the compiled code.</p>
+    <p>A check also needs that information. But Cargo ordinarily tracks builds and checks as different jobs. A fresh build can leave work for the first check, even when the source files haven’t changed.</p>
+    <h2>When Scint can reuse a crate</h2>
+    <p>Scint checks the compiler identity, the files left by the build and the fingerprint Cargo saved for each dependency. If they still match, the check can reuse a compatible library. A changed input or a missing file sends it back through rustc.</p>
+    <p>Try these commands in a project with registry dependencies. Look for lines beginning with <code>Checking</code> in the second command’s output.</p>
+    <pre>cargo +scint-0.1.0 build
+cargo +scint-0.1.0 check</pre>
+    <p>Now enable a feature that changes a dependency. The old artifact may no longer match what your project needs. You should expect more work on that check.</p>
+    <h2>What we measured</h2>
+    <p>On 30 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran each toolchain six times. Stock Rust went before Scint three times and after it three times. We kept downloaded sources and started each build with an empty target and fresh caches. The clock below starts when we run the check.</p>
+    <table>
+      <caption>Time to check after a build, in milliseconds</caption>
+      <thead><tr><th scope="col">Run</th><th scope="col">Rust 1.100.0</th><th scope="col">Scint v0.1.0</th></tr></thead>
+      <tbody>{{samples}}</tbody>
+    </table>
+    <p>The first check after a build is a special case. In a separate trial, we ran <code>cargo check</code> twice without editing a file. Both toolchains could reuse the first check. Across {{repeatRuns}} runs each, the second check took {{repeatStock}}&nbsp;ms for stock Rust and {{repeatScint}}&nbsp;ms for Scint.</p>
+    <p><a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Read the method and raw timings</a> or <a href="liftoff.html#benchmarks">compare all four tasks</a>.</p>
+  </article>
+</div>

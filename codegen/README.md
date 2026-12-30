@@ -1,10 +1,14 @@
 # Scint's code generator
 
-Makes machine code for unoptimized crates in place of LLVM. rustc loads it as a library that
-`toolchain/dist-opt/build-generator.sh` builds with the compiler it ships with. `cases/` holds its test programs.
-`SCINT_CODEGEN=0` turns it off.
+Linux v0.1.0 uses the [standalone backend](#standalone-linux-compiler) for both dev and release builds.
+It emits x86-64 machine code directly. The compiler reports unsupported inputs as errors.
+Use stock Rust in a separate target directory to check a result.
 
-## Native backend tests
+The older plugin replaces LLVM for eligible unoptimized crates. In that configuration
+rustc loads a library built by `toolchain/dist-opt/build-generator.sh`. The plugin
+supports `SCINT_CODEGEN=0`. That switch cannot turn v0.1.0 into an LLVM toolchain.
+
+## Plugin tests
 
 The emitter shares the optimizer, symbol handling and debug conversion across hosts.
 The x86-64 backend writes ELF on Linux and COFF on Windows. The Apple Silicon backend
@@ -34,7 +38,7 @@ Use `--no-debug-info` to test dependency builds. The release build uses LLVM as 
 
 The experimental x86-64 Linux package links the Scint backend into the compiler.
 It can compile optimized code and rebuild rustc, rustdoc, the standard library and
-Cargo. Unsupported features stop the build. Keep the regular package available for
+Cargo. Unsupported features stop the build. Keep stock Rust available for
 other targets, LLVM bitcode and sanitizers.
 
 For source coverage, compile with `-Cinstrument-coverage`. The standalone

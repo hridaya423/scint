@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scint · Starship</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#02040b;color:#f8faff;font:500 15px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif}
+main {position:fixed;inset:0;isolation:isolate;background:radial-gradient(ellipse at 48% 68%,#123579 0%,#071632 34%,transparent 74%)}
+canvas,img {position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:-1}
+img {padding:5.5vh 0 8.8vh}
+canvas {cursor:grab;touch-action:none}
+canvas:active {cursor:grabbing}
+header,footer {position:absolute;inset-inline:3%;display:flex;align-items:center;justify-content:space-between;pointer-events:none;text-shadow:0 1px 9px #0009}
+header {top:4%}
+header svg {width:clamp(86px,10vw,155px);height:auto;fill:currentColor}
+header span {font:500 14px/1.2 ui-monospace,monospace;letter-spacing:.08em}
+footer {bottom:3%;gap:20px;flex-wrap:wrap}
+nav {display:flex;gap:2px;background:#02050e99;border:1px solid #bcd6ff40;border-radius:10px;padding:3px;backdrop-filter:blur(13px);pointer-events:auto}
+button {font:inherit;cursor:pointer;border:0;background:transparent;border-radius:7px;color:#d1defe;padding:10px 16px}
+button:hover {background:#a0b9ff26}
+button[aria-pressed=true] {background:#f8faff;color:#02040b}
+button:focus-visible {outline:3px solid #568dff;outline-offset:2px}
+small {font:inherit;color:#d1defe}
+[hidden] {display:none}
+@media(max-width:960px) {footer {justify-content:center} small{display:none} header{inset-inline:5%}}
+@media(max-width:480px) {button{font-size:3.4vw;padding:11px 2.5vw}}
+</style>
+</head>
+<body>
+<main>
+  <header>{{mark}}<span>Starship</span></header>
+  <img src="vehicle/rocket.png" alt="Scint’s black Starship">
+  <canvas aria-label="Interactive Scint rocket. Drag to orbit, pinch or scroll to zoom. Choose a camera with the buttons or keys 1 to 4."></canvas>
+  <footer hidden>
+    <nav aria-label="Camera">
+      <button aria-pressed="true">Full vehicle</button>
+      <button>Nose</button>
+      <button>Aft flaps</button>
+      <button>Engines</button>
+    </nav>
+    <small>Drag to orbit · Pinch or scroll to zoom</small>
+  </footer>
+</main>
+{{renderer}}
+</body>
+</html>

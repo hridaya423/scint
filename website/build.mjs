@@ -1,0 +1,140 @@
+import { results } from './benchmarks/results.mjs'
+import { build } from 'esbuild'
+import { readFileSync as read, writeFileSync, mkdirSync, copyFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { dirname, resolve } from 'node:path'
+
+const text = file => read(file,'utf8')
+const stars = []
+let seed = 18336
+function random() {
+  seed = Math.imul(48271,seed) >>> 0
+  return seed / 4294967296
+}
+for (let i = 0; i<175; i++) {
+  const x = Math.floor(random()*1600), y = Math.floor(random()*980)
+  if (y<240 && x>240 && x<1360) continue
+  const r = .45+Math.pow(random(),4)*.98
+  stars.push(`<circle cx="${x}" cy="${y}" r="${r.toFixed(2)}" opacity="${(.22+random()*.56).toFixed(2)}"/>`)
+}
+execFileSync(process.execPath,['art/planet.mjs'])
+const {commands,rounds,resources} = JSON.parse(text('../benchmarks/v0.1.0/linux.json'))
+const programs = JSON.parse(text('../benchmarks/v0.1.0/programs.json'))
+const forge = JSON.parse(text('../benchmarks/v0.1.0/forge.json'))
+const ms = value => value.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
+function median(samples, count=rounds){
+  if(rounds!==6 || samples.length!==count || !samples.every(t=>Number.isFinite(t) && t>0))
+    throw Error(`Expected ${count} positive measurements`)
+  const sorted=samples.toSorted((a,b)=>a-b)
+  return (sorted[count/2-1]+sorted[count/2])/2
+}
+function task(id,name){
+  const samples=commands[id].ripgrep
+  const scint=median(samples.scint), stock=median(samples.stock)
+  const winner=scint<stock?'scint':'stock'
+  const verdict=(winner==='scint'?'Scint':'Stock Rust')+' finished faster'
+  const r=(Math.max(scint,stock)/Math.min(scint,stock)).toPrecision(3)
+  return {name,scint,stock,n:rounds,t:[ms(scint),ms(stock)],r,winner,verdict}
+}
+const check=task('check-after-build','Check after build')
+const repeat=task('repeat-check','Repeat check')
+const release=task('release','Clean release')
+const tasks=[release,task('edit-dev','Build after edit'),check,repeat]
+const buttons=tasks.map(({name,r,winner},i)=>
+  `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><b>${name}</b><small>${winner==='scint'?'Scint':'Stock'} ${r}× faster</small></button>`
+).join('\n    ')
+const timings = (html,d)=>html.replace('{{scintTime}}',d.t[0]).replace('{{stockTime}}',d.t[1]).replace('{{ratio}}',d.r)
+const race=timings(text('benchmarks/benchmarks.html'),release)
+  .replace('{{results}}',()=>results({commands,programs,forge,resources,median}))
+  .replace('{{tasks}}',JSON.stringify(tasks)).replace('{{buttons}}',buttons)
+  .replace('{{winner}}',release.winner).replace('{{verdict}}',release.verdict)
+  .replace('{{runs}}',release.n).replace('{{firstTime}}',ms(Math.min(release.scint,release.stock)))
+const source = text('src/flight.html')
+  .replace('{{benchmarks}}',()=>race)
+  .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
+const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
+const asset=/(src|poster)="((?:art|vehicle|launch)\/[\w.-]+\.(?:png|jpg|mp4))"/g
+function embed(file){
+ const mime=file.endsWith('mp4')?'video/mp4':file.endsWith('jpg')?'image/jpeg':'image/png'
+ return 'data:'+mime+';base64,'+read(file,'base64')
+}
+function font(family,file,weight=400){
+ return '@font-face{font-family:'+family+';font-weight:'+weight+';src:url(data:font/woff2;base64,'+read('type/'+file+'.woff2','base64')+') format("woff2")}'
+}
+const css=font('Flight','Geist-Variable','100 900')+font('Pixel','GeistPixel-Square')+font('Departure','DepartureMono')+text('src/style.css')
+const licenses='<!--'+text('type/Geist-OFL.txt')+'\n'+text('type/DepartureMono-OFL.txt')+'-->'
+const bundleScript=async(entry,define={})=>{
+  const result=await build({entryPoints:[entry],define,bundle:true,write:false,minify:true,format:'iife',target:'es2022'})
+  return result.outputFiles[0].text
+}
+const terrain=await bundleScript('src/terrain.worker.js')
+const moon=await bundleScript('src/lunar.js',{TERRAIN_WORKER:JSON.stringify(terrain)})
+const controls=text('src/launch.js')+'\n;'+moon
+const home=source.replace('{{css}}',()=>css).replace('<head>',()=>'<head>'+licenses).replace('{{controls}}',()=>controls)
+
+const samples=commands['check-after-build'].ripgrep
+function bar(label,time,color){
+  const width=100*time/Math.max(check.stock,check.scint)
+  return `<div>${label}<strong>${ms(time)} ms</strong></div><svg aria-hidden="true" width="100%" height="12"><rect width="100%" height="12" fill="#212c41"/><rect width="${width}%" height="12" fill="${color}"/></svg>`
+}
+const row=(label,a,b)=>'<tr><th scope="row">'+label+'</th><td>'+ms(a)+'</td><td>'+ms(b)+'</td></tr>'
+const story=timings(text('src/article.html'),check)
+  .replace('{{mark}}',mark)
+  .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint v0.1.0',check.scint,'#407eff'))
+  .replace('{{samples}}',samples.stock.map((t,i)=>row(i+1,t,samples.scint[i])).join(''))
+  .replace('</tbody>','</tbody><tfoot>'+row('Median',check.stock,check.scint)+'</tfoot>')
+  .replace('{{repeatRuns}}',repeat.n).replace('{{repeatStock}}',repeat.t[1]).replace('{{repeatScint}}',repeat.t[0])
+const article=home.slice(0,home.indexOf('<main>'))
+ .replace(/<title>[^]*?<\/title>/,'<title>How Scint works · What can a check skip?</title>')
+ .replace(/<meta name="description"[^>]+>/,'<meta name="description" content="How Scint reuses the work of a Cargo build when you check a Rust project.">')+'<main>'+story+'</main></body></html>'
+
+const inline=home.replace('<html lang="en">','<html data-inline lang="en">')
+  .replace('{{renderer}}','')
+  .replace(asset,(_,attr,file)=>attr+'="'+(file.endsWith('png')?resolve(file):embed(file.replace('liftoff.mp4','intro.mp4')))+'"')
+  .replaceAll('href="how-it-works.html"','href="#how-it-works"')
+  .replace('</main>',()=>story.replace('id="scint-mark"','id="story-mark"').replaceAll('href="liftoff.html#','href="#').replace('href="liftoff.html"','href="#top"')+'</main>')
+  .replace('</style>','.story:not(:target),main:has(.story:target) #top{display:none}</style>')
+mkdirSync('qa/output',{recursive:true})
+writeFileSync('qa/output/inline.html',inline)
+writeFileSync('qa/output/story.html',article)
+if(process.argv.includes('--inline'))process.exit()
+const pages=process.argv.includes('--pages')
+const output=pages?'dist/':'qa/output/'
+if(pages){
+  mkdirSync(output,{recursive:true})
+  writeFileSync(output+'_redirects','/liftoff / 301\n/liftoff.html / 301\n')
+}
+writeFileSync(output+'how-it-works.html',pages?article.replaceAll('href="liftoff.html','href="/'):article)
+async function standalone(entry, html, name, controller) {
+  const bundle = await build({
+    entryPoints:[entry],bundle:true,write:false,minify:true,
+    format:'iife',target:'es2022',loader:{'.glb':'binary','.gz':'binary'},
+    legalComments:'inline',plugins:[{
+      name:'one-three',
+      setup(b){ b.onResolve({filter:/^three$/},()=>({path:resolve('node_modules/three/build/three.webgpu.js')})) }
+    }]
+  })
+  const code=bundle.outputFiles[0].text
+  let scripts
+  if(pages){
+    const file=controller?'flight-engine.js':'inspect.js'
+    writeFileSync(output+file,code)
+    scripts=controller?`<script type="text/plain" id="flight-engine" data-src="/${file}"></script>`:`<script src="/${file}"></script>`
+    html=html.replaceAll('href="how-it-works.html"','href="/how-it-works"')
+  }else{
+    scripts=controller?`<script type="text/plain" id="flight-engine">${code}</script>`:`<script>${code}</script>`
+  }
+  if(controller)scripts+=`<script>${await bundleScript(controller)}</script>`
+  const page=html
+    .replace(asset,(tag,attr,file)=>{
+      if(!pages)return attr+'="'+embed(file)+'"'
+      mkdirSync(dirname(output+file),{recursive:true})
+      copyFileSync(file,output+file)
+      return tag
+    })
+    .replace('{{renderer}}',()=>`<!--${text('node_modules/three/LICENSE')}-->\n${scripts}`)
+  writeFileSync(output+name,page)
+  console.log(name,Buffer.byteLength(page),'bytes')
+}
+await standalone('src/flight-engine.js',home,pages?'index.html':'liftoff.html','src/renderer.js')
+await standalone('src/inspect.js',text('src/inspect.html').replace('{{mark}}',mark),'rocket.html')
