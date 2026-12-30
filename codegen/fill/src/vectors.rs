@@ -352,7 +352,7 @@ impl<'tcx> Bx<'_, 'tcx> {
         if m == 2 * n {
             // Eight bytes that become sixteen have the wanted lanes in their low half.
             let p = match x.ty {
-                T::Low(l) => vec![x.retag(T::Vector(l))],
+                T::Low(l, 8) => vec![x.retag(T::Vector(l))],
                 _ => p?,
             };
             let (low, high) = match n { 1 => ("punpcklbw", "punpckhbw"), 2 => ("punpcklwd", "punpckhwd"), _ => ("punpckldq", "punpckhdq") };

@@ -325,9 +325,15 @@ impl<'tcx> Cx<'tcx> {
         T::Shape(self.shapes.borrow_mut().insert_full(s).0 as u32)
     }
     pub fn vector(&self, lane: T, n: u64) -> T {
+        let bytes = self.size(lane) * n;
         match lane.lane_type() {
-            Some(m) if self.size(lane) * n == 16 => T::Vector(m),
-            Some(m) if self.size(lane) * n == 8 => T::Low(m),
+            // On Linux x86-64, a one-lane vector uses the scalar ABI, including GPRs for integers.
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            Some(_) if n == 1 => self.shape(Shape::Vector(lane, n)),
+            Some(m) if bytes == 16 => T::Vector(m),
+            Some(m) if bytes == 8 => T::Low(m, 8),
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            Some(m) if matches!(bytes, 2 | 4) => T::Low(m, bytes as u8),
             _ => self.shape(Shape::Vector(lane, n)),
         }
     }
@@ -367,8 +373,10 @@ impl<'tcx> Cx<'tcx> {
             T::Int(65..=128) => Some([(0, T::I64), (8, T::I64)].into()),
             T::Shape(i) => match self.the_shape(i) {
                 Shape::Parts(f, _) => Some(f),
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                Shape::Vector(e, 1) if e.lane_type().is_some() => Some([(0, e)].into()),
                 // Internal vectors use pieces of 16 bytes, independent of the calling convention.
-                Shape::Vector(e, n) if (32..=256).contains(&(self.size(e) * n)) && e.lane_type().is_some() => {
+                Shape::Vector(e, n) if matches!(self.size(e) * n, 32 | 64 | 128 | 256 | 512) && e.lane_type().is_some() => {
                     let e = T::Vector(e.lane_type().unwrap());
                     Some((0..self.size(t) as u32 / 16).map(|k| (16 * k, e)).collect())
                 }
@@ -608,7 +616,7 @@ impl<'tcx> Cx<'tcx> {
             // Both halves in registers, or both on the stack at a multiple of 16.
             out[first].align = 4;
         }
-        if matches!(t, T::Low(_)) {
+        if matches!(t, T::Low(..)) {
             (out[first].align, out[first].size) = (3, 8);
         }
         Ok(())
@@ -960,7 +968,7 @@ impl<'tcx> BaseTypeCodegenMethods for Cx<'tcx> {
             T::F32 => TypeKind::Float,
             T::F64 => TypeKind::Double,
             T::F128 => TypeKind::FP128,
-            T::Vector(_) | T::Low(_) => TypeKind::Vector,
+            T::Vector(_) | T::Low(..) => TypeKind::Vector,
             T::Shape(i) => match self.the_shape(i) {
                 Shape::Vector(..) => TypeKind::Vector,
                 Shape::Array(..) => TypeKind::Array,
@@ -976,10 +984,10 @@ impl<'tcx> BaseTypeCodegenMethods for Cx<'tcx> {
     }
     fn element_type(&self, t: T) -> T {
         match t {
-            T::Vector(form::Ty::F32) | T::Low(form::Ty::F32) => T::F32,
-            T::Vector(form::Ty::F64) | T::Low(form::Ty::F64) => T::F64,
-            T::Vector(form::Ty::Ptr) | T::Low(form::Ty::Ptr) => T::Ptr,
-            T::Vector(m) | T::Low(m) => T::Int(m.bytes() * 8),
+            T::Vector(form::Ty::F32) | T::Low(form::Ty::F32, _) => T::F32,
+            T::Vector(form::Ty::F64) | T::Low(form::Ty::F64, _) => T::F64,
+            T::Vector(form::Ty::Ptr) | T::Low(form::Ty::Ptr, _) => T::Ptr,
+            T::Vector(m) | T::Low(m, _) => T::Int(m.bytes() * 8),
             T::Shape(i) => match self.the_shape(i) {
                 Shape::Vector(e, _) | Shape::Array(e, _) => e,
                 _ => T::Void,
@@ -990,7 +998,7 @@ impl<'tcx> BaseTypeCodegenMethods for Cx<'tcx> {
     fn vector_length(&self, t: T) -> usize {
         match t {
             T::Vector(m) => 16 / m.bytes() as usize,
-            T::Low(m) => 8 / m.bytes() as usize,
+            T::Low(m, bytes) => bytes as usize / m.bytes() as usize,
             T::Shape(i) => match self.the_shape(i) {
                 Shape::Vector(_, n) => n as usize,
                 _ => 0,
@@ -1164,14 +1172,17 @@ impl<'tcx> ConstCodegenMethods for Cx<'tcx> {
         let t = self.vector(lane, v.len() as u64);
         let bits = v.iter().rev().try_fold(0u128, |b, x| Some(b.checked_shl(lane.bits()).unwrap_or(0) | if x.v == V::Undef { 0 } else { x.constant()? }));
         match (t, bits) {
-            (T::Vector(_) | T::Low(_), Some(b)) => Val::bits(t, b),
+            (T::Vector(_) | T::Low(..), Some(b)) => Val::bits(t, b),
+            (T::Shape(_), _) if v.len() == 1 && self.fields(t).is_some() => self.join(t, v),
             (T::Shape(_), _) if self.fields(t).is_some() && lane.bits() != 0 => {
                 let each = 128 / lane.bits() as usize;
                 let p: Vec<Val> = v.chunks(each).map(|c| self.const_vector(c)).collect();
                 self.join(t, &p)
             }
+            // rustc passes shuffle indices as constants even when the vector stays in memory.
+            (T::Shape(_), Some(_)) if lane == T::Int(32) && !v.len().is_power_of_two() => self.const_struct(v, true),
             _ => {
-                self.refuse("a constant vector");
+                self.refuse(format!("a constant vector of {} {lane:?} lanes", v.len()));
                 Val::undef(t)
             }
         }

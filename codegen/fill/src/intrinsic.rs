@@ -132,10 +132,21 @@ impl<'tcx> Bx<'_, 'tcx> {
 impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
     fn codegen_intrinsic_call(&mut self, instance: Instance<'tcx>, args: &[OperandRef<'tcx, Val>], layout: TyAndLayout<'tcx>, place: Option<PlaceValue<Val>>, _: Span) -> IntrinsicResult<'tcx, Val> {
         let name = self.tcx.item_name(instance.def_id());
-        // Vectors of an odd length stay in memory.
         let in_memory = |l: &TyAndLayout<'tcx>| !l.is_zst() && matches!(l.backend_repr, BackendRepr::Memory { .. });
-        if name.as_str().starts_with("simd_") && args.iter().map(|a| &a.layout).chain([&layout]).any(in_memory) {
-            self.refuse(format!("the intrinsic {name} in memory"));
+        let scalar_lanes = |l: &TyAndLayout<'tcx>| {
+            if !l.ty.is_simd() {
+                return in_memory(l);
+            }
+            let (n, lane) = l.ty.simd_size_and_type(self.tcx);
+            in_memory(l) || n == 1 || l.size.bytes() < 8 || lane == self.tcx.types.f16
+        };
+        if name.as_str().starts_with("simd_") && args.iter().map(|a| &a.layout).chain([&layout]).any(scalar_lanes) {
+            if cfg!(feature = "native-only") && args.iter().all(|a| !in_memory(&a.layout) || a.layout.ty.is_simd())
+                && let Some(v) = self.lane_by_lane(name, args, layout)
+            {
+                return IntrinsicResult::Operand(v);
+            }
+            self.refuse(format!("the intrinsic {name} on scalar lanes"));
             return IntrinsicResult::Operand(OperandValue::poison(self, layout));
         }
         let arg = |k: usize| args[k].immediate();

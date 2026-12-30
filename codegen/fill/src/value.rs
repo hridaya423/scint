@@ -17,8 +17,8 @@ pub enum T {
     F128,
     /// 16 bytes in a vector register, with the type of a lane.
     Vector(Ty),
-    /// 8 bytes in the low half of a vector register. The high half may hold anything.
-    Low(Ty),
+    /// Lane type and number of live bytes in the low half of a vector register.
+    Low(Ty, u8),
     /// An entry of `Cx::shapes`.
     Shape(u32),
 }
@@ -82,14 +82,15 @@ impl T {
             T::F128 => Ty::V128,
             T::F32 => Ty::F32,
             T::F64 => Ty::F64,
-            T::Vector(_) | T::Low(_) => Ty::V128,
+            T::Vector(_) | T::Low(..) => Ty::V128,
             _ => return None,
         })
     }
     pub const fn bits(self) -> u32 {
         match self {
             T::Int(n) => n,
-            T::Ptr | T::F64 | T::Low(_) => 64,
+            T::Ptr | T::F64 => 64,
+            T::Low(_, bytes) => bytes as u32 * 8,
             T::F32 => 32,
             T::F16 | T::F16B => 16,
             T::F128 | T::Vector(_) => 128,
@@ -98,13 +99,15 @@ impl T {
     }
     /// The lane of a vector in one register.
     pub const fn lane(self) -> Option<Ty> {
-        if let T::Vector(m) | T::Low(m) = self { Some(m) } else { None }
+        if let T::Vector(m) | T::Low(m, _) = self { Some(m) } else { None }
     }
     pub const fn is_int(self) -> bool {
         matches!(self, T::Int(_))
     }
     pub const fn lane_type(self) -> Option<Ty> {
         match self {
+            // Half vectors use integer storage. Their arithmetic is lowered one lane at a time.
+            T::F16 if cfg!(all(feature = "native-only", target_arch = "x86_64", target_os = "linux")) => Some(Ty::I16),
             T::F16 | T::F128 => None,
             _ => self.machine(),
         }

@@ -434,8 +434,8 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
             }
             return sum.retag(t);
         }
-        if let T::Low(_) = t {
-            let v = self.load_as(T::I64, p, align, aux);
+        if let T::Low(..) = t {
+            let v = self.load_as(T::Int(t.bits()), p, align, aux);
             return self.bitcast(v, t);
         }
         let Some(m) = self.machine(t, "a load") else { return Val::undef(t) };
@@ -471,8 +471,8 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
             }
             return;
         }
-        if let T::Low(_) = v.ty {
-            let v = self.bitcast(v, T::I64);
+        if let T::Low(..) = v.ty {
+            let v = self.bitcast(v, T::Int(v.ty.bits()));
             return self.store_as(v, p, align, aux);
         }
         let Some(m) = self.machine(v.ty, "a store") else { return };
@@ -551,6 +551,9 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
     /// Every lane of `t` becomes `v`.
     pub fn splat(&mut self, v: Val, t: T) -> Val {
         if let Some(f) = self.fields(t) {
+            if f.len() == 1 && f[0].1 == v.ty {
+                return self.join(t, &[v]);
+            }
             let one = self.splat(v, f[0].1);
             return self.join(t, &vec![one; f.len()]);
         }
@@ -617,7 +620,7 @@ impl<'a, 'tcx> Bx<'a, 'tcx> {
         }
         let a = self.operand(v);
         let m = Val::at(T::Int(32), self.emit(Op::Tops, M::I32, 0, a, N, 0));
-        if let T::Low(_) = v.ty { (self.binary(Op::And, m, Val::bits(T::Int(32), 0xff)), 8) } else { (m, 16) }
+        if let T::Low(_, n) = v.ty { (self.binary(Op::And, m, Val::bits(T::Int(32), (1 << n) - 1)), n as u32) } else { (m, 16) }
     }
     /// Without optimization. Then vectors may be slow, and LLVM need not start for them.
     pub fn plain(&self) -> bool {
@@ -1274,12 +1277,14 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
                 let b = self.convert(Op::Bits, v.retag(T::F32), T::Int(32), 0);
                 self.trunc(b, to)
             }
-            (T::Vector(_) | T::F128, T::Vector(_) | T::F128) | (T::Low(_), T::Low(_)) => v.retag(to),
-            (T::Low(_), T::Int(64)) => {
+            (T::Vector(_) | T::F128, T::Vector(_) | T::F128) | (T::Low(..), T::Low(..)) => v.retag(to),
+            (T::Low(..), T::Int(16 | 32 | 64)) => {
                 let a = self.operand(v);
-                Val::at(to, self.emit(Op::Half, M::I64, 0, a, N, 0))
+                let lo = Val::at(T::I64, self.emit(Op::Half, M::I64, 0, a, N, 0));
+                self.trunc(lo, to)
             }
-            (T::Int(64), T::Low(_)) => {
+            (T::Int(16 | 32 | 64), T::Low(..)) => {
+                let v = self.zext(v, T::I64);
                 let (lo, hi) = (self.operand(v), self.number(0));
                 Val::at(to, self.emit(Op::Join, M::V128, 0, lo, hi, 0))
             }

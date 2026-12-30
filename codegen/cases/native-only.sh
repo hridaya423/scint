@@ -71,6 +71,13 @@ for o in 0 3; do
     FILL_CHECK=1 native --edition 2024 -Copt-level="$o" "$cases/asm/avx2.rs" -o avx2
     ./avx2
 done
+for provider in rustc native; do
+    consumer=rustc
+    if [ "$provider" = rustc ]; then consumer=native; fi
+    "$provider" --edition 2024 -O --crate-name short --cfg provider --crate-type=rlib "$cases/asm/short.rs"
+    "$consumer" --edition 2024 -O --extern short=libshort.rlib "$cases/asm/short.rs" -o short-call
+    ./short-call
+done
 objdump -d -Mintel --disassemble=slide avx2 >slide.s
 grep -q 'vpalignr.*ymm' slide.s
 native --edition 2024 -Ctarget-cpu=native -O "$cases/asm/avx2.rs" -o host

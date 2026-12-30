@@ -107,6 +107,11 @@ impl<'tcx> Bx<'_, 'tcx> {
     }
     fn one(&mut self, name: Symbol, ty: Ty<'tcx>, x: Val) -> Option<Val> {
         if ty.is_floating_point() {
+            if x.ty == T::F16 && !matches!(name, sym::simd_neg | sym::simd_fabs) {
+                let wide = self.fpext(x, T::F32);
+                let result = self.one(name, self.tcx.types.f32, wide)?;
+                return Some(self.fptrunc(result, T::F16));
+            }
             let f = |short, long| if x.ty == T::F32 { short } else { long };
             let call = match name {
                 sym::simd_neg => return Some(self.fneg(x)),
@@ -121,6 +126,13 @@ impl<'tcx> Bx<'_, 'tcx> {
                 sym::simd_trunc => f("truncf", "trunc"),
                 sym::simd_round => f("roundf", "round"),
                 sym::simd_round_ties_even => f("rintf", "rint"),
+                sym::simd_fsin => f("sinf", "sin"),
+                sym::simd_fcos => f("cosf", "cos"),
+                sym::simd_fexp => f("expf", "exp"),
+                sym::simd_fexp2 => f("exp2f", "exp2"),
+                sym::simd_flog => f("logf", "log"),
+                sym::simd_flog2 => f("log2f", "log2"),
+                sym::simd_flog10 => f("log10f", "log10"),
                 _ => return None,
             };
             return matches!(x.ty, T::F32 | T::F64).then(|| self.runtime(call, &[x], x.ty));
@@ -151,16 +163,49 @@ impl<'tcx> Bx<'_, 'tcx> {
         })
     }
 
+    fn masked_memory(&mut self, name: Symbol, args: &[OperandRef<'tcx, Val>]) -> OperandValue<Val> {
+        let indirect = matches!(name, sym::simd_gather | sym::simd_scatter);
+        let write = matches!(name, sym::simd_masked_store | sym::simd_scatter);
+        let (data, mask) = if indirect { (&args[0], &args[2]) } else { (&args[2], &args[0]) };
+        let lanes = self.spill(data);
+        let mask = self.spill(mask);
+        let ptrs = indirect.then(|| self.spill(&args[1]));
+        // Disabled lanes may point outside an allocation. Scatter writes must stay in lane order.
+        for k in 0..lanes.n {
+            let (access, next) = (self.new_block(), self.new_block());
+            let enabled = self.lane(&mask, k);
+            let enabled = self.is_set(enabled);
+            self.cond_br(enabled, access, next);
+            self.block = access;
+            let p = match ptrs {
+                Some(v) => self.lane(&v, k),
+                None => self.step(args[1].immediate(), (k * lanes.bytes) as i64),
+            };
+            if write {
+                let x = self.lane(&lanes, k);
+                self.store(x, p, rustc_abi::Align::ONE);
+            } else {
+                let x = self.load(lanes.lane, p, rustc_abi::Align::ONE);
+                self.put_lane(&lanes, k, x);
+            }
+            self.br(next);
+            self.block = next;
+        }
+        if write { OperandValue::ZeroSized } else { self.load_operand(PlaceRef::new_sized(lanes.at, data.layout)).val }
+    }
     /// The intrinsic, or nothing if it is not one of these. Then nothing was made that matters.
     pub fn lane_by_lane(&mut self, name: Symbol, args: &[OperandRef<'tcx, Val>], layout: TyAndLayout<'tcx>) -> Option<OperandValue<Val>> {
         let simple = |b: &Self, l: TyAndLayout<'tcx>| {
             let e = l.ty.simd_size_and_type(b.tcx).1;
             let t = b.backend_type(b.layout_of(e));
-            matches!(t, T::Int(8 | 16 | 32 | 64) | T::F32 | T::F64 | T::Ptr)
+            matches!(t, T::Int(8 | 16 | 32 | 64) | T::F16 | T::F32 | T::F64 | T::Ptr)
         };
         let vectors: Vec<bool> = args.iter().map(|a| a.layout.ty.is_simd()).collect();
         if args.iter().zip(&vectors).any(|(a, v)| *v && !simple(self, a.layout)) || layout.ty.is_simd() && !simple(self, layout) {
             return None;
+        }
+        if matches!(name, sym::simd_masked_load | sym::simd_masked_store | sym::simd_gather | sym::simd_scatter) {
+            return Some(self.masked_memory(name, args));
         }
         // One value from a vector.
         if !layout.ty.is_simd() {
@@ -237,7 +282,8 @@ impl<'tcx> Bx<'_, 'tcx> {
                 self.store(args[2].immediate(), p, rustc_abi::Align::from_bytes(to.bytes).unwrap());
             }
             sym::simd_shuffle if is(0) && is(1) => {
-                let which = self.numbers(args[2].immediate())?;
+                let OperandValue::Immediate(indices) = args[2].val else { return None };
+                let which = self.numbers(indices)?;
                 let (x, y) = (self.spill(&args[0]), self.spill(&args[1]));
                 if which.len() as u64 != to.n || which.iter().any(|&w| w as u64 >= x.n + y.n) {
                     return None;
@@ -269,6 +315,26 @@ impl<'tcx> Bx<'_, 'tcx> {
                     self.put_lane(&to, k, r);
                 }
             }
+            sym::simd_cast_ptr | sym::simd_expose_provenance | sym::simd_with_exposed_provenance => {
+                let x = self.spill(&args[0]);
+                for k in 0..to.n {
+                    let v = self.lane(&x, k);
+                    let v = self.bitcast(v, to.lane);
+                    self.put_lane(&to, k, v);
+                }
+            }
+            sym::simd_arith_offset => {
+                let (x, offsets) = (self.spill(&args[0]), self.spill(&args[1]));
+                let rustc_middle::ty::RawPtr(pointee, _) = *x.ty.kind() else { return None };
+                let size = self.layout_of(pointee).size.bytes();
+                for k in 0..to.n {
+                    let p = self.lane(&x, k);
+                    let count = self.lane(&offsets, k);
+                    let by = self.mul(count, Val::bits(T::I64, size as u128));
+                    let v = self.ptradd(p, by);
+                    self.put_lane(&to, k, v);
+                }
+            }
             sym::simd_cast | sym::simd_as => {
                 let x = self.spill(&args[0]);
                 for k in 0..to.n {
@@ -277,11 +343,12 @@ impl<'tcx> Bx<'_, 'tcx> {
                     self.put_lane(&to, k, v);
                 }
             }
-            sym::simd_fma | sym::simd_relaxed_fma if matches!(to.lane, T::F32 | T::F64) => {
+            sym::simd_fma | sym::simd_relaxed_fma if matches!(to.lane, T::F16 | T::F32 | T::F64) => {
                 let all = [self.spill(&args[0]), self.spill(&args[1]), self.spill(&args[2])];
+                let function = match to.lane { T::F16 => "fmaf16", T::F32 => "fmaf", _ => "fma" };
                 for k in 0..to.n {
                     let v = all.map(|x| self.lane(&x, k));
-                    let r = self.runtime(if to.lane == T::F32 { "fmaf" } else { "fma" }, &v, to.lane);
+                    let r = self.runtime(function, &v, to.lane);
                     self.put_lane(&to, k, r);
                 }
             }
