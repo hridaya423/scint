@@ -37,6 +37,16 @@ It can compile optimized code and rebuild rustc, rustdoc, the standard library a
 Cargo. Unsupported features stop the build. Keep the regular package available for
 other targets, LLVM bitcode and sanitizers.
 
+For source coverage, compile with `-Cinstrument-coverage`. The standalone
+backend emits coverage maps and counters directly. The build takes the profile
+runtime from the matching bootstrap toolchain. To compare program output and
+coverage reports against stock Rust, install the 1.100.0 `llvm-tools` component
+and run the test below. The readers are only needed to inspect the reports.
+
+```sh
+python3 codegen/cases/coverage.py /path/to/standalone
+```
+
 With full debug info, the standalone compiler records where optimized variables
 live in general-purpose registers within a basic block. GDB may show a variable
 as optimized out when its location changes or control flow merges. With the

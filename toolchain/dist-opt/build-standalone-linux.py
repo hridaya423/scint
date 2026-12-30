@@ -215,6 +215,21 @@ def install(build, base, dest, docs=True):
             raise SystemExit("Failed the native compiler probe")
 
 
+def profile_runtime(compiler, target):
+    # Rebuild Rust's profiler_builtins for this sysroot. Its C runtime is the
+    # one from the pinned bootstrap, independent of the codegen backend.
+    lib = Path(output(compiler, "--print", "sysroot")) / "lib/rustlib" / HOST / "lib"
+    [source] = lib.glob("libprofiler_builtins-*.rlib")
+    members = output("ar", "t", source).splitlines()
+    if not any(name.endswith("InstrProfilingRuntime.o") for name in members):
+        raise SystemExit(f"Missing profile runtime in {source}")
+    target.mkdir(parents=True, exist_ok=True)
+    archive = target / "libprofile.a"
+    shutil.copyfile(source, archive)
+    run("ar", "ds", archive, *(name for name in members if not name.endswith(".o") or name.endswith(".rcgu.o")))
+    return archive
+
+
 def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     target = rust.parent / "build-std"
     lib = stage / "lib/rustlib" / HOST / "lib"
@@ -231,6 +246,7 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     env = dict(
         os.environ,
         __CARGO_DEFAULT_LIB_METADATA=metadata,
+        LLVM_PROFILER_RT_LIB=str(profile_runtime(compiler, target)),
         RUSTC=str(compiler),
         RUSTC_BOOTSTRAP="1",
         CARGO_TARGET_DIR=str(target),
@@ -241,7 +257,7 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     result = subprocess.run(
         [
             *cargo_cmd(bootstrap), "build", "--locked", "--release", "--target", HOST,
-            "-p", "sysroot", "--features", "backtrace,panic-unwind", "-j", str(jobs),
+            "-p", "sysroot", "--features", "backtrace,panic-unwind,profiler", "-j", str(jobs),
             "--message-format=json-render-diagnostics",
         ],
         cwd=rust / "library",
@@ -256,7 +272,7 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
         for file in map(Path, msg["filenames"]):
             if file.is_relative_to(target / HOST) and file.suffix in {".rlib", ".rmeta", ".so"}:
                 copy_library(file, lib)
-    for name in ("core", "std", "test", "proc_macro", "panic_abort", "panic_unwind", "compiler_builtins"):
+    for name in ("core", "std", "test", "proc_macro", "panic_abort", "panic_unwind", "compiler_builtins", "profiler_builtins"):
         if len(list(lib.glob(f"lib{name}-*.rlib"))) != 1:
             raise SystemExit(f"Expected exactly one native lib{name} in {lib}")
     if len(list(lib.glob("libstd-*.so"))) != 1:
@@ -266,6 +282,11 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     for flags in ([], ["-Cprefer-dynamic"]):
         run(compiler, "--sysroot", stage, "--test", *flags, probe, "-o", stage / "check")
         run(stage / "check", env=dict(os.environ, LD_LIBRARY_PATH=str(lib)))
+    run(compiler, "--sysroot", stage, "--test", "-Cinstrument-coverage", probe, "-o", stage / "check")
+    profile = stage / "check.profraw"
+    run(stage / "check", env=dict(os.environ, LLVM_PROFILE_FILE=str(profile)))
+    if not profile.stat().st_size:
+        raise SystemExit("Empty coverage profile")
 
 
 def train(rust, base, key, jobs, **options):

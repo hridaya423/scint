@@ -147,7 +147,7 @@ pub fn fill<'tcx>(tcx: TyCtxt<'tcx>, unit: &'tcx CodegenUnit<'tcx>, items: &[Ite
     let opts = &tcx.sess.opts;
     let threads = opts.jobs.frontend?.get();
     if threads < 2 || opts.optimize == OptLevel::No || opts.incremental.is_some() || tcx.dep_graph.is_fully_enabled()
-        || opts.debuginfo == DebugInfo::Full || items.len() < 64
+        || opts.debuginfo == DebugInfo::Full || items.len() < 64 || tcx.sess.instrument_coverage()
     {
         return None;
     }

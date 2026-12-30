@@ -144,6 +144,10 @@ impl Writer for Object {
     fn data_in(&mut self, sym: Self::Sym, name: &str, section: &str, writable: bool, align: u32, bytes: &[u8], rels: &[Self::OutReloc]) -> Result<Self::Section, String> {
         Ok(Object::data_in(self, sym, name, section, writable, align, bytes, rels))
     }
+    #[cfg(feature = "native-only")]
+    fn coverage(&mut self, sym: Self::Sym, name: &str, section: &str, bytes: &[u8], rels: &mut [Self::OutReloc]) -> Result<Self::Section, String> {
+        Object::coverage(self, sym, name, section, bytes, rels)
+    }
     fn keep(&mut self, section: Self::Section) -> Result<(), String> {
         Object::keep(self, section);
         Ok(())

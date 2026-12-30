@@ -96,6 +96,8 @@ pub(crate) trait Writer {
     fn another_name(&mut self, name: &str, reach: Reach, of: Self::Sym) -> Result<(), String>;
     fn data(&mut self, sym: Self::Sym, name: &str, place: Where, align: u32, bytes: &[u8], size: u64, rels: &[Self::OutReloc]) -> Result<Self::Section, String>;
     fn data_in(&mut self, sym: Self::Sym, name: &str, section: &str, writable: bool, align: u32, bytes: &[u8], rels: &[Self::OutReloc]) -> Result<Self::Section, String>;
+    #[cfg(feature = "native-only")]
+    fn coverage(&mut self, sym: Self::Sym, name: &str, section: &str, bytes: &[u8], rels: &mut [Self::OutReloc]) -> Result<Self::Section, String>;
     fn keep(&mut self, section: Self::Section) -> Result<(), String>;
     fn function(&mut self, sym: Self::Sym, name: &str, section: Option<&str>, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String>;
     fn reloc(&self, at: u32, sym: Self::Sym, add: i64, fix: Fix, code: &[u8]) -> Result<Self::OutReloc, String>;
@@ -705,6 +707,8 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
         };
         let at = match d.section.as_deref() {
             Some(_) if n.kind == Kind::Thread => return Err("a thread-local variable in a section of its own".into()),
+            #[cfg(feature = "native-only")]
+            Some(t) if d.coverage => o.coverage(sym, name, t, &d.bytes, &mut rels_buf)?,
             Some(t) => o.data_in(sym, name, t, d.mutable || !rels_buf.is_empty(), align, &d.bytes, &rels_buf)?,
             None => o.data(sym, name, to, align, &d.bytes, d.bytes.len() as u64, &rels_buf)?,
         };

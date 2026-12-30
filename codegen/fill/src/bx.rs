@@ -1688,8 +1688,16 @@ impl StaticBuilderMethods for Bx<'_, '_> {
     }
 }
 impl<'tcx> CoverageInfoBuilderMethods<'tcx> for Bx<'_, 'tcx> {
+    #[cfg(not(feature = "native-only"))]
     fn add_coverage(&mut self, _: Instance<'tcx>, _: &CoverageKind) {
         self.refuse("coverage");
+    }
+    #[cfg(feature = "native-only")]
+    fn add_coverage(&mut self, instance: Instance<'tcx>, kind: &CoverageKind) {
+        if let Some((symbol, index)) = crate::coverage::counter(self.cx, instance, kind) {
+            let ptr = self.step(Val::sym(symbol), i64::from(index) * 8);
+            self.atomic_rmw(AtomicRmwBinOp::AtomicAdd, ptr, Val::bits(T::I64, 1), AtomicOrdering::Relaxed, false);
+        }
     }
 }
 impl<'tcx> AsmBuilderMethods<'tcx> for Bx<'_, 'tcx> {

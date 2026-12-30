@@ -60,6 +60,7 @@ pub struct Data {
     pub section: Option<Box<str>>,
     /// The linker must keep it. (`#[used(compiler)]` needs nothing here, because we drop no variables.)
     pub kept: bool,
+    pub coverage: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +156,8 @@ pub struct Cx<'tcx> {
     pub unit: &'tcx CodegenUnit<'tcx>,
     #[cfg(feature = "native-only")]
     target_needs: u32,
+    #[cfg(feature = "native-only")]
+    pub counters: RefCell<FxHashMap<Instance<'tcx>, u32>>,
     pub shapes: RefCell<FxIndexSet<Shape>>,
     pub sigs: RefCell<FxIndexSet<Signature>>,
     pub sig_of: RefCell<FxHashMap<*const (), u32>>,
@@ -252,6 +255,8 @@ impl<'tcx> Cx<'tcx> {
             unit,
             #[cfg(feature = "native-only")]
             target_needs: tcx.sess.internal_target_features.iter().fold(0, |n, f| n | crate::vectors::needs(f.as_str())),
+            #[cfg(feature = "native-only")]
+            counters: RefCell::default(),
             shapes: Default::default(),
             sigs: Default::default(),
             sig_of: RefCell::new(FxHashMap::with_capacity_and_hasher(count, Default::default())),
@@ -441,7 +446,7 @@ impl<'tcx> Cx<'tcx> {
         }
         self.add_symbol(Named { name: name.into(), kind, linkage: None, weak: false, data: None })
     }
-    fn private_data(&self, d: Data) -> u32 {
+    pub(crate) fn private_data(&self, d: Data) -> u32 {
         let name = format!(".Lanon.{}", self.symbols.borrow().len());
         self.add_symbol(Named { name, kind: Kind::Data, linkage: Some((Linkage::Internal, Visibility::Default)), weak: false, data: Some(d) })
     }
@@ -459,7 +464,7 @@ impl<'tcx> Cx<'tcx> {
         if let Some(linkage) = attrs.import_linkage {
             // The static then holds the address of the symbol, or null if a weak one does not exist.
             self.symbols.borrow_mut()[s as usize].weak = linkage == Linkage::ExternalWeak;
-            s = self.private_data(Data { bytes: vec![0; 8], places: vec![(0, s, 0)], align: 8, mutable: false, section: attrs.link_section.map(|s| s.as_str().into()), kept: false });
+            s = self.private_data(Data { bytes: vec![0; 8], places: vec![(0, s, 0)], align: 8, mutable: false, section: attrs.link_section.map(|s| s.as_str().into()), kept: false, coverage: false });
         }
         self.statics.borrow_mut().insert(def, s);
         s
@@ -479,7 +484,7 @@ impl<'tcx> Cx<'tcx> {
                 Err(base) => bytes[at..at + 8].copy_from_slice(&base.wrapping_add(add).to_le_bytes()),
             }
         }
-        Data { bytes, places, align: a.align.bytes(), mutable: a.mutability.is_mut(), section: None, kept: false }
+        Data { bytes, places, align: a.align.bytes(), mutable: a.mutability.is_mut(), section: None, kept: false, coverage: false }
     }
     /// Symbol and offset of an allocation, or the number that stands for its address.
     fn allocation(&self, id: rustc_middle::mir::interpret::AllocId) -> Result<(u32, i64), u64> {
@@ -1137,7 +1142,7 @@ impl<'tcx> ConstCodegenMethods for Cx<'tcx> {
         }
     }
     fn const_str(&self, s: &str) -> (Val, Val) {
-        let d = self.private_data(Data { bytes: s.as_bytes().to_vec(), places: vec![], align: 1, mutable: false, section: None, kept: false });
+        let d = self.private_data(Data { bytes: s.as_bytes().to_vec(), places: vec![], align: 1, mutable: false, section: None, kept: false, coverage: false });
         (Val::sym(d), self.const_usize(s.len() as u64))
     }
     fn const_struct(&self, v: &[Val], packed: bool) -> Val {

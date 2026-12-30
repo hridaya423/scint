@@ -31,6 +31,8 @@ pub enum Kind {
     GotTpOff = 22,
     /// Thread-local in the program itself: an offset from fs.
     TpOff32 = 23,
+    #[cfg(target_os = "linux")]
+    Pc64 = 24,
     Abs32 = 10,
     /// An address from the GOT that the linker may shorten; the second one for instructions with a REX prefix.
     GotPcRelX = 41,
@@ -447,6 +449,28 @@ impl Object {
         let n = self.section(n, kind, if writable { ALLOC | WRITE } else { ALLOC }, align as u64, bytes, rels);
         self.define(sym, 1, n, bytes.len() as u64);
         Section(n)
+    }
+    /// Profile counters are writable. Source maps only need to exist in the file.
+    #[cfg(target_os = "linux")]
+    pub fn coverage(&mut self, sym: Sym, name: &str, section: &str, bytes: &[u8], rels: &mut [Rel]) -> Result<Section, String> {
+        let (writable, align) = match section {
+            "__llvm_prf_cnts" => (true, 8),
+            "__llvm_prf_data" => {
+                // Each address is relative to the start of its profile record.
+                for r in rels.iter_mut() {
+                    r.kind = Kind::Pc64;
+                }
+                (true, 8)
+            }
+            "__llvm_prf_names" => (false, 1),
+            "__llvm_covmap" | "__llvm_covfun" => (false, 8),
+            _ => return Err(format!("unknown profile section {section}")),
+        };
+        let s = self.data_in(sym, name, section, writable, align, bytes, rels);
+        if matches!(section, "__llvm_covmap" | "__llvm_covfun") {
+            self.heads[s.0 as usize].flags &= !ALLOC;
+        }
+        Ok(s)
     }
     /// The linker must not drop it even if nobody refers to it.
     pub fn keep(&mut self, s: Section) {

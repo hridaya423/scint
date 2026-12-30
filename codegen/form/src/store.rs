@@ -48,6 +48,8 @@ pub const NO_BUILTINS: u16 = 1024;
 pub const RAW: u16 = 2048;
 /// Referenced by this unit's assembly. Local again once the objects have been combined.
 pub const ASM_LOCAL: u16 = 4096;
+/// A compiler-generated profile or coverage section, including counter-relative references.
+pub const COVERAGE: u16 = 8192;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Symbol<'a> {

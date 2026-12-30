@@ -44,6 +44,8 @@ mod lto;
 #[cfg(feature = "native-only")]
 mod native;
 #[cfg(feature = "native-only")]
+mod coverage;
+#[cfg(feature = "native-only")]
 mod parallel;
 mod vectors;
 mod same;
@@ -163,7 +165,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         #[cfg(not(feature = "native-only"))]
         (c.target_cpu.is_some() || !c.target_feature.is_empty(), "whole crate: target-cpu or target-feature"),
         (!c.llvm_args.is_empty() || !c.passes.is_empty() || c.code_model.is_some(), "whole crate: options for LLVM"),
-        (c.instrument_coverage != InstrumentCoverage::No || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
+        ((!cfg!(feature = "native-only") && c.instrument_coverage != InstrumentCoverage::No) || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
         (z.sanitizer != Default::default(), "whole crate: a sanitizer"),
         (o.debuginfo == rustc_session::config::DebugInfo::LineDirectivesOnly, "whole crate: debug info of line directives only"),
         // A final LTO step may optimize a library built at opt-level 0.
@@ -241,7 +243,8 @@ fn partition(p: &mut Providers) {
     STOCK.get_or_init(|| p.queries.collect_and_partition_mono_items);
     p.queries.collect_and_partition_mono_items = |tcx, ()| {
         let units = STOCK.get().unwrap()(tcx, ());
-        if all_llvm(&tcx.sess.opts, tcx.crate_types()).is_some() || dumps() || form::switch_os("FILL_WHOLE").is_some() {
+        // Coverage puts unused functions in one specific archive member.
+        if tcx.sess.instrument_coverage() || all_llvm(&tcx.sess.opts, tcx.crate_types()).is_some() || dumps() || form::switch_os("FILL_WHOLE").is_some() {
             return units;
         }
         let all = quiet("splitting", || split::split(tcx, units)).unwrap_or_else(|why| {
@@ -559,6 +562,10 @@ fn finish_unit<'tcx>(cx: Cx<'tcx>) -> Unit {
     let (tcx, unit, name) = (cx.tcx, cx.unit, cx.unit.name());
     maybe_create_entry_wrapper::<Bx<'_, '_>>(&cx, unit);
     cx.finish();
+    #[cfg(feature = "native-only")]
+    if tcx.sess.instrument_coverage() {
+        coverage::finish(&cx);
+    }
     cx.finish_types();
     let used = cx.used.take();
     // Resolve rustc symbols before moving the unit to a worker without session globals.

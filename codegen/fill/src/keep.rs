@@ -33,7 +33,7 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
             flags |= on(unit.assembly.local.iter().any(|s| s == name), store::ASM_LOCAL);
         }
         flags |= on(n.weak, store::WEAK);
-        flags |= n.data.as_ref().map_or(0, |d| on(d.mutable, store::MUTABLE) | on(d.kept, store::USED));
+        flags |= n.data.as_ref().map_or(0, |d| on(d.mutable, store::MUTABLE) | on(d.kept, store::USED) | on(d.coverage, store::COVERAGE));
         flags |= f.map_or(0, |f| match f.wish {
             Wish::None => 0,
             Wish::Hint => store::INLINE,
@@ -125,8 +125,17 @@ pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
             u.functions.push(Function { sym: k as u32, align: s.align, section: s.section.map(Into::into), scope, body: Ok(body), wish });
         } else if s.home == Home::Form {
             let mut d = p.data(id)?;
+            // A downstream crate can inline a function unused in its own crate.
+            // llvm-cov keeps the first multi-region record, even if it is a stub.
+            if has(store::COVERAGE) && d.section == "__llvm_covfun" && !s.name.ends_with('u')
+                && let Some(used) = p.find(&format!("{}u", s.name))
+                && p.symbol(used)?.flags & store::COVERAGE != 0
+            {
+                u.symbols.push(n);
+                continue;
+            }
             d.places.iter_mut().for_each(|x| x.1 = new[x.1 as usize]);
-            n.data = Some(cx::Data { bytes: d.bytes, places: d.places, align: s.align as u64, mutable: has(store::MUTABLE), section: (!d.section.is_empty()).then(|| d.section.into_boxed_str()), kept: has(store::USED) });
+            n.data = Some(cx::Data { bytes: d.bytes, places: d.places, align: s.align as u64, mutable: has(store::MUTABLE), section: (!d.section.is_empty()).then(|| d.section.into_boxed_str()), kept: has(store::USED), coverage: has(store::COVERAGE) });
         }
         u.symbols.push(n);
     }
