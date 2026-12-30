@@ -183,6 +183,215 @@ index ecb68f647..649dfc055 100644
      #[cfg(feature = "mimalloc")]
      mimalloc();
 
+diff --git a/compiler/rustc_ast/src/tokenstream.rs b/compiler/rustc_ast/src/tokenstream.rs
+--- a/compiler/rustc_ast/src/tokenstream.rs
++++ b/compiler/rustc_ast/src/tokenstream.rs
+@@ -740,44 +740,38 @@
+     }
+
+     /// Desugar doc comments like `/// foo` in the stream into `#[doc =
+-    /// r"foo"]`. Modifies the `TokenStream` via `Arc::make_mut`, but as little
+-    /// as possible.
++    /// r"foo"]`. Share unchanged subtrees and copy each changed stream once.
+     pub fn desugar_doc_comments(&mut self) {
+-        if let Some(desugared_stream) = desugar_inner(self.clone()) {
+-            *self = desugared_stream;
+-        }
+-
+-        // The return value is `None` if nothing in `stream` changed.
+-        fn desugar_inner(mut stream: TokenStream) -> Option<TokenStream> {
+-            let mut i = 0;
+-            let mut modified = false;
+-            while let Some(tt) = stream.0.get(i) {
+-                match tt {
++        if let Some(desugared) = desugar_inner(self) {
++            *self = desugared;
++        }
++
++        fn desugar_inner(stream: &TokenStream) -> Option<TokenStream> {
++            let mut output = Vec::new();
++            let mut start = 0;
++            for (i, tree) in stream.iter().enumerate() {
++                match tree {
+                     &TokenTree::Token(
+-                        Token { kind: token::DocComment(_, attr_style, data), span },
+-                        _spacing,
++                        Token { kind: token::DocComment(_, style, text), span },
++                        _,
+                     ) => {
+-                        let desugared = desugared_tts(attr_style, data, span);
+-                        let desugared_len = desugared.len();
+-                        Arc::make_mut(&mut stream.0).splice(i..i + 1, desugared);
+-                        modified = true;
+-                        i += desugared_len;
++                        output.extend_from_slice(&stream.0[start..i]);
++                        output.extend(desugared_tts(style, text, span));
+                     }
+-
+-                    &TokenTree::Token(..) => i += 1,
+-
+-                    &TokenTree::Delimited(sp, spacing, delim, ref delim_stream) => {
+-                        if let Some(desugared_delim_stream) = desugar_inner(delim_stream.clone()) {
+-                            let new_tt =
+-                                TokenTree::Delimited(sp, spacing, delim, desugared_delim_stream);
+-                            Arc::make_mut(&mut stream.0)[i] = new_tt;
+-                            modified = true;
+-                        }
+-                        i += 1;
++                    &TokenTree::Delimited(span, spacing, delim, ref inner) => {
++                        let Some(tokens) = desugar_inner(inner) else { continue };
++                        output.extend_from_slice(&stream.0[start..i]);
++                        output.push(TokenTree::Delimited(span, spacing, delim, tokens));
+                     }
++                    TokenTree::Token(..) => continue,
+                 }
+-            }
+-            if modified { Some(stream) } else { None }
++                start = i + 1;
++            }
++            if start == 0 {
++                return None;
++            }
++            output.extend_from_slice(&stream.0[start..]);
++            Some(TokenStream::new(output))
+         }
+
+         fn desugared_tts(attr_style: AttrStyle, data: Symbol, span: Span) -> Vec<TokenTree> {
+@@ -1014,6 +1008,30 @@
+     #[inline]
+     pub fn bump_to_end(&mut self) {
+         self.curr.bump_to_end()
++    }
++
++    /// Count the tokens the cursor would yield before the matching closing delimiter.
++    /// Fall back to the iterative cursor on deeply nested input.
++    pub fn remaining_token_count(&self) -> Option<u32> {
++        fn count(trees: &[TokenTree], depth: u8) -> Option<u32> {
++            if depth == 0 {
++                return None;
++            }
++            let mut n = 0u32;
++            for tree in trees {
++                match tree {
++                    TokenTree::Token(..) => n += 1,
++                    TokenTree::Delimited(_, _, delim, inner) => {
++                        if !delim.skip() {
++                            n += 2;
++                        }
++                        n += count(&inner.0, depth - 1)?;
++                    }
++                }
++            }
++            Some(n)
++        }
++        count(&self.curr.stream.0[self.curr.next_idx..], 32)
+     }
+
+     /// Note: the outermost stream has depth of 0.
+diff --git a/compiler/rustc_parse/src/parser/mod.rs b/compiler/rustc_parse/src/parser/mod.rs
+--- a/compiler/rustc_parse/src/parser/mod.rs
++++ b/compiler/rustc_parse/src/parser/mod.rs
+@@ -1413,6 +1413,16 @@
+                 self.token_cursor.bump_to_end();
+                 self.bump();
+                 debug_assert_eq!(self.token_cursor.depth(), target_depth);
++            } else if let TokenTree::Delimited(span, _, _, _) = &tree
++                && !span.close.is_dummy()
++                && let Some(count) = self.token_cursor.remaining_token_count()
++            {
++                // Lazy capture replays its original cursor using this count. A dummy
++                // closer needs the previous token's span, so keep that case below.
++                self.num_bump_calls += count;
++                self.token_cursor.bump_to_end();
++                self.bump();
++                debug_assert_eq!(self.token_cursor.depth(), target_depth);
+             } else {
+                 loop {
+                     // Advance one token at a time, so `TokenCursor::next_and_bump()`
+diff --git a/compiler/rustc_resolve/src/diagnostics/impls.rs b/compiler/rustc_resolve/src/diagnostics/impls.rs
+--- a/compiler/rustc_resolve/src/diagnostics/impls.rs
++++ b/compiler/rustc_resolve/src/diagnostics/impls.rs
+@@ -1517,7 +1517,7 @@
+         filter_fn: &impl Fn(Res) -> bool,
+     ) {
+         let ctxt = Macros20NormalizedSyntaxContext::new(sp.ctxt());
+-        self.cm().visit_scopes(scope_set, ps, ctxt, sp, None, |this, scope, use_prelude, _| {
++        self.cm().visit_scopes(scope_set, ps, ctxt, sp, None, None, |this, scope, use_prelude, _| {
+             match scope {
+                 Scope::DeriveHelpers(expn_id) => {
+                     let res = Res::NonMacroAttr(NonMacroAttrKind::DeriveHelper);
+diff --git a/compiler/rustc_resolve/src/ident.rs b/compiler/rustc_resolve/src/ident.rs
+--- a/compiler/rustc_resolve/src/ident.rs
++++ b/compiler/rustc_resolve/src/ident.rs
+@@ -58,6 +58,7 @@
+         mut ctxt: Macros20NormalizedSyntaxContext,
+         orig_ident_span: Span,
+         derive_fallback_lint_id: Option<NodeId>,
++        macro_rules_name: Option<Symbol>,
+         mut visitor: impl FnMut(
+             CmResolver<'_, 'ra, 'tcx>,
+             Scope<'ra>,
+@@ -138,20 +139,26 @@
+                 }
+                 Scope::DeriveHelpersCompat => true,
+                 Scope::MacroRules(macro_rules_scope) => {
+-                    // Use "path compression" on `macro_rules` scope chains. This is an optimization
+-                    // used to avoid long scope chains, see the comments on `MacroRulesScopeRef`.
+-                    // As another consequence of this optimization visitors never observe invocation
+-                    // scopes for macros that were already expanded.
+-                    // We need to lock this scope, such that the compression is always final.
+-                    let mut write_scope = macro_rules_scope.write();
+-                    let mut scope = *write_scope;
+-                    while let MacroRulesScope::Invocation(invoc_id) = scope {
+-                        if let Some(next) = self.output_macro_rules_scopes.get(&invoc_id) {
+-                            scope = *next.borrow();
+-                            *write_scope = scope;
+-                        } else {
+-                            break;
+-                        }
++                    // Only invocations can change. Once expanded, compress the chain under
++                    // the write lock so no visitor observes a stale invocation.
++                    let mut current = *macro_rules_scope.read();
++                    if let MacroRulesScope::Invocation(_) = current {
++                        let mut write_scope = macro_rules_scope.write();
++                        current = *write_scope;
++                        while let MacroRulesScope::Invocation(id) = current
++                            && let Some(next) = self.output_macro_rules_scopes.get(&id)
++                        {
++                            current = *next.borrow();
++                            *write_scope = current;
++                        }
++                    }
++                    // Diagnostic walks enumerate all definitions. A lookup cannot observe a
++                    // definition with a different name, even after hygiene adjustment.
++                    if let MacroRulesScope::Def(def) = current
++                        && macro_rules_name.is_some_and(|name| name != def.ident.name)
++                    {
++                        scope = Scope::MacroRules(def.parent_macro_rules_scope);
++                        continue;
+                     }
+                     true
+                 }
+@@ -458,6 +465,7 @@
+             ident.ctxt,
+             orig_ident_span,
+             derive_fallback_lint_id,
++            Some(ident.name),
+             |mut this, scope, use_prelude, ctxt| {
+                 let ident = IdentKey { name: ident.name, ctxt };
+                 let res = match this.reborrow().resolve_ident_in_scope(
+diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
+--- a/compiler/rustc_resolve/src/lib.rs
++++ b/compiler/rustc_resolve/src/lib.rs
+@@ -2201,7 +2201,7 @@
+
+         let scope_set = ScopeSet::All(TypeNS);
+         let cmr = self.cm_mut();
+-        cmr.visit_scopes(scope_set, parent_scope, ctxt, sp, None, |mut this, scope, _, _| {
++        cmr.visit_scopes(scope_set, parent_scope, ctxt, sp, None, None, |mut this, scope, _, _| {
+             match scope {
+                 Scope::ModuleNonGlobs(module, _) => {
+                     this.get_mut().traits_in_module(module, assoc_item, &mut found_traits);
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
 index 45f96cd61..cfa3514b7 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
