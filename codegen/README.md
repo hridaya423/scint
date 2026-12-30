@@ -56,6 +56,10 @@ The second pass uses stage one's Cargo and compiler. Each pass copies the seed's
 linker. The package still requires a system C toolchain and the native libraries
 that Cargo links against. Check dynamic dependencies with `ldd -r` on the intended host.
 
+Add `--mimalloc` to build the compiler with the bundled mimalloc allocator.
+This requires CMake on the build host. The default is jemalloc. The choice
+affects rustc itself and leaves the allocator in user programs alone.
+
 For a faster stage one compiler, run `bash "$dist/get-bolt.sh" bolt` and add
 `--bolt bolt` to the stage one build command. This profiles the driver on
 mini-redis, Serde and heapless, then reorders it before Cargo is built. Use a

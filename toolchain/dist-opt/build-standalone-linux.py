@@ -122,11 +122,13 @@ def cargo_cmd(bootstrap):
     return [bootstrap / "bin/cargo"] if bootstrap else ["cargo", "+" + VERSION]
 
 
-def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None):
+def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None, mimalloc=False):
     flags = "--cap-lints=allow -Zunstable-options -Zbinary-dep-depinfo -Cforce-frame-pointers=no -Cprefer-dynamic=no"
     identity = hashlib.sha256(RUST.encode() + key.encode() + PATCH.read_bytes() + Path(__file__).read_bytes())
     if native_std:
         identity.update(b"native-std")
+    allocator = "mimalloc" if mimalloc else "jemalloc"
+    identity.update(allocator.encode())
     if bootstrap:
         identity.update(output(bootstrap / "bin/rustc", "-vV").encode())
     if thin_lto:
@@ -167,7 +169,7 @@ def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=
         "-p",
         "rustc-main",
         "--features",
-        "rustc-main/jemalloc,rustc-main/max_level_info",
+        f"rustc-main/{allocator},rustc-main/max_level_info",
     ]
     if not profile.startswith("-Cprofile-generate"):
         args.extend(["-p", "rustdoc-tool", "--features", "rustdoc-tool/max_level_info"])
@@ -331,10 +333,13 @@ def main():
     parser.add_argument("--native-std", action="store_true", help="Build the standard library with Scint")
     parser.add_argument("--self-host", action="store_true", help="Use a standalone Scint package to rebuild all Rust tools and std")
     parser.add_argument("--thin-lto", action="store_true", help="Optimize across compiler crates at link time")
+    parser.add_argument("--mimalloc", action="store_true", help="Build rustc with the bundled mimalloc allocator (requires CMake)")
     parser.add_argument("--bolt", type=Path, metavar="DIR", help="Profile and reorder the driver with a BOLT installation")
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     parser.add_argument("-j", "--jobs", type=int, default=cpus)
     args = parser.parse_args()
+    if args.mimalloc and not shutil.which("cmake"):
+        parser.error("--mimalloc requires CMake on PATH")
     if args.self_host and (args.thin_lto or args.pgo):
         parser.error("PGO and compiler dylib LTO require a stock bootstrap compiler")
     if args.self_host and args.bolt:
@@ -371,7 +376,7 @@ def main():
     key = generator(rust)
     run("git", "-C", rust, "apply", PATCH)
     native_std = args.native_std or args.self_host
-    options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap, bolt=args.bolt)
+    options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap, bolt=args.bolt, mimalloc=args.mimalloc)
     profile = train(rust, base, key, args.jobs, **options) if args.pgo else ""
     build = compiler(rust, work / "build-driver", key, args.jobs, profile, **options)
     with tempfile.TemporaryDirectory(dir=work) as probe:
