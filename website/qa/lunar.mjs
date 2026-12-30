@@ -23,6 +23,18 @@ try{
     assert.equal(await p.locator('video').evaluate(v=>v.currentTime),0)
     const shot=name=>section.screenshot({path:out+mode+'-'+name+'.png'})
     await p.waitForTimeout(2900)
+    const blueRim=await p.locator('.landscape').evaluate(c=>{
+      const {width:w,height:h}=c,ctx=c.getContext('2d')
+      const pixels=ctx.getImageData(0,Math.floor(.59*h),w,Math.ceil(.23*h)).data
+      let blue=0
+      for(let x=0;x<w;x++)for(let i=4*x;i<pixels.length;i+=4*w){
+        if(!pixels[i+3])continue
+        if(pixels[i+2]-pixels[i]>24)blue++
+        break
+      }
+      return blue/w
+    })
+    assert.ok(blueRim<.02,'Blue outline along the lunar horizon')
     const sample=await shot('wave')
     await p.waitForTimeout(620)
     const later=await shot('wave-later')

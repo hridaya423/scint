@@ -183,19 +183,20 @@ try {
       await shot('runtime','#results')
     }
     if(i===14 || i===15){
-      const label=i===14 ? 'Whole-build memory' : 'Memory · huge pages off'
+      const label=i===14 ? 'Whole-build memory' : 'Memory · default Scint'
       assert.equal(await menu.locator('option:checked').innerText(),label)
       const view=page.locator('#result-'+i)
       assert.match(await view.locator('caption').innerText(),/Cargo.*PSS/)
-      const expected=Object.keys(commands.release).map(project=>['stock',i===14?'scint':'no-thp'].map(tool=>{
+      const expected=Object.keys(commands.release).map(project=>['stock',i===14?'no-thp':'scint'].map(tool=>{
         const sample=traces.filter(row=>row.project===project && row.tool===tool)
         return (median(sample.map(row=>row.group_kib))/1024).toFixed(2)
       }))
       const values=await view.locator('tbody tr').evaluateAll(rows=>
         rows.map(r=>[r.cells[2].textContent,r.cells[3].textContent]))
       assert.deepEqual(values,expected)
-      if(i===15) assert.match(await view.innerText(),/MIMALLOC_ALLOW_THP=0/)
-      await shot(i===14 ? 'memory' : 'memory-thp-off','#results')
+      if(i===14) assert.match(await view.innerText(),/MIMALLOC_ALLOW_THP=0.*3\.7% less peak RAM.*5\.5% more time/)
+      else assert.match(await view.innerText(),/default settings.*29\.1% more peak RAM/)
+      await shot(i===14 ? 'memory-thp-off' : 'memory','#results')
     }
     if(i===16) await shot('forge','#results')
   }
@@ -246,7 +247,7 @@ try {
         await menu.selectOption({index:i})
         assert.ok(await page.locator('#results').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
         if(i===12) await shot('runtime-'+width,'#results')
-        if(i===15) await shot('memory-thp-off-'+width,'#results')
+        if(i===14) await shot('memory-thp-off-'+width,'#results')
       }
       await menu.selectOption({index:0})
     }

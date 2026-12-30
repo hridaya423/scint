@@ -122,10 +122,9 @@ function soil(ctx,w,h,pole) {
       const begin=z?min(out,previous[x]+1):out
       for(let j=max(0,begin);j<=out;j++){
         const k=(j*w+x)*4
-        const rim=z<8?1-z/8:0
-        data[k]=light*.984+rim*55
-        data[k+1]=light*.992+rim*88
-        data[k+2]=light*1.034+2+rim*177
+        data[k]=light*.984
+        data[k+1]=light*.992
+        data[k+2]=light*1.034+2
         data[k+3]=255
       }
       previous[x]=out

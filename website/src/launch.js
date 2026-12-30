@@ -109,7 +109,32 @@
    timeout=setTimeout(finish,limit)
    film.play().catch(()=>{if(!signal.aborted)finish()})
  }
- for(const pre of document.querySelectorAll('.instructions pre')){
+ const steps=document.querySelector('.instructions')
+ const footer=document.querySelector('footer')
+ const root=inline?document.querySelector('main'):document.scrollingElement
+ let gap=null, limit
+ const release=()=>{
+   gap=null
+   anchor.disconnect()
+ }
+ const anchor=new ResizeObserver(()=>{
+   const top=Math.min(root.scrollHeight-root.clientHeight-gap,limit)
+   root.scrollTo({top,behavior:'instant'})
+ })
+ steps.addEventListener('click',e=>{
+   if(!e.target.closest('summary') || gap!==null)return
+   const remaining=root.scrollHeight-root.clientHeight-root.scrollTop
+   if(remaining>=footer.offsetHeight)return
+   // Stop at the first summary if a short viewport cannot fit the whole answer.
+   const edge=inline?root.getBoundingClientRect().top:0
+   limit=root.scrollTop+Math.max(0,steps.querySelector('summary').getBoundingClientRect().top-edge-12)
+   gap=Math.max(0,remaining)
+   anchor.observe(steps)
+ })
+ for(const event of ['wheel','touchmove','pointerdown','keydown','resize']){
+   addEventListener(event,release,{passive:true})
+ }
+ for(const pre of steps.querySelectorAll('pre')){
    if(!navigator.clipboard)break
    const code=pre.textContent
    const button=document.createElement('button')

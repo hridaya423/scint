@@ -77,13 +77,13 @@ export function results({ commands, programs, forge, resources, memory, median }
   const timeCost = change(projects.map(label =>
     measure(timings, label, 'no-thp', 'ns') / measure(timings, label, 'scint', 'ns')
   ))
-  for (const [tool, name] of [['scint', 'Whole-build memory'], ['no-thp', 'Memory · huge pages off']]) {
+  for (const [tool, name] of [['no-thp', 'Whole-build memory'], ['scint', 'Memory · default Scint']]) {
     const samples = projects.map(label => ({
       label, stock: measure(traces, label, 'stock', 'group_kib') / 1024,
       scint: measure(traces, label, tool, 'group_kib') / 1024
     }))
     const setting = tool === 'scint' ? 'At default settings, Scint' : 'With <code>MIMALLOC_ALLOW_THP=0</code>, Scint'
-    const cost = tool === 'scint' ? '' : ` With transparent huge pages off, the same builds took ${percent(timeCost)} time than with default Scint.`
+    const cost = tool === 'scint' ? '' : ` These builds took ${percent(timeCost)} time than default Scint. This setting turns off transparent huge pages for the allocator.`
     panel('Build memory', name, 'MiB',
       'We sampled Cargo and its child processes together, splitting shared memory proportionally (PSS). Each row shows the median peak of six clean release builds. Each project has equal weight in the geometric mean.',
       samples.map(s => row(s.label, 'MiB', s)),
