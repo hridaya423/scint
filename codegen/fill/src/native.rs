@@ -63,7 +63,8 @@ impl CodegenBackend for Fill {
         }
         CodegenBackendInit {
             fallback_intrinsics: vec![rustc_span::sym::type_id_eq],
-            thin_lto_supported: lto::wanted(&sess.opts, &sess.opts.crate_types) && sess.opts.cg.lto == LtoCli::Thin,
+            thin_lto_supported: sess.opts.cg.lto == LtoCli::Thin
+                && (lto::wanted(&sess.opts, &sess.opts.crate_types) || lto::embed(&sess.opts, &sess.opts.crate_types)),
             ..Default::default()
         }
     }

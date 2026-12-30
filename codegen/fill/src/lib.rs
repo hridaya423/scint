@@ -114,6 +114,8 @@ pub struct Unit {
     pub debug: Option<(u8, [String; 3])>,
     #[cfg(feature = "native-only")]
     pub dwarf: Option<std::sync::Arc<object::Split>>,
+    #[cfg(feature = "native-only")]
+    pub embedded: Option<Vec<u8>>,
     #[cfg(windows)]
     pub checksums: object::Checksums,
     /// Why LLVM has to make it.
@@ -158,9 +160,10 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
     let z = &o.unstable_opts;
     let formats = |t: &OutputType| matches!(t, OutputType::Assembly | OutputType::Bitcode | OutputType::LlvmAssembly | OutputType::ThinLinkBitcode);
     let lto = lto::wanted(o, types);
+    let embed = lto::embed(o, types);
     let reasons = [
-        (!lto && (!matches!(c.lto, LtoCli::Unspecified | LtoCli::No) || c.linker_plugin_lto.enabled()), "whole crate: LTO"),
-        (!lto && c.embed_bitcode && types.contains(&CrateType::Rlib), "whole crate: a library with bitcode"),
+        (!lto && !embed && (!matches!(c.lto, LtoCli::Unspecified | LtoCli::No) || c.linker_plugin_lto.enabled()), "whole crate: LTO"),
+        (!lto && !embed && c.embed_bitcode && types.contains(&CrateType::Rlib), "whole crate: a library with bitcode"),
         (o.output_types.keys().any(formats) || c.save_temps, "whole crate: assembly or bitcode asked for"),
         #[cfg(not(feature = "native-only"))]
         (c.target_cpu.is_some() || !c.target_feature.is_empty(), "whole crate: target-cpu or target-feature"),
@@ -497,7 +500,7 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
     #[cfg(not(feature = "native-only"))]
     let save = lto::part() != lto::Part::None;
     #[cfg(feature = "native-only")]
-    let save = lto::wanted(&tcx.sess.opts, tcx.crate_types()) && {
+    let save = (lto::wanted(&tcx.sess.opts, tcx.crate_types()) || lto::embed(&tcx.sess.opts, tcx.crate_types())) && {
         // rustc_codegen_ssa::back::link::ignored_for_lto links these crates as machine code.
         tcx.sess.target.no_builtins
             || tcx.crate_types() != [CrateType::Rlib]
@@ -507,7 +510,12 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
         if let Some(why) = &unit.refused {
             return Err(why.clone());
         }
-        return quiet("the form for LTO", || keep::keep(&unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))?.map(Module::Form);
+        let form = quiet("the form for LTO", || keep::keep(&unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))??;
+        if !lto::embed(&tcx.sess.opts, tcx.crate_types()) {
+            return Ok(Module::Form(form));
+        }
+        #[cfg(feature = "native-only")]
+        { unit.embedded = Some(form); }
     }
     #[cfg(feature = "native-only")]
     {
@@ -588,6 +596,8 @@ fn finish_unit<'tcx>(cx: Cx<'tcx>) -> Unit {
         scripts: cx.scripts.take(),
         #[cfg(feature = "native-only")]
         dwarf: None,
+        #[cfg(feature = "native-only")]
+        embedded: None,
         #[cfg(windows)]
         checksums: cx.checksums.take(),
         debug: (tcx.sess.opts.debuginfo != rustc_session::config::DebugInfo::None).then(|| {

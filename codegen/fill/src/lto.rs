@@ -20,6 +20,12 @@ use {
 
 pub const SECTION: &str = ".scint.form";
 
+/// rustc defaults to dual-use rlibs. Cargo normally asks for code or LTO input alone.
+pub fn embed(o: &Options, types: &[CrateType]) -> bool {
+    cfg!(feature = "native-only") && types == [CrateType::Rlib]
+        && o.cg.embed_bitcode && !o.cg.linker_plugin_lto.enabled()
+}
+
 /// Whether this compile could take part: a library that only LTO will read, or a program whose own compile does LTO.
 pub fn wanted(o: &Options, types: &[CrateType]) -> bool {
     if cfg!(target_os = "windows") || o.target_triple.tuple() == "aarch64-apple-darwin" {

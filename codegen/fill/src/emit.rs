@@ -87,6 +87,8 @@ pub(crate) trait Writer {
     where Self: Sized;
     #[cfg(feature = "native-only")]
     fn split(&mut self, output: Arc<object::Split>);
+    #[cfg(feature = "native-only")]
+    fn embed(&mut self, bytes: &[u8]);
     #[cfg(windows)]
     fn set_checksums(&mut self, checksums: object::Checksums);
     fn set_personality(&mut self, sym: Self::Sym, name: &str) -> Result<(), String>;
@@ -290,6 +292,10 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     }
     let dbg_opt = unit.debug.as_ref().map(|(v, d)| (*v, [d[0].as_str(), d[1].as_str(), d[2].as_str()]));
     let mut o = <B::Out as Writer>::new(dbg_opt)?;
+    #[cfg(feature = "native-only")]
+    if let Some(bytes) = &unit.embedded {
+        o.embed(bytes);
+    }
     #[cfg(feature = "native-only")]
     if let Some(output) = dwarf {
         o.split(output);

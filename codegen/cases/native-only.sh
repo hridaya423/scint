@@ -123,6 +123,22 @@ native --edition 2024 -Ccodegen-units=8 -Cdebuginfo=2 section.rs -o section
 ./section
 objcopy --dump-section .scint.mark=actual section
 printf 'SCNT_OK!' | cmp - actual
+native --edition 2024 --crate-type rlib --crate-name l -O "$cases/shipped/lib.rs" -o libdual.rlib
+objdump -h libdual.rlib >sections
+grep -q '[.]text' sections
+grep -q '[.]scint[.]form' sections
+for mode in off fat thin; do
+    native --edition 2024 -O -Clto="$mode" --extern l=libdual.rlib "$cases/shipped/main.rs" -o dual
+    test "$(./dual)" = "42 [1, 4, 9]"
+    objdump -h dual >sections
+    if grep -q '[.]scint[.]form' sections; then exit 1; fi
+done
+for mode in yes thin fat; do
+    native --edition 2024 --crate-type rlib --crate-name l -O -Clto="$mode" "$cases/shipped/lib.rs" -o libdual.rlib 2>diagnostics
+    test ! -s diagnostics
+    native --edition 2024 -O -Clto="$mode" --extern l=libdual.rlib "$cases/shipped/main.rs" -o dual
+    test "$(./dual)" = "42 [1, 4, 9]"
+done
 native --edition 2024 --crate-type rlib --crate-name l -O -Clinker-plugin-lto -Cdebuginfo=1 "$cases/shipped/lib.rs" -o libl.rlib
 objdump -h libl.rlib >sections
 grep -q '[.]scint[.]form' sections

@@ -450,6 +450,13 @@ impl Object {
         self.define(sym, 1, n, bytes.len() as u64);
         Section(n)
     }
+    /// Keep compiler data in an rlib and tell the final linker to discard it.
+    #[cfg(target_os = "linux")]
+    pub fn excluded(&mut self, section: &str, bytes: &[u8]) {
+        const SHF_EXCLUDE: u64 = 0x8000_0000;
+        let name = self.name(&[".rela", section]);
+        self.section(name, PROGBITS, SHF_EXCLUDE, 1, bytes, &[]);
+    }
     /// Profile counters are writable. Source maps only need to exist in the file.
     #[cfg(target_os = "linux")]
     pub fn coverage(&mut self, sym: Sym, name: &str, section: &str, bytes: &[u8], rels: &mut [Rel]) -> Result<Section, String> {

@@ -107,6 +107,10 @@ impl Backend for X86 {
 
 impl Writer for Object {
     #[cfg(feature = "native-only")]
+    fn embed(&mut self, bytes: &[u8]) {
+        self.excluded(crate::lto::SECTION, bytes);
+    }
+    #[cfg(feature = "native-only")]
     fn split(&mut self, output: std::sync::Arc<object::Split>) {
         Object::split(self, output);
     }
