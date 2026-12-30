@@ -52,8 +52,10 @@ python3 codegen/cases/coverage.py /path/to/standalone
 ```
 
 With `--mimalloc`, the standalone Linux compiler asks the kernel for
-transparent huge pages. This reduces page faults at the cost of higher peak
-memory usage. Set `MIMALLOC_ALLOW_THP=0` to disable the request.
+transparent huge pages. Allocations larger than 2 MiB bypass mimalloc's
+arenas by default. This limit applies to individual allocations inside the
+compiler. Set `MIMALLOC_ARENA_MAX_OBJECT_SIZE=2GiB` to restore the previous
+limit or `MIMALLOC_ALLOW_THP=0` to turn off huge page requests.
 
 With full debug info, the standalone compiler records where optimized variables
 live in general-purpose registers within a basic block. GDB may show a variable

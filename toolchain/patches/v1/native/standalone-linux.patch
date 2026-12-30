@@ -182,12 +182,13 @@ diff --git a/compiler/rustc/build.rs b/compiler/rustc/build.rs
      #[cfg(feature = "mimalloc")]
      mimalloc();
 
-@@ -25,7 +26,7 @@ fn mimalloc() {
+@@ -25,7 +26,8 @@ fn mimalloc() {
          .profile("Release")
          // Keep Rust's target baseline instead of requiring ARMv8.1 atomics.
          .define("MI_OPT_ARCH", "OFF")
 -        .define("MI_ALLOW_THP", "OFF")
 +        .define("MI_ALLOW_THP", "FULL")
++        .cflag("-DMI_DEFAULT_ARENA_MAX_OBJECT_SIZE=2048") // KiB
          .define("MI_BUILD_SHARED", "OFF")
          .define("MI_BUILD_OBJECT", "OFF")
          .define("MI_BUILD_TESTS", "OFF")

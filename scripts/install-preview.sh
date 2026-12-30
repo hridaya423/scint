@@ -11,24 +11,27 @@ set -eu
     name=scint-$version
     package="scint-$version-x86_64-unknown-linux-gnu.tar.gz"
     url="https://github.com/hridaya423/scint/releases/download/v$version/$package"
-    digest='766cb3934c4c93617e383eb35b7c36e35746554d25f996b10582e8737f74697b'
-    manifest='00d16166d0babb098a0d6ea3e93ad1bdee560b8fd1900e19484f844602384a24'
-    previous='6647eee764a2360448aae98c3453aeae7f79bac3c3ebd26b102ce793117cc6b3'
+    digest='70c43ba320480c8998943ae85c98d393309c5ddd66c06d3aa6ad103659341049'
+    manifest='e749706b7c765a473c30909c2a3d4c68c11b7382cecb1f549b6554560a7f9ff5'
     root="${XDG_DATA_HOME:-"$HOME/.local/share"}/scint"
     old="$root/$version-x86_64-unknown-linux-gnu"
-    dest="$old-cd621c13"
+    dest="$old-37763b0b"
     rustup_home=$(rustup show home)
     link="$rustup_home/toolchains/$name"
 
     # Only switch a rustup link created by this installer. Keep the original files for rollback.
+    matches_install() {
+        [ "$link" -ef "$1/toolchain" ] &&
+            (cd "$1" && printf '%s  FILES.sha256\n' "$2" | sha256sum --quiet -c -)
+    }
     check_link() {
         if [ -e "$link" ] || [ -L "$link" ]; then
-            if [ -L "$link" ] && [ "$link" -ef "$dest/toolchain" ]; then
-                return
+            if [ -L "$link" ]; then
+                [ "$link" -ef "$dest/toolchain" ] && return
+                matches_install "$old-cd621c13" '00d16166d0babb098a0d6ea3e93ad1bdee560b8fd1900e19484f844602384a24' && return
+                matches_install "$old" '6647eee764a2360448aae98c3453aeae7f79bac3c3ebd26b102ce793117cc6b3' && return
             fi
-            [ -L "$link" ] && [ "$link" -ef "$old/toolchain" ] &&
-                (cd "$old" && printf '%s  FILES.sha256\n' "$previous" | sha256sum --quiet -c -) ||
-                fail "Another toolchain already uses $name. Check it with rustup toolchain list -v."
+            fail "Another toolchain already uses $name. Check it with rustup toolchain list -v."
         fi
     }
     verify() (
@@ -62,5 +65,5 @@ set -eu
     if [ ! "$link" -ef "$dest/toolchain" ]; then
         rustup toolchain link "$name" "$dest/toolchain"
     fi
-    printf 'Scint v%s (cd621c13) is ready. Try cargo +%s check in a Rust project.\n' "$version" "$name"
+    printf 'Scint v%s (37763b0b) is ready. Try cargo +%s check in a Rust project.\n' "$version" "$name"
 )

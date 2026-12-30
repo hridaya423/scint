@@ -8,6 +8,7 @@ stock=$(rustc +1.100.0 --print sysroot)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 unset RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+unset MIMALLOC_ALLOW_THP MIMALLOC_ARENA_MAX_OBJECT_SIZE mimalloc_allow_thp mimalloc_arena_max_object_size
 export RUSTUP_HOME="$tmp/rustup" CARGO_HOME="$tmp/cargo" HOME="$tmp/home space"
 export XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" CARGO_TARGET_DIR="$tmp/target"
 export RUSTUP_NO_UPDATE_CHECK=1 RUSTUP_AUTO_INSTALL=0 CARGO_NET_OFFLINE=true
@@ -45,6 +46,7 @@ debug = false
 TOML
 cat >build.rs <<'RS'
 fn main() {
+    assert!(std::env::var_os("MIMALLOC_ARENA_MAX_OBJECT_SIZE").is_none());
     let info = std::process::Command::new(std::env::var_os("RUSTC").unwrap())
         .arg("-vV").output().unwrap();
     let text = std::str::from_utf8(&info.stdout).unwrap();
@@ -63,11 +65,23 @@ grep -q 'Another toolchain' "$tmp/conflict"
 test "$link" -ef "$stock"
 rustup toolchain uninstall "$name"
 if [[ -n "$original" ]]; then
-    echo "6cbdae05cb72bf78e3cb1bfa07a52c83d1ca5aea9fe6c0fc53cdfffc492850e9  $original" | sha256sum -c -
+    case "$(sha256sum <"$original" | cut -d' ' -f1)" in
+        6cbdae05cb72bf78e3cb1bfa07a52c83d1ca5aea9fe6c0fc53cdfffc492850e9)
+            previous=dd3a593ff73c177f4777407993b2d3513e092797 ;;
+        766cb3934c4c93617e383eb35b7c36e35746554d25f996b10582e8737f74697b)
+            old="$old-cd621c13"
+            previous=cd621c132e2c6936d172bdeb8889aa5137befcf0 ;;
+        *) echo "Unknown previous Scint archive" >&2; exit 1 ;;
+    esac
     mkdir -p "$old"
     tar xzf "$original" --strip-components=1 -C "$old"
     rustup toolchain link "$name" "$old/toolchain"
-    check_driver dd3a593ff73c177f4777407993b2d3513e092797
+    check_driver "$previous"
+    mv "$old/FILES.sha256" "$old/manifest"
+    if sh "$installer" >"$tmp/unmanaged" 2>&1; then exit 1; fi
+    grep -q 'Another toolchain' "$tmp/unmanaged"
+    test "$link" -ef "$old/toolchain"
+    mv "$old/manifest" "$old/FILES.sha256"
 fi
 if DOWNLOAD=corrupt sh "$installer" >"$tmp/damaged" 2>&1; then exit 1; fi
 grep -q 'FAILED' "$tmp/damaged"
@@ -77,7 +91,12 @@ else
     test ! -L "$link"
 fi
 sh <"$installer"
-check_driver cd621c132e2c6936d172bdeb8889aa5137befcf0
+check_driver 37763b0bf28a53a74f4a8a9ee4faaacd9944cd1e
+options=$(MIMALLOC_VERBOSE=1 rustc "+$name" -vV 2>&1)
+grep -F "option 'arena_max_object_size': 2048 KiB" <<<"$options"
+grep -F "option 'allow_thp': 2 " <<<"$options"
+options=$(MIMALLOC_VERBOSE=1 MIMALLOC_ARENA_MAX_OBJECT_SIZE=1MiB rustc "+$name" -vV 2>&1)
+grep -F "option 'arena_max_object_size': 1024 KiB" <<<"$options"
 current=$(readlink -f "$link")
 test "$current" != "$old/toolchain"
 DOWNLOAD=offline sh "$installer"
