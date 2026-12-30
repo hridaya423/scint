@@ -1,7 +1,8 @@
 # vars.sh: what gdb says about our programs against stock's, at each line of vars/src/main.rs with STOP: where we are, parameters, locals.
 # Needs gdb. Addresses are left out, and so are hash seeds.
 command -v gdb >/dev/null || { echo "needs gdb: nothing was tested"; exit 1; }
-cd "$(dirname "$0")/vars" || exit 1; t=${KEEP:-$(mktemp -d)}; [ "$KEEP" ] || trap 'rm -rf $t' EXIT; export RUSTUP_TOOLCHAIN=1.100.0; how=$1
+so=$(realpath "${SO:-$(dirname "$0")/../fill/target/release/libfill.so}") || exit 1
+cd "$(dirname "$0")/vars" || exit 1; t=${KEEP:-$(mktemp -d)}; [ "$KEEP" ] || trap 'rm -rf "$t"' EXIT; export RUSTUP_TOOLCHAIN=1.100.0; how=$1
 etc=$(rustc --print sysroot)/lib/rustlib/etc
 cat >$t/script.py <<'P'
 import gdb, sys, functools
@@ -36,7 +37,11 @@ for k in range(60):
     if k == 0: do("info source")
     do("continue")
 P
-(CARGO_TARGET_DIR=$t/l cargo build -q $how 2>$t/le || cat $t/le) & (LOG=$t/log CARGO_TARGET_DIR=$t/o timeout -k 5 100 bash ../../cargo.sh build -q $how 2>$t/oe || cat $t/oe) & wait
+export CARGO_PROFILE_DEV_DEBUG=2
+CARGO_TARGET_DIR="$t/l" cargo build -q $how || exit 1
+FILL_LOG="$t/log" FILL_CHECK=1 RUSTC_BOOTSTRAP=1 CARGO_ENCODED_RUSTFLAGS="-Zcodegen-backend=$so" \
+  CARGO_TARGET_DIR="$t/o" timeout -k 5 100 cargo build -q $how || exit 1
+awk -F '\t' '$3 != "ours" { exit 1 } { count += $2 } END { if (!count) exit 1 }' "$t/log" || exit 1
 see() {
   PYTHONPATH=$etc timeout -k 5 60 gdb -nx -batch -d $etc -iex "add-auto-load-safe-path $etc" -x $t/script.py $1 >$2.raw 2>&1
   sed -E "s/0x[0-9a-f]+/ADDR/g; s/^(Breakpoint [0-9]+ at).*(: file)/\1\2/; s/k[01]: [0-9]+/SEED/; s#$t/[lo]/#DIR/#; s/( and ends at).*/\1/; /^(Producer|Compiled with)/d; s/warning: \(Internal.*//; /^warning: \(Error: pc/,+1d; s/process [0-9]+/process/" $2.raw >$2
