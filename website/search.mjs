@@ -1,5 +1,6 @@
 import {readFileSync, writeFileSync, copyFileSync} from 'node:fs'
 
+const updated = '2026-12-30'
 const origin = 'https://tryscint.dev'
 const repo = 'https://github.com/hridaya423/scint'
 const release = repo + '/releases/download/v0.1.0'
@@ -91,10 +92,11 @@ export function publishSearch(forge, median) {
     '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre>')[0])+'\n\n    curl -fsSL '+release+'/install.sh | sh\n    cargo +scint-0.1.0 check']
   for(const [path,name,description,article] of guides) {
     const url = origin+path
-    const page = story.replace(/<article>[^]*?<\/article>/,()=>article)
+    const page = story.replace(/<article>[^]*?<\/article>/,()=>article.replace('</article>',
+      `<p class="topic">Updated <time datetime="${updated}">${new Date(updated).toLocaleDateString('en-GB',{dateStyle:'long',timeZone:'UTC'})}</time></p></article>`))
     const headline = text(article.match(/<h1>(.*?)<\/h1>/)[1])
     write(path.slice(1)+'.html',document(page,path,name+' · Scint',description,[
-      {'@type':'TechArticle',headline,description,url,mainEntityOfPage:url,author:publisher,publisher,image:origin+'/social.png'},
+      {'@type':'TechArticle',headline,description,url,dateModified:updated,mainEntityOfPage:url,author:publisher,publisher,image:origin+'/social.png'},
       {'@type':'BreadcrumbList',itemListElement:['Scint',headline].map((label,i)=>({'@type':'ListItem',position:i+1,name:label,item:i?url:origin+'/'}))}
     ]))
     urls.push(path)
@@ -114,7 +116,7 @@ export function publishSearch(forge, median) {
 `)
   write('llms-full.txt',full.join('\n\n')+'\n')
   write('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+
-    urls.map(path=>'  <url><loc>'+origin+path+'</loc></url>').join('\n')+'\n</urlset>\n')
+    urls.map(path=>'  <url><loc>'+origin+path+'</loc><lastmod>'+updated+'</lastmod></url>').join('\n')+'\n</urlset>\n')
   write('robots.txt','User-agent: *\nAllow: /\n\nSitemap: '+origin+'/sitemap.xml\n')
   write('rocket.html',read('dist/rocket.html').replace('</head>','<meta name="robots" content="noindex,follow"></head>'))
   write('404.html','<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found · Scint</title><style>body{background:#02040a;color:white;font:18px system-ui;margin:12vw}a{color:#91baff}</style><h1>Page not found</h1><a href="/">Back to Scint</a></html>')
