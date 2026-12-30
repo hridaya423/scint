@@ -33048,7 +33048,7 @@ index 0000000000000000000000000000000000000000..7c2940c17de0cbef30efdd8bc0f26a38
 +    }
 +}
 diff --git a/src/compiler/job_queue/mod.rs b/src/compiler/job_queue/mod.rs
-index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d622957fa4e50 100644
+index a581e1135d2dfb98001ed73632d84637a965b0a4..af76d07ee088b3b8a4b4977327c63153ec7eceb4 100644
 --- a/src/compiler/job_queue/mod.rs
 +++ b/src/compiler/job_queue/mod.rs
 @@ -63,9 +63,11 @@
@@ -33241,7 +33241,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
  
      // This is for general stderr output from subprocesses
      Diagnostic {
-@@ -390,43 +474,276 @@ enum Message {
+@@ -390,43 +474,350 @@ enum Message {
      FutureIncompatReport(JobId, Vec<FutureBreakageItem>),
      SectionTiming(JobId, SectionTiming),
      UnusedExterns(JobId, std::collections::BTreeSet<InternedString>),
@@ -33321,7 +33321,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +fn expected_times(
 +    build_runner: &BuildRunner<'_, '_>,
 +    units: &[Unit],
-+) -> HashMap<Unit, ExpectedTime> {
++) -> (HashMap<Unit, ExpectedTime>, bool) {
 +    let folders: HashSet<&Path> = units.iter().filter_map(owned_folder).collect();
 +    let folder_kb = rust_source_kb(&Vec::from_iter(folders));
 +    let runs_native_build = |unit: &Unit| {
@@ -33339,7 +33339,8 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +                        .any(|dep| dep.unit.target.is_lib())
 +                })
 +    };
-+    let time = |unit: &Unit| {
++    let mut generated = false;
++    let mut time = |unit: &Unit| {
 +        let same = |all| ExpectedTime {
 +            metadata: all,
 +            all,
@@ -33378,6 +33379,18 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +            .iter()
 +            .any(|dep| dep.unit.mode.is_run_custom_build() && dep.unit.pkg == unit.pkg);
 +        let work = kb * 2 / 3 * local + if has_build_script { 300 } else { 0 };
++        let work = if cfg!(target_os = "linux")
++            && kb >= 256
++            && unit.pkg.package_id().source_id().is_registry()
++            && owned_folder(unit).is_some_and(generated_modules)
++        {
++            // A 780 KiB macro-heavy library took 3.6s to check on eight
++            // Linux jobs, compared with a 570ms estimate from source size.
++            generated = true;
++            work * 7
++        } else {
++            work
++        };
 +        if unit.mode.is_check() || unit.mode.is_doc() {
 +            return same(ExpectedTime::STARTUP + work);
 +        }
@@ -33387,10 +33400,11 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +        }
 +        ExpectedTime::library(work, optimized, build_runner.lto.get(unit))
 +    };
-+    units
++    let times = units
 +        .iter()
 +        .map(|unit| (unit.clone(), time(unit)))
-+        .collect()
++        .collect();
++    (times, generated)
 +}
 +
 +fn rust_source_kb<'a>(folders: &[&'a Path]) -> HashMap<&'a Path, usize> {
@@ -33409,6 +33423,66 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +            .flat_map(|thread| thread.join().unwrap())
 +            .collect()
 +    })
++}
++
++// A crate built out of whole-module macro calls can take several times
++// longer to expand and type check than its file sizes suggest. Sample only
++// registry sources. A missed estimate changes scheduling, never freshness.
++#[cfg(target_os = "linux")]
++fn generated_modules(folder: &Path) -> bool {
++    use std::io::Read as _;
++    use std::os::unix::fs::OpenOptionsExt as _;
++
++    fn starts_with_invocation(path: &Path) -> bool {
++        let Ok(mut file) = std::fs::OpenOptions::new()
++            .read(true)
++            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
++            .open(path)
++        else {
++            return false;
++        };
++        let mut buf = [0; 2048];
++        let Ok(n) = file.read(&mut buf) else {
++            return false;
++        };
++        let Some(line) = buf[..n]
++            .split(|&b| b == b'\n')
++            .map(<[u8]>::trim_ascii_start)
++            .find(|line| !line.is_empty() && !line.starts_with(b"//"))
++        else {
++            return false;
++        };
++        let name = line
++            .iter()
++            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
++            .count();
++        name > 0 && line[name..].starts_with(b"!")
++    }
++
++    let mut hits = 0;
++    let files = walkdir::WalkDir::new(folder)
++        .sort_by_file_name()
++        .into_iter()
++        .take(128)
++        .filter_map(Result::ok)
++        .filter(|entry| {
++            entry.file_type().is_file() && entry.path().extension().is_some_and(|x| x == "rs")
++        });
++    for (i, file) in files.take(20).enumerate() {
++        hits += usize::from(starts_with_invocation(file.path()));
++        if hits >= 10 {
++            return true;
++        }
++        if i + 1 - hits > 10 {
++            break;
++        }
++    }
++    false
++}
++
++#[cfg(not(target_os = "linux"))]
++fn generated_modules(_: &Path) -> bool {
++    false
 +}
 +
 +fn folder_kb(folder: &Path) -> usize {
@@ -33532,7 +33606,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
                  };
                  (dep.unit.clone(), artifact)
              })
-@@ -453,29 +770,72 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -453,29 +844,72 @@ impl<'gctx> JobQueue<'gctx> {
          // the target as well. This should ensure that edges changed to
          // `Metadata` propagate upwards `All` dependencies to anything that
          // transitively contains the `Metadata` edge.
@@ -33614,7 +33688,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
          *self.counts.entry(unit.pkg.package_id()).or_insert(0) += 1;
          Ok(())
      }
-@@ -486,14 +846,51 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -486,14 +920,51 @@ impl<'gctx> JobQueue<'gctx> {
      /// necessary dependencies, in order. Freshness is propagated as far as
      /// possible along each dependency chain.
      #[tracing::instrument(skip_all)]
@@ -33630,17 +33704,17 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +        let jobs = build_runner.bcx.jobs() as usize;
 +        exec.plan((self.dirty.iter()).filter(|unit| !unit.mode.is_run_custom_build()).count());
 +        let builds = |unit: &Unit| !unit.mode.is_check() && !unit.mode.is_doc();
-+        let times = if self.dirty.len() > jobs {
++        let (times, generated) = if self.dirty.len() > jobs {
 +            expected_times(build_runner, &self.dirty)
 +        } else {
-+            HashMap::default()
++            (HashMap::default(), false)
 +        };
 +        let time = |unit: &Unit, artifact: Option<&Artifact>| match (times.get(unit), artifact) {
 +            (None, _) => 0,
 +            (Some(time), Some(Artifact::Metadata | Artifact::Interface)) => time.metadata,
 +            (Some(time), _) => time.all,
 +        };
-+        if self.dirty.len() > jobs && build_runner.bcx.roots.iter().any(builds) {
++        if self.dirty.len() > jobs && (generated || build_runner.bcx.roots.iter().any(builds)) {
 +            self.queue
 +                .queue_finished_with_times(jobs, |job| job.freshness().is_fresh(), time);
 +        } else {
@@ -33668,7 +33742,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              // 100 here is somewhat arbitrary. It is a few screenfulls of
              // output, and hopefully at most a few megabytes of memory for
              // typical messages. If you change this, please update the test
-@@ -502,6 +899,7 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -502,6 +973,7 @@ impl<'gctx> JobQueue<'gctx> {
              diag_dedupe: DiagDedupe::new(build_runner.bcx.gctx),
              warning_count: HashMap::default(),
              active: HashMap::default(),
@@ -33676,7 +33750,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              compiled: HashSet::default(),
              documented: HashSet::default(),
              scraped: HashSet::default(),
-@@ -517,12 +915,17 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -517,12 +989,17 @@ impl<'gctx> JobQueue<'gctx> {
                  .collect(),
              tokens: Vec::new(),
              pending_queue: Vec::new(),
@@ -33694,7 +33768,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
          };
  
          // Create a helper thread for acquiring jobserver tokens
-@@ -550,7 +953,7 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -550,7 +1027,7 @@ impl<'gctx> JobQueue<'gctx> {
              .map(move |srv| srv.start(move |msg| messages.push(Message::FixDiagnostic(msg))));
  
          thread::scope(move |scope| {
@@ -33703,7 +33777,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              result
          })
      }
-@@ -567,20 +970,28 @@ impl<'gctx> DrainState<'gctx> {
+@@ -567,20 +1044,28 @@ impl<'gctx> DrainState<'gctx> {
          // possible that can run. Note that this is also the point where we
          // start requesting job tokens. Each job after the first needs to
          // request a token.
@@ -33740,7 +33814,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
  
          // Now that we've learned of all possible work that we can execute
          // try to spawn it so long as we've got a jobserver token which says
-@@ -589,24 +1000,97 @@ impl<'gctx> DrainState<'gctx> {
+@@ -589,24 +1074,97 @@ impl<'gctx> DrainState<'gctx> {
          // remove items from its end to schedule the highest priority items
          // sooner.
          while self.has_extra_tokens() && !self.pending_queue.is_empty() {
@@ -33845,7 +33919,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
      fn has_extra_tokens(&self) -> bool {
          self.active.len() < self.tokens.len() + 1
      }
-@@ -616,21 +1100,28 @@ impl<'gctx> DrainState<'gctx> {
+@@ -616,21 +1174,28 @@ impl<'gctx> DrainState<'gctx> {
          build_runner: &mut BuildRunner<'_, '_>,
          event: Message,
      ) -> Result<(), ErrorToHandle> {
@@ -33880,7 +33954,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
                  let mut shell = build_runner.bcx.gctx.shell();
                  shell.print_ansi_stderr(err.as_bytes())?;
                  shell.err().write_all(b"\n")?;
-@@ -680,45 +1171,33 @@ impl<'gctx> DrainState<'gctx> {
+@@ -680,45 +1245,33 @@ impl<'gctx> DrainState<'gctx> {
                          trace!("end: {:?}", id);
                          self.finished += 1;
                          let unit = self.active.remove(&id).unwrap();
@@ -33942,7 +34016,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
                      Err(_) if build_runner.bcx.unit_can_fail_for_docscraping(&unit) => {
                          build_runner
                              .failed_scrape_units
-@@ -726,10 +1205,12 @@ impl<'gctx> DrainState<'gctx> {
+@@ -726,10 +1279,12 @@ impl<'gctx> DrainState<'gctx> {
                              .unwrap()
                              .insert(build_runner.files().metadata(&unit).unit_id());
                          self.queue.finish(&unit, &artifact);
@@ -33957,7 +34031,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
                          self.back_compat_notice(build_runner, &unit)?;
                          return Err(ErrorToHandle {
                              error,
-@@ -762,11 +1243,246 @@ impl<'gctx> DrainState<'gctx> {
+@@ -762,11 +1317,246 @@ impl<'gctx> DrainState<'gctx> {
              Message::SectionTiming(id, section) => {
                  self.timings.unit_section_timing(build_runner, id, &section);
              }
@@ -34204,7 +34278,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
      // This will also tick the progress bar as appropriate
      fn wait_for_events(&mut self) -> Vec<Message> {
          // Drain all events at once to avoid displaying the progress bar
-@@ -803,6 +1519,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -803,6 +1593,7 @@ impl<'gctx> DrainState<'gctx> {
          build_runner: &mut BuildRunner<'_, '_>,
          scope: &'s Scope<'s, '_>,
          jobserver_helper: &HelperThread,
@@ -34212,7 +34286,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
      ) -> (Result<(), anyhow::Error>,) {
          trace!("queue: {:#?}", self.queue);
  
-@@ -818,11 +1535,28 @@ impl<'gctx> DrainState<'gctx> {
+@@ -818,11 +1609,28 @@ impl<'gctx> DrainState<'gctx> {
          // and then immediately return (or keep going, if requested by the build
          // config).
          let mut errors = ErrorsDuringDrain { count: 0 };
@@ -34242,7 +34316,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
                  if let Err(e) = self.spawn_work_if_possible(build_runner, jobserver_helper, scope) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, e);
                  }
-@@ -843,8 +1577,14 @@ impl<'gctx> DrainState<'gctx> {
+@@ -843,8 +1651,14 @@ impl<'gctx> DrainState<'gctx> {
                  if let Err(event_err) = self.handle_event(build_runner, event) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, event_err);
                  }
@@ -34257,7 +34331,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
          self.progress.clear();
  
          let mut global_stats = GlobalDiagnosticStats::new();
-@@ -896,13 +1636,39 @@ impl<'gctx> DrainState<'gctx> {
+@@ -896,13 +1710,39 @@ impl<'gctx> DrainState<'gctx> {
              // Any errors up to this point have already been printed via the
              // `display_error` inside `handle_error`.
              (Err(anyhow::Error::new(AlreadyPrintedError::new(error))),)
@@ -34298,7 +34372,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              // It doesn't really matter if this fails.
              let _ = build_runner.bcx.gctx.shell().status("Finished", message);
              future_incompat::save_and_display_report(
-@@ -924,9 +1690,21 @@ impl<'gctx> DrainState<'gctx> {
+@@ -924,9 +1764,21 @@ impl<'gctx> DrainState<'gctx> {
          new_err: impl Into<ErrorToHandle>,
      ) {
          let new_err = new_err.into();
@@ -34321,7 +34395,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
                  self.progress.indicate_error();
                  let _ = shell.warn("build failed, waiting for other jobs to finish...");
              }
-@@ -986,6 +1764,41 @@ impl<'gctx> DrainState<'gctx> {
+@@ -986,6 +1838,41 @@ impl<'gctx> DrainState<'gctx> {
          }
      }
  
@@ -34363,7 +34437,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
      /// Executes a job.
      ///
      /// Fresh jobs block until finished (which should be very fast!), Dirty
-@@ -1003,12 +1816,72 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1003,12 +1890,72 @@ impl<'gctx> DrainState<'gctx> {
          debug!("start {}: {:?}", id, unit);
  
          assert!(self.active.insert(id, unit.clone()).is_none());
@@ -34437,7 +34511,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
  
          let doit = move |diag_dedupe| {
              let state = JobState::new(
-@@ -1016,8 +1889,10 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1016,8 +1963,10 @@ impl<'gctx> DrainState<'gctx> {
                  messages,
                  diag_dedupe,
                  rmeta_required,
@@ -34449,7 +34523,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              );
              state.run_to_finish(job);
          };
-@@ -1027,6 +1902,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1027,6 +1976,7 @@ impl<'gctx> DrainState<'gctx> {
                  // Running a fresh job on the same thread is often much faster than spawning a new
                  // thread to run the job.
                  doit(Some(&self.diag_dedupe));
@@ -34457,7 +34531,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              }
              false => {
                  scope.spawn(move || doit(None));
-@@ -1078,7 +1954,12 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1078,7 +2028,12 @@ impl<'gctx> DrainState<'gctx> {
          let count = self.warning_count.entry(id).or_default();
          count.total += 1;
          if lint {
@@ -34471,7 +34545,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
              // If this is an upstream dep but we *do* want warnings, make sure that they
              // don't fail compilation.
              if unit.is_local() {
-@@ -1194,19 +2075,25 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1194,19 +2149,25 @@ impl<'gctx> DrainState<'gctx> {
          artifact: Artifact,
          build_runner: &mut BuildRunner<'_, '_>,
      ) -> CargoResult<()> {
@@ -34504,7 +34578,7 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
          }
          Ok(())
      }
-@@ -1316,3 +2203,26 @@ impl ErrorsDuringDrain {
+@@ -1316,3 +2277,44 @@ impl ErrorsDuringDrain {
          }
      }
  }
@@ -34512,6 +34586,24 @@ index a581e1135d2dfb98001ed73632d84637a965b0a4..5e068796b2b6ebdbc96fd92ade2d6229
 +#[cfg(test)]
 +mod tests {
 +    use super::{ExpectedTime, Lto, thread_budget::Budget};
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn module_macros_in_a_registry_library() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = |i| dir.path().join(format!("part{i:02}.rs"));
++        for i in 0..20 {
++            std::fs::write(path(i), "pub fn f() { call!(); }").unwrap();
++        }
++        for i in 0..9 {
++            std::fs::write(path(i), "//! Module\n\n  define_type! { X }").unwrap();
++        }
++        std::os::unix::fs::symlink(path(1), dir.path().join("alias.rs")).unwrap();
++        std::fs::write(path(20), "last!();").unwrap();
++        assert!(!super::generated_modules(dir.path()));
++        std::fs::write(path(9), " // comment\n build_10!();").unwrap();
++        assert!(super::generated_modules(dir.path()));
++    }
 +
 +    #[test]
 +    fn lto_only_libraries_defer_work_without_changing_priority() {
