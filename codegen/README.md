@@ -41,7 +41,8 @@ With full debug info, the standalone compiler records where optimized variables
 live in general-purpose registers within a basic block. GDB may show a variable
 as optimized out when its location changes or control flow merges. With the
 native-only plugin and GDB, the following command checks the reported values
-at each instruction. Set `DWARFDUMP` to the path to `llvm-dwarfdump` to verify
+at each instruction with embedded, unpacked (`.dwo`) and packed (`.dwp`) debug
+information. Set `DWARFDUMP` to the absolute path to `llvm-dwarfdump` to verify
 the DWARF 4 and 5 objects too.
 
 ```sh

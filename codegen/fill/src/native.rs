@@ -96,7 +96,11 @@ impl CodegenBackend for Fill {
             }
         }
         bx::LINES.with_borrow_mut(Vec::clear);
-        let result = codegen_crate(self.clone(), tcx);
+        let mut backend = self.clone();
+        if lto::wanted(&tcx.sess.opts, tcx.crate_types()) {
+            backend.dwarf = split(tcx, &lto_name(tcx.sess));
+        }
+        let result = codegen_crate(backend, tcx);
         types::forget();
         Box::new(result)
     }
@@ -131,11 +135,34 @@ pub(super) fn compile(tcx: TyCtxt<'_>, name: Symbol) -> (ModuleCodegen<Module>, 
     (ModuleCodegen::new_regular(name.to_string(), module), start.elapsed().as_nanos() as u64)
 }
 
+pub(super) fn split(tcx: TyCtxt<'_>, name: &str) -> Option<Arc<object::Split>> {
+    use rustc_span::RemapPathScopeComponents;
+    let sess = tcx.sess;
+    if sess.opts.debuginfo == rustc_session::config::DebugInfo::None || sess.split_debuginfo() == rustc_target::spec::SplitDebuginfo::Off {
+        return None;
+    }
+    let file = tcx.output_filenames(()).split_dwarf_path(sess.split_debuginfo(), sess.opts.unstable_opts.split_dwarf_kind, name)?;
+    let path = sess.source_map().path_mapping().to_real_filename(sess.psess.source_map().working_dir(), file);
+    Some(Arc::new(object::Split { name: path.path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy().into_owned(), data: Default::default() }))
+}
+
+pub(super) fn write_dwarf(cgcx: &CodegenContext, name: &str, separate: Option<Arc<object::Split>>) -> Result<bool, String> {
+    let Some(split) = separate else { return Ok(false) };
+    let data = split.data.get().ok_or_else(|| format!("missing split debug sections for {name}"))?;
+    write_new(&cgcx.output_filenames.temp_path_dwo_for_cgu(name), data)?;
+    Ok(true)
+}
+
+fn lto_name(sess: &Session) -> String {
+    format!("{}.lto", sess.opts.crate_name.as_deref().unwrap_or("program"))
+}
+
 #[derive(Clone)]
 pub struct Target {
     stamp: u64,
     name: String,
     allocator: Arc<Mutex<Option<CompiledModule>>>,
+    dwarf: Option<Arc<object::Split>>,
 }
 
 fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFactoryFn<Fill>, exported: &[String], rlibs: &[PathBuf], modules: Vec<FatLtoInput<Fill>>) -> CompiledModule {
@@ -159,9 +186,10 @@ fn finish(dcx: DiagCtxtHandle<'_>, cgcx: &CodegenContext, tm: TargetMachineFacto
         }
     }
     let level = cgcx.opt_level;
-    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level).unwrap_or_else(|e| fatal(e));
+    let bytes = lto::program(target.stamp, exported, rlibs, &forms, &beside, level, target.dwarf.clone()).unwrap_or_else(|e| fatal(e));
     write_object(cgcx, &target.name, &bytes).unwrap_or_else(|e| fatal(e));
-    ModuleCodegen::new_regular(target.name, Module::Object(vec![])).into_compiled_module(true, false, false, false, false, &cgcx.output_filenames)
+    let separate = write_dwarf(cgcx, &target.name, target.dwarf).unwrap_or_else(|e| fatal(e));
+    ModuleCodegen::new_regular(target.name, Module::Object(vec![])).into_compiled_module(true, separate, false, false, false, &cgcx.output_filenames)
 }
 
 impl WriteBackendMethods for Fill {
@@ -173,7 +201,8 @@ impl WriteBackendMethods for Fill {
     fn target_machine_factory(&self, sess: &Session, _: OptLevel) -> TargetMachineFactoryFn<Self> {
         let target = Target {
             stamp: lto::stamp(sess.cfg_version),
-            name: format!("{}.lto", sess.opts.crate_name.as_deref().unwrap_or("program")),
+            name: lto_name(sess),
+            dwarf: self.dwarf.clone(),
             allocator: self.allocator.clone(),
         };
         Arc::new(move |_, _| target.clone())

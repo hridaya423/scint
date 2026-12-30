@@ -216,6 +216,25 @@ RS
     native --edition 2024 -Cincremental=const-cache -Ccodegen-units=8 const-edit.rs -o const-edit
     test "$(./const-edit)" = "$len"
 done
+for mode in packed unpacked; do
+    for version in 4 5; do
+        (
+            mkdir "$mode-$version"
+            cd "$mode-$version"
+            native -g -Cdwarf-version="$version" -Csplit-debuginfo="$mode" ../const-edit.rs -o probe
+            test "$(./probe)" = "$len"
+            if [[ $mode = packed ]]; then
+                readelf -SW probe.dwp >sections
+                grep -q '\.debug_cu_index ' sections
+            else
+                readelf -SW ./*.dwo >sections
+            fi
+            grep -q '\.debug_info\.dwo ' sections
+            readelf -SW --debug-dump=no-follow-links probe >sections
+            grep -q '\.debug_addr ' sections
+        )
+    done
+done
 for bad in invalid_scint_instruction '.byte 300'; do
     printf 'core::arch::global_asm!("%s"); fn main() {}\n' "$bad" >global.rs
     if native global.rs >out 2>diagnostics; then

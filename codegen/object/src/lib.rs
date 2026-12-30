@@ -9,6 +9,8 @@ mod coff;
 #[cfg(target_os = "windows")]
 pub use coff::{Checksums, Object};
 pub use debug::{Global, Member, Name, Routine, Space, Type, TypeKind, Variable, Variants, Within, keep};
+#[cfg(target_os = "linux")]
+pub use debug::Split;
 pub use unwind::{Call, Change, Pad};
 
 /// Numbers of ELF's relocations for x86-64.
@@ -384,6 +386,11 @@ impl Object {
         self.debug.as_mut().map_or(0, |d| d.file(path))
     }
 
+    /// Send type and variable information to a separate DWARF object.
+    #[cfg(target_os = "linux")]
+    pub fn split(&mut self, output: std::sync::Arc<Split>) {
+        self.debug.as_mut().unwrap().split(output);
+    }
     /// The number of a function for `Function` and `Block`. Only with debug info.
     pub fn routine(&mut self, r: &std::sync::Arc<Routine>) -> u32 {
         self.debug.as_mut().map_or(0, |d| d.routine(r))

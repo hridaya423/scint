@@ -110,6 +110,8 @@ pub struct Unit {
     pub scripts: Vec<u8>,
     /// DWARF's version, then producer, name and directory of the unit, if debug info is wanted.
     pub debug: Option<(u8, [String; 3])>,
+    #[cfg(feature = "native-only")]
+    pub dwarf: Option<std::sync::Arc<object::Split>>,
     #[cfg(windows)]
     pub checksums: object::Checksums,
     /// Why LLVM has to make it.
@@ -201,7 +203,7 @@ fn changed(o: &Options) -> Option<&'static str> {
         virtual_function_elimination);
     use rustc_target::spec::SplitDebuginfo;
     // Darwin's unpacked DWARF stays in the object. The linker records its location.
-    if o.cg.split_debuginfo.is_some_and(|s| s != SplitDebuginfo::Off && !(s == SplitDebuginfo::Unpacked && o.target_triple.tuple() == "aarch64-apple-darwin")) {
+    if !cfg!(feature = "native-only") && o.cg.split_debuginfo.is_some_and(|s| s != SplitDebuginfo::Off && !(s == SplitDebuginfo::Unpacked && o.target_triple.tuple() == "aarch64-apple-darwin")) {
         return Some("whole crate: debug info in files of its own");
     }
     let dwarf = o.cg.dwarf_version.or(o.unstable_opts.dwarf_version);
@@ -255,6 +257,8 @@ fn partition(p: &mut Providers) {
 struct Fill {
     #[cfg(feature = "native-only")]
     allocator: std::sync::Arc<Mutex<Option<CompiledModule>>>,
+    #[cfg(feature = "native-only")]
+    dwarf: Option<std::sync::Arc<object::Split>>,
 }
 
 #[cfg(not(feature = "native-only"))]
@@ -503,8 +507,11 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
         return quiet("the form for LTO", || keep::keep(&unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))?.map(Module::Form);
     }
     #[cfg(feature = "native-only")]
-    if !optimize && cost.is_none() {
-        return Ok(Module::Native { unit, hidden: tcx.is_compiler_builtins(LOCAL_CRATE), items: whole.items().len() });
+    {
+        unit.dwarf = native::split(tcx, whole.name().as_str());
+        if (!optimize && cost.is_none()) || unit.dwarf.is_some() {
+            return Ok(Module::Native { unit, hidden: tcx.is_compiler_builtins(LOCAL_CRATE), items: whole.items().len() });
+        }
     }
     let (functions, insts) = (unit.functions.len(), if cost.is_some() { unit.functions.iter().filter_map(|f| f.body.as_ref().ok()).map(|b| b.insts.len()).sum() } else { 0 });
     let object = emit::object(unit, tcx.is_compiler_builtins(LOCAL_CRATE), level, false, cost.as_mut());
@@ -572,6 +579,8 @@ fn finish_unit<'tcx>(cx: Cx<'tcx>) -> Unit {
         raw: cx.raw.take(),
         globals: cx.globals.take(),
         scripts: cx.scripts.take(),
+        #[cfg(feature = "native-only")]
+        dwarf: None,
         #[cfg(windows)]
         checksums: cx.checksums.take(),
         debug: (tcx.sess.opts.debuginfo != rustc_session::config::DebugInfo::None).then(|| {
@@ -733,13 +742,19 @@ fn thin_work(_cgcx: &CodegenContext, dcx: DiagCtxtHandle<'_>, exported: &[String
 
 fn write_object(cgcx: &CodegenContext, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let out = cgcx.output_filenames.temp_path_for_cgu(OutputType::Object, name);
-    // The old file may be a hard link into the incremental directory.
-    let _ = std::fs::remove_file(&out);
-    std::fs::write(&out, bytes).map_err(|e| format!("could not write {}: {e}", out.display()))?;
+    write_new(&out, bytes)?;
     Ok(out)
 }
 
+fn write_new(out: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    // The old file may be a hard link into the incremental directory.
+    let _ = std::fs::remove_file(out);
+    std::fs::write(out, bytes).map_err(|e| format!("could not write {}: {e}", out.display()))
+}
+
 fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: ModuleCodegen<Module>, config: &ModuleConfig) -> CompiledModule {
+    #[cfg(feature = "native-only")]
+    let mut dwarf = None;
     let bytes = match std::mem::replace(&mut module.module_llvm, Module::Object(Vec::new())) {
         Module::Filled(u) => {
             dump(&PathBuf::from(form::switch_os("FILL_DUMP").unwrap()), &module.name, &u);
@@ -748,7 +763,8 @@ fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: Modu
         Module::Object(o) => o,
         #[cfg(feature = "native-only")]
         Module::Native { unit, hidden, items } => {
-            let object = emit::object(unit, hidden, OptLevel::No, false, None).unwrap_or_else(|why| {
+            dwarf = unit.dwarf.clone();
+            let object = emit::object(unit, hidden, cgcx.opt_level, false, None).unwrap_or_else(|why| {
                 DiagCtxt::new(Box::new(emitter.clone())).handle().fatal(format!("native-only Scint cannot emit {}: {why}", module.name))
             });
             log(&module.name, items, "ours");
@@ -764,7 +780,13 @@ fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: Modu
             DiagCtxt::new(Box::new(emitter.clone())).handle().err(e);
         }
     }
-    module.into_compiled_module(wanted, false, false, false, false, &cgcx.output_filenames)
+    #[cfg(feature = "native-only")]
+    let separate = wanted && native::write_dwarf(cgcx, &module.name, dwarf).unwrap_or_else(|why| {
+        DiagCtxt::new(Box::new(emitter.clone())).handle().fatal(why)
+    });
+    #[cfg(not(feature = "native-only"))]
+    let separate = false;
+    module.into_compiled_module(wanted, separate, false, false, false, &cgcx.output_filenames)
 }
 
 /// An object file without sections, until machine code exists.

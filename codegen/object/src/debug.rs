@@ -4,6 +4,10 @@ use crate::*;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
+#[path = "dwo.rs"]
+mod split;
+pub use split::Split;
+
 /// Where `Tables` writes its sections and relocations.
 pub(crate) trait Sink {
     fn section(&mut self, name: &'static str, data: &[u8], rels: &[Rel]) -> Sym;
@@ -241,6 +245,7 @@ enum Entry {
 
 pub struct Tables {
     version: u8,
+    split: Option<Box<split::State>>,
     line: Vec<u8>,
     line_rels: Vec<Rel>,
     info: Vec<u8>,
@@ -318,6 +323,7 @@ impl Tables {
     pub fn new(version: u8, producer: &str, name: &str, directory: &str) -> Tables {
         let mut t = Tables {
             version,
+            split: None,
             line: Vec::new(), line_rels: Vec::new(), info: Vec::new(), info_rels: Vec::new(), ranges: Vec::new(), range_rels: Vec::new(),
             index: Vec::new(), index_rels: Vec::new(), strings: Vec::new(), string_of: Vec::new(), head: [0; 3], files: Vec::new(), recent: [0; 128], file_of: HashMap::default(),
             string_at: Vec::new(), routines: Vec::new(), routine_of: HashMap::default(), inlined: Vec::new(), globals: Vec::new(),
@@ -329,12 +335,19 @@ impl Tables {
         t.file(name);
         t
     }
+    #[cfg(target_os = "linux")]
+    pub fn split(&mut self, output: Arc<Split>) {
+        let at = self.string(&output.name);
+        let mut state = Box::new(split::State::new(output, self.head, self.version));
+        state.string(at);
+        self.split = Some(state);
+    }
     /// A string that does not occur twice.
     fn string(&mut self, s: &str) -> u32 {
         let at = self.strings.len() as u32;
         self.strings.extend_from_slice(s.as_bytes());
         self.strings.push(0);
-        at
+        if let Some(split) = &mut self.split { split.string(at) } else { at }
     }
     /// Number of a source file; 0 is the main one.
     pub fn file(&mut self, path: &str) -> u32 {
@@ -356,6 +369,12 @@ impl Tables {
 
     fn long_name(&mut self, s: &str) {
         let n = self.string(s);
+        self.string_ref(n);
+    }
+    fn string_ref(&mut self, n: u32) {
+        if self.split.is_some() {
+            return self.number(n as u64);
+        }
         self.string_at.push((self.info.len() as u32, n));
         self.info.extend_from_slice(&[0; 4]);
     }
@@ -375,8 +394,7 @@ impl Tables {
         if self.string_of[k] == 0 {
             self.string_of[k] = self.string(n.text) + 1;
         }
-        self.string_at.push((self.info.len() as u32, self.string_of[k] - 1));
-        self.info.extend_from_slice(&[0; 4]);
+        self.string_ref(self.string_of[k] - 1);
     }
     fn number(&mut self, n: u64) {
         uleb(&mut self.info, n);
@@ -386,6 +404,10 @@ impl Tables {
         self.info.extend_from_slice(&[0; 4]);
     }
     fn address(&mut self, sym: Sym, add: u32) {
+        if let Some(split) = &mut self.split {
+            let idx = split.address(sym, add, Kind::Abs64);
+            return self.number(idx);
+        }
         self.info_rels.push(Rel { at: self.info.len() as u32, kind: Kind::Abs64, sym, add: add as i64 });
         self.info.extend_from_slice(&[0; 8]);
     }
@@ -412,6 +434,10 @@ impl Tables {
             self.address(start, a);
             self.info.extend_from_slice(&(b - a).to_le_bytes());
             return;
+        }
+        if let Some(split) = &mut self.split && self.version >= 5 {
+            let idx = split.ranges(start, ranges);
+            return self.number(idx);
         }
         self.pieces_at.push((self.info.len() as u32, self.pieces.len() as u32));
         self.info.extend_from_slice(&[0; 4]);
@@ -449,6 +475,9 @@ impl Tables {
         self.number(v.line as u64);
         self.refer(Entry::Type(v.ty));
         if let Some((a, b)) = v.range {
+            if let Some(split) = &mut self.split {
+                return split.location(&mut self.info, start, a, b, place);
+            }
             let out = &mut self.locations;
             self.locations_at.push((self.info.len() as u32, out.len() as u32));
             self.info.extend_from_slice(&[0; 4]);
@@ -744,7 +773,9 @@ impl Tables {
                         self.info.push(g.external as u8);
                     }
                     self.refer(Entry::Type(g.ty));
-                    if g.thread {
+                    if let Some(split) = &mut self.split {
+                        split.global(&mut self.info, sym, g.thread);
+                    } else if g.thread {
                         // The offset in the thread's block, then the operation that finds the block.
                         self.info.extend_from_slice(&[10, 0x0e]);
                         self.info_rels.push(Rel { at: self.info.len() as u32, kind: Kind::DtpOff64, sym, add: 0 });
@@ -799,12 +830,17 @@ impl Tables {
         // The functions' entries go behind the unit's own and the tree, which are made now.
         let (mut own, own_rels, own_strings, own_entries) =
             (std::mem::take(&mut self.info), std::mem::take(&mut self.info_rels), std::mem::take(&mut self.string_at), std::mem::take(&mut self.entry_at));
-        self.info = if self.version < 5 { vec![0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1] } else { vec![0, 0, 0, 0, 5, 0, 1, 8, 0, 0, 0, 0, 1] };
-        let words = self.info.len() as u32;
-        // Producer, language (Rust), name, line table, directory, address, ranges.
-        self.info.extend_from_slice(&[0; 4]);
-        self.info.extend_from_slice(&[0x1c, 0]);
-        self.info.extend_from_slice(&[0; 24]);
+        let mut words = 0;
+        if let Some(split) = &self.split {
+            self.info = split.header();
+        } else {
+            self.info = if self.version < 5 { vec![0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1] } else { vec![0, 0, 0, 0, 5, 0, 1, 8, 0, 0, 0, 0, 1] };
+            words = self.info.len() as u32;
+            // Producer, language (Rust), name, line table, directory, address, ranges.
+            self.info.extend_from_slice(&[0; 4]);
+            self.info.extend_from_slice(&[0x1c, 0]);
+            self.info.extend_from_slice(&[0; 24]);
+        }
         let places = self.tree(types, spaces);
         let n = self.info.len() as u32;
         let wide = if self.version < 5 { 0x0a } else { 0x1e };
@@ -868,20 +904,24 @@ impl Tables {
             58, 0x34, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0, 0,
             0,
         ];
-        let abbreviations = if self.locations.is_empty() {
-            sink.section(".debug_abbrev", abbreviations, &[])
+        let scoped: &[u8] = &[
+            59, 5, 0, 3, 0x0e, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+            60, 0x34, 0, 3, 0x0e, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+            61, 5, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+            62, 0x34, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+            63, 5, 0, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
+            0,
+        ];
+        let ordinary = if self.split.is_none() {
+            let abbrev = if self.locations.is_empty() {
+                sink.section(".debug_abbrev", abbreviations, &[])
+            } else {
+                sink.parts(".debug_abbrev", &[&abbreviations[..abbreviations.len() - 1], scoped], std::iter::empty())
+            };
+            Some((abbrev, sink.section(".debug_str", &self.strings, &[])))
         } else {
-            let scoped: &[u8] = &[
-                59, 5, 0, 3, 0x0e, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
-                60, 0x34, 0, 3, 0x0e, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
-                61, 5, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
-                62, 0x34, 0, 3, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
-                63, 5, 0, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 2, 0x17, 0, 0,
-                0,
-            ];
-            sink.parts(".debug_abbrev", &[&abbreviations[..abbreviations.len() - 1], scoped], std::iter::empty())
+            None
         };
-        let strings = sink.section(".debug_str", &self.strings, &[]);
 
         let mut h = Vec::new();
         // Shortest instruction 1, one operation each, statements by default, line base, range, first special opcode.
@@ -934,6 +974,16 @@ impl Tables {
             all.iter().for_each(|&(at, to)| info[at as usize..][..4].copy_from_slice(&start_of(to).to_le_bytes()));
         }
         close(&mut self.info, own.len() + 1);
+        if let Some(split) = self.split.take() {
+            for &(at, offset) in &self.pieces_at {
+                own[at as usize..][..4].copy_from_slice(&(first_piece as u32 + offset).to_le_bytes());
+            }
+            debug_assert!(self.info_rels.is_empty() && own_rels.is_empty() && own_strings.is_empty() && self.string_at.is_empty());
+            let info = split.finish(sink, &mut self.info, &own, &self.strings, &self.files[0], abbreviations, scoped, lines, ranges);
+            self.aranges(sink, info);
+            return;
+        }
+        let (abbreviations, strings) = ordinary.unwrap();
         let word = |at: u32, sym: Sym, add: usize| Rel { at, kind: Kind::Abs32, sym, add: add as i64 };
         if !self.locations.is_empty() {
             let mut header = [0, 0, 0, 0, 5, 0, 8, 0, 0, 0, 0, 0];
@@ -951,16 +1001,20 @@ impl Tables {
             word(words + 26, ranges, first_range),
         ];
         let info_rels = head.into_iter()
-            .chain(self.info_rels)
+            .chain(std::mem::take(&mut self.info_rels))
             .chain(shifted(&own_rels, n))
             .chain(self.string_at.iter().map(|&(at, s)| word(at, strings, s as usize)))
             .chain(own_strings.iter().map(|&(at, s)| word(at + n, strings, s as usize)))
             .chain(self.pieces_at.iter().map(|&(at, p)| word(at + n, ranges, first_piece + p as usize)));
         let info = sink.parts(".debug_info", &[&self.info, &own, &[0]], info_rels);
+        self.aranges(sink, info);
+    }
 
+    fn aranges<S: Sink>(&self, sink: &mut S, info: Sym) {
+        let unit = Rel { at: 6, kind: Kind::Abs32, sym: info, add: 0 };
         let mut index = [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0];
         close(&mut index, self.index.len() + 16);
-        let index_rels = shifted(&self.index_rels, 16).chain([word(6, info, 0)]);
+        let index_rels = shifted(&self.index_rels, 16).chain([unit]);
         sink.parts(".debug_aranges", &[&index, &self.index, &[0; 16]], index_rels);
     }
 }

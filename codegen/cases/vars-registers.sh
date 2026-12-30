@@ -51,10 +51,23 @@ assert seen == set(expected), seen
 print('GDB verified', len(seen), 'variables across', step, 'instructions')
 PY
 for version in 4 5; do
-    FILL_LOG="$PWD/native-$version.log" rustc --edition 2024 -O -Cdebuginfo=2 -Cdwarf-version="$version" -Ccodegen-units=1 \
-        -Zcodegen-backend="$so" --emit=obj,link probe.rs
-    awk -F '\t' '$3 != "ours" { exit 1 } { n += $2 } END { if (!n) exit 1 }' "native-$version.log"
-    ./probe
-    if [[ -n ${DWARFDUMP:-} ]]; then "$DWARFDUMP" --verify probe.o; fi
-    timeout 30 gdb -nx -batch -x check.py probe
+    for mode in off unpacked packed; do
+        mkdir "$mode-$version"
+        cd "$mode-$version"
+        FILL_LOG="$PWD/native.log" rustc --edition 2024 -O -Cdebuginfo=2 -Cdwarf-version="$version" -Ccodegen-units=1 \
+            -Zcodegen-backend="$so" -Csplit-debuginfo="$mode" --emit=obj,link ../probe.rs
+        awk -F '\t' '$3 != "ours" { exit 1 } { n += $2 } END { if (!n) exit 1 }' native.log
+        ./probe
+        files=(probe.o)
+        case "$mode" in
+            packed) rm -f ./*.dwo; files+=(probe.dwp) ;;
+            unpacked) files+=(./*.dwo) ;;
+        esac
+        for file in "${files[@]}"; do
+            test -s "$file"
+            if [[ -n ${DWARFDUMP:-} ]]; then "$DWARFDUMP" --verify "$file"; fi
+        done
+        timeout 30 gdb -nx -batch -x ../check.py probe
+        cd ..
+    done
 done

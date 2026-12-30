@@ -106,6 +106,10 @@ impl Backend for X86 {
 }
 
 impl Writer for Object {
+    #[cfg(feature = "native-only")]
+    fn split(&mut self, output: std::sync::Arc<object::Split>) {
+        Object::split(self, output);
+    }
     type Sym = Sym;
     type OutReloc = Rel;
     type Section = Section;

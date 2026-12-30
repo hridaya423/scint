@@ -96,7 +96,7 @@ pub fn join(p: &Program, roots: &[u32]) -> Result<Unit, String> {
     ids.iter().enumerate().for_each(|(k, id)| new[*id as usize] = k as u32);
     let mut open = vec![false; p.len()];
     roots.iter().for_each(|r| open[*r as usize] = true);
-    let mut u = Unit { functions: vec![], raw: vec![], symbols: Vec::with_capacity(ids.len()), places: vec![], assembly: Default::default(), scopes: vec![], variables: vec![], watched: vec![], types: vec![], spaces: vec![], globals: vec![], scripts: vec![], debug: None, #[cfg(windows)] checksums: Default::default(), refused: None, nanoseconds: 0 };
+    let mut u = Unit { functions: vec![], raw: vec![], symbols: Vec::with_capacity(ids.len()), places: vec![], assembly: Default::default(), scopes: vec![], variables: vec![], watched: vec![], types: vec![], spaces: vec![], globals: vec![], scripts: vec![], debug: None, #[cfg(feature = "native-only")] dwarf: None, #[cfg(windows)] checksums: Default::default(), refused: None, nanoseconds: 0 };
     let told = crate::inform::read(&p.units.iter().map(|r| r.debug).collect::<Vec<_>>(), &mut u)?;
     for (k, &id) in ids.iter().enumerate() {
         let s = p.symbol(id)?;

@@ -85,6 +85,8 @@ pub(crate) trait Writer {
 
     fn new(debug: Option<(u8, [&str; 3])>) -> Result<Self, String>
     where Self: Sized;
+    #[cfg(feature = "native-only")]
+    fn split(&mut self, output: Arc<object::Split>);
     #[cfg(windows)]
     fn set_checksums(&mut self, checksums: object::Checksums);
     fn set_personality(&mut self, sym: Self::Sym, name: &str) -> Result<(), String>;
@@ -277,6 +279,8 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     let table = Table { places: std::mem::take(&mut unit.places), watched: std::mem::take(&mut unit.watched) };
     #[cfg(windows)]
     let checksums = std::mem::take(&mut unit.checksums);
+    #[cfg(feature = "native-only")]
+    let dwarf = unit.dwarf.take();
     let unit = &unit;
     let mut s = Symbols::<B::Out> { unit, hidden, defined: unit.symbols.iter().map(|n| n.data.is_some()).collect(), made: vec![None; unit.symbols.len()], library: Default::default(), same: vec![] };
     for sym in unit.functions.iter().map(|f| f.sym).chain(unit.raw.iter().map(|r| r.sym)) {
@@ -284,6 +288,10 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     }
     let dbg_opt = unit.debug.as_ref().map(|(v, d)| (*v, [d[0].as_str(), d[1].as_str(), d[2].as_str()]));
     let mut o = <B::Out as Writer>::new(dbg_opt)?;
+    #[cfg(feature = "native-only")]
+    if let Some(output) = dwarf {
+        o.split(output);
+    }
     #[cfg(windows)]
     o.set_checksums(checksums);
     let mut debug = Debug {
