@@ -8,7 +8,7 @@ function row({label, stock, scint, forge, interval}, unit, longest) {
     `<i style="width:${(100 * time / longest).toFixed(3)}%"></i>`
   ).join('')
   const difference = interval?.[0] ?? (scint / stock - 1) * 100
-  const delta = unit === 's' ? format(stock-scint, unit).replace('-', '−') :
+  const delta = unit !== 'MiB' ? (stock/scint).toFixed(2)+'×' :
     Math.abs(difference) < .05 ? '0.0%' : (difference > 0 ? '+' : '−') + Math.abs(difference).toFixed(1) + '%'
   const uncertain = interval && interval[1] <= 0 && interval[2] >= 0
   const tone = uncertain ? 'neutral' : difference > 0 ? 'cost' : 'saving'
@@ -28,13 +28,24 @@ export function results({ commands, programs, forge, resources, memory, median }
     const label = withForge || group === 'Programs' && unit === 'ms' ? 'Task' : 'Project'
     const baseline = command ? 'Cargo' : 'Rust'
     const units = unit === 'MiB' ? 'Size in MiB' : unit === 's' ? 'Time in seconds' : 'Time in milliseconds'
+    const peak = scale/(unit === 's' ? 1000 : 1)
+    const magnitude = 10**Math.floor(Math.log10(peak/4))
+    const step = [1,2,2.5,5,10].find(n=>n*magnitude>=peak/4)*magnitude
+    const ticks = Array.from({length:Math.floor(peak/step)+1}, (_,i) =>
+      `<span style="left:${100*i*step/peak}%">${Number((i*step).toPrecision(4))}</span>`
+    ).join('')
     tables.push(`<div id="${id}" class="result-panel"${tables.length ? ' hidden' : ''}>
       <p class="results-note">${summary}</p>
-      <p class="units">${units}. ${unit==="s" ? "Shorter bars mean less time." : "Lower is better."}</p>
-      <table><caption>${note}</caption>
-        <thead><tr><th scope="col">${label}</th><th class="tracks" aria-hidden="true"></th><th scope="col">${baseline}</th>${withForge ? '<th scope="col">Forge</th>' : ''}<th scope="col">Scint</th><th scope="col">${unit==='s'?'Saved':'vs '+baseline}</th></tr></thead>
+      <p class="units">${units}</p>
+      <table style="--step:${100*step/peak}%"><caption class="bm-sr">${name}. ${units}.</caption>
+        <thead><tr><th scope="col">${label}</th><th class="tracks" aria-hidden="true"><div class="ruler">${ticks}</div></th><th scope="col">${baseline}</th>${withForge ? '<th scope="col">Forge</th>' : ''}<th scope="col">Scint</th><th scope="col">${unit==='MiB'?'vs '+baseline:'Speedup'}</th></tr></thead>
         <tbody>${rows.map(s => row(s,unit,scale)).join('')}</tbody>
       </table>
+      <details class="method">
+        <summary>How we measured</summary>
+        <div class="answer"><p>${note}</p>
+        <p>Scint v0.1.0 ({{compilerHash}}) vs Cargo with Rust 1.100.0. All bars share one scale.${withForge ? ' Speedup compares Scint with standard Rust.' : ''}</p></div>
+      </details>
     </div>`)
   }
   const cargo = [
@@ -60,7 +71,7 @@ export function results({ commands, programs, forge, resources, memory, median }
     const weight = samples.length === 1 ? '' : ' Each project has equal weight in the geometric mean.'
     if (key === 'release') coldRatio = (1 / (1 + delta)).toFixed(2)
     const summary = key === 'release'
-      ? `Across ${samples.length} projects, Scint built from scratch <strong>${coldRatio}× as fast</strong> as standard Cargo.`
+      ? `Across ${samples.length} projects, Scint built from scratch <strong>${coldRatio}× as fast</strong> as Cargo.`
       : `Scint took <strong>${percent(delta)} time</strong> ${where}.`
     panel(group, name, unit, note + ' Medians of six runs on eight Linux vCPUs.' + weight, samples, summary, false, key)
   }
@@ -133,7 +144,7 @@ export function results({ commands, programs, forge, resources, memory, median }
   ).join('')
   return {coldRatio,html:`<section class="results" aria-labelledby="results-title" id="results">
     <div class="results-head">
-      <h2 id="results-title">All benchmarks</h2>
+      <h2 id="results-title">Benchmarks</h2>
       <select aria-label="Benchmark" id="result-select">${options}</select>
       <button id="result-button" type="button" hidden aria-haspopup="dialog" aria-controls="result-menu" popovertarget="result-menu">
         <span class="bm-sr">Benchmark, </span><span class="selection"></span>
@@ -145,8 +156,7 @@ export function results({ commands, programs, forge, resources, memory, median }
       </div>
     </div>
     ${tables.join('\n')}
-    <p class="results-key">Scint v0.1.0 ({{compilerHash}}) vs Cargo with Rust 1.100.0. All bars share one scale.</p>
-    <a class="article-link" href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Method and raw data</a>
+    <a class="article-link" href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Raw data</a>
   </section>
   <script>{{picker}}</script>`}
 }

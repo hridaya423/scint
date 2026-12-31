@@ -102,15 +102,15 @@ export function hares() {
   return function paint(canvas, blue, reach, flash) {
     const c = canvas.getContext('2d')
     const w = canvas.width, h = canvas.height
-    const scale = Math.min(h / 72, w / 210)
+    const scale = Math.min(h / 180, w / 237)
     const unit = Math.max(1, Math.round(scale))
     const ink = blue ? '#467cff' : '#929fbb'
     const end = w - Math.round(8 * scale)
     const start = 49 * scale
     const distance = end - start
     const x = start + reach * distance
-    const lift = h * (blue ? .11 : .15)
-    const ground = u => h * .89 - 4 * lift * u * (1-u)
+    const lift = h * (blue ? .035 : .353)
+    const ground = u => h * .68 - 4 * lift * u * (1-u)
     const y = ground(reach)
     const frame = Math.round(14 + reach * (count * Math.max(1,Math.round(distance / scale / strideLength - 10/count)) + 10)) % count
     c.clearRect(0,0,w,h)
@@ -122,8 +122,7 @@ export function hares() {
     }
     function path(progress, alpha, width) {
       c.beginPath()
-      c.moveTo(0,ground(0)+lift*.59)
-      c.quadraticCurveTo(start/2,ground(0)+2*lift*start/distance,start,ground(0))
+      c.moveTo(start,ground(0))
       c.quadraticCurveTo(start + distance*progress/2,ground(0)-2*lift*progress,start+distance*progress,ground(progress))
       c.strokeStyle = ink
       c.globalAlpha = alpha
@@ -135,21 +134,25 @@ export function hares() {
     path(1,.65,Math.max(1,unit*.65))
     path(reach,.97,unit)
     c.shadowBlur = 0
-    for(let i=0;i<11;i++) {
-      const u=i/10
-      pixel(start+distance*u,ground(u)+3*unit,unit,unit,ink,.64)
-    }
     const check = Math.max(2, Math.round(2.5*scale))
-    for(let i=0;i<Math.floor(h*.74/check);i++){
-      for(let j=0;j<2;j++) pixel(end+j*check,ground(1)-check*i,check,check,(i+j)%2 ? ink : ICE)
+    if(blue){
+      c.globalAlpha = 1
+      c.beginPath()
+      c.arc(start, ground(0), 2.4*scale, 0, 2*Math.PI)
+      c.fillStyle=ICE
+      c.fill()
+      for(let i=0;i<16;i++){
+        for(let j=0;j<2;j++) pixel(end+j*check,ground(1)-check*i,check,check,(i+j)%2 ? ink : ICE)
+      }
     }
-    const trail = Math.min(w*.5,x-start)
+    const trail = Math.min(w*.40,Math.max(0,x-start-32*scale))
     const tail = x - (55-stride(frame)[0])*scale
+    const trailY = k => ground(reach-k/distance)
     for(let j=-2;j<=2;j++){
       const span = trail * [.44,.76,1,.64,.33][j+2]
       for(let k=0;k<span;k+=unit*2){
         const fade=1-k/span
-        const py=ground(Math.max(0,reach-k/distance))-(17+3*j)*scale
+        const py=trailY(k)-(17+3*j)*scale
         if(fade<.42 && (k/unit+3*j)%5===0)continue
         pixel(tail-k,py,unit*2,unit,fade>.78+.04*Math.abs(j)? ICE:ink,fade)
         pixel(tail-k,py+unit,unit*2,unit,ink,fade*.45)
@@ -157,7 +160,7 @@ export function hares() {
     }
     for(let j=0;j<18 && trail>8*scale;j++){
       const k=trail*(j*.618%1)
-      pixel(tail-k,ground(Math.max(0,reach-k/distance))-(3+j*19%29)*scale,unit*(1+j%4),unit,ink,.75)
+      pixel(tail-k,trailY(k)-(3+j*19%29)*scale,unit*(1+j%4),unit,ink,.75)
     }
     c.globalAlpha=1
     c.shadowBlur=blue ? 7*scale : 0
@@ -170,7 +173,7 @@ export function hares() {
         pixel(px-unit,py,3*unit,unit,ICE,.75)
         pixel(px,py-unit,unit,3*unit,ICE,.75)
       }
-      if(flash>0)pixel(end-2*unit,h*.15,4*unit+2*check,h*.77,ICE,.6*flash)
+      if(flash>0)pixel(end-2*unit,y-15*check,4*unit+2*check,16*check,ICE,.6*flash)
     }
   }
 }

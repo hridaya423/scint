@@ -130,8 +130,9 @@ function soil(ctx,w,h,pole) {
       previous[x]=out
     }
   }
-  ctx.putImageData(pixels,0,top)
-  return pad
+  const offset=ctx.canvas.height-h
+  ctx.putImageData(pixels,0,top+offset)
+  return pad+offset
 }
 
 function mast(c,x,h,pad) {
@@ -166,7 +167,7 @@ function mast(c,x,h,pad) {
 }
 
 export function landscape(canvas,pole) {
-  const c=canvas.getContext('2d'),{width:w,height:h}=canvas
+  const c=canvas.getContext('2d'),w=canvas.width,h=Math.round(canvas.height*.7)
   sky(c,w,h,pole)
   mast(c,pole,h,soil(c,w,h,pole))
 }

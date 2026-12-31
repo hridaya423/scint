@@ -138,7 +138,8 @@ try {
   await intro()
   await page.locator('.skip').click()
   assert.equal(await page.locator('.skip').isVisible(),false)
-  await page.locator('nav a[href="how-it-works.html"]').click()
+  assert.equal(await page.locator('nav a[href="how-it-works.html"]').count(),0)
+  await page.locator('#faq a[href="how-it-works.html"]').click()
   await page.waitForURL(/how-it-works.html$/)
   await page.evaluate(()=>document.fonts.ready)
   assert.equal(await page.locator('article tbody tr').count(),6)
@@ -156,9 +157,8 @@ try {
   await page.waitForTimeout(1000)
   await shot('finish','#benchmarks')
   const race=page.locator('.bm-race')
-  const replay=page.locator('.race-replay')
-  await replay.click()
-  await page.locator('.bm-race[data-running]').waitFor()
+  assert.equal(await page.locator('.race-replay,.race-finish').count(),0)
+  assert.deepEqual(await page.locator('.bm-tasks button').allInnerTexts(),['Cold builds','Rebuild after an edit','Check after a build','Repeat check'])
   assert.deepEqual(await page.locator('[data-time]').allTextContents(),races[0].labels)
 
   for(const i of [1,2,3,0]){
@@ -170,22 +170,23 @@ try {
     assert.equal(await page.locator('#result-select').inputValue(),'result-'+[0,2,6,8][i])
     assert.equal(await button.getAttribute('aria-checked'),'true')
   }
-  await replay.click()
   await page.locator('.bm-race[data-running]').waitFor()
   await page.locator('[data-task="0"]').focus()
   await page.keyboard.press('End')
   assert.deepEqual(await page.locator('[data-time]').allTextContents(),races[3].labels)
   await page.keyboard.press('Home')
   await page.emulateMedia({reducedMotion:'reduce'})
-  await replay.waitFor({state:'hidden'})
+  await page.locator('.bm-race:not([data-running])').waitFor()
   assert.equal(await race.getAttribute('data-running'),null)
   for(const i of [1,2,3,0]){
     await page.locator('[data-task="'+i+'"]').click()
     const positions=await page.locator('.lane canvas').evaluateAll(lanes=>lanes.map((canvas,lane)=>{
       const {width:w,height:h}=canvas
       const pixels=canvas.getContext('2d').getImageData(0,0,w,h).data
-      const unit=Math.min(h/72,w/210)
+      const unit=Math.min(h/180,w/237)
       const start=49*unit, end=w-Math.round(8*unit)
+      const painted=(x,y)=>pixels[4*(Math.round(y)*w+Math.round(x))+3]>40
+      if(!painted(start+1,h*.68) || !painted(end-1,h*.68)) throw Error('Missing shared endpoint')
       const color=lane ? [207,220,255] : [120,131,151]
       let nose=-1
       for(let k=0;k<pixels.length;k+=4){
@@ -215,7 +216,7 @@ try {
     await choice.click()
     assert.equal(await menu.getAttribute('aria-expanded'),'false')
   }
-  assert.ok((await page.locator('.results-key').innerText()).includes(compiler.slice(0,8)))
+  assert.ok((await page.locator('#result-0 .method').textContent()).includes(compiler.slice(0,8)))
   assert.equal(await page.locator('details').getByText(compiler.slice(0,8),{exact:true}).count(),1)
   const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3]
   assert.equal(await picker.locator('[value]').count(),rowCounts.length)
@@ -241,6 +242,8 @@ try {
   await choose(0)
   const release=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(({scint})=>(median(scint)/1000).toFixed(2))
   assert.deepEqual(await page.locator('#result-0 tbody td:nth-last-child(2)').allTextContents(),release)
+  const factors=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(s=>(median(s.stock)/median(s.scint)).toFixed(2)+'×')
+  assert.deepEqual(await page.locator('#result-0 tbody td:last-child').allTextContents(),factors)
   const speedup=Object.values(commands.release).reduce((x,s)=>x*median(s.stock)/median(s.scint),1)**(1/release.length)
   assert.equal(await page.locator('#result-0 strong').innerText(),speedup.toFixed(2)+'× as fast')
   for (const [i, count] of rowCounts.entries()) {
@@ -248,6 +251,7 @@ try {
     assert.equal(await page.locator('.result-panel:visible').count(),1)
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
     assert.equal(await page.locator('#result-'+i+' thead th').count(),i<16 ? 5 : 6)
+    assert.equal(await page.locator('#result-'+i+' th:last-child').first().textContent(),[13,14,15].includes(i)?'vs Rust':'Speedup')
     const bars=await page.locator('#result-'+i+' tbody i').evaluateAll(items=>items.map(bar=>({
       width:bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width,
       value:Number(bar.closest('td').parentNode.cells[2+[...bar.parentElement.children].indexOf(bar)].textContent)
@@ -265,7 +269,7 @@ try {
       const arm=i===14 ? 'scint' : 'no-thp'
       assert.equal(await menu.locator('.selection').innerText(),label)
       const view=page.locator('#result-'+i)
-      assert.match(await view.locator('caption').innerText(),/Cargo.*PSS/)
+      assert.match(await view.locator('.method').textContent(),/Cargo.*PSS/)
       const expected=Object.keys(commands.release).map(project=>['stock',arm].map(tool=>{
         const sample=traces.filter(row=>row.project===project && row.tool===tool)
         return (median(sample.map(row=>row.group_kib))/1024).toFixed(2)
@@ -345,7 +349,7 @@ try {
       await choose(0)
     }
     if (width===320 || width===601) await shot('small-'+width)
-    if (width===375) for(const d of await page.locator('summary').all()){
+    if (width===375) for(const d of await page.locator('summary:visible').all()){
       await d.click()
       assert.ok(await d.evaluate(el=>el.parentElement.open))
       await d.click()

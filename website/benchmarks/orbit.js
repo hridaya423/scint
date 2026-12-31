@@ -9,13 +9,12 @@ const diagram = root.querySelector('.bm-race')
 const times = diagram.querySelectorAll('[data-time]')
 
 const lanes = diagram.querySelectorAll('.lane canvas')
-const replay = root.querySelector('.race-replay')
 let task = TASKS[0], frame, progress = 1, paint
 
 const small = matchMedia('(max-width:700px)')
 const ratio = root.querySelector('.bm-ratio')
 function placeRatio() {
-  if (small.matches) root.querySelector('.race-finish').before(ratio)
+  if (small.matches) root.querySelector('[data-status]').before(ratio)
   else root.querySelector('.bm-head').append(ratio)
 }
 small.addEventListener('change', placeRatio)
@@ -59,11 +58,9 @@ new ResizeObserver(() => {
   }
   draw()
 }).observe(diagram)
-replay.addEventListener('click', () => race(true))
 
 function show(i) {
   task = TASKS[i]
-  positionLabel()
   tasks.forEach((button, j) => {
     button.setAttribute('aria-checked', j === i)
     button.tabIndex = j === i ? 0 : -1
@@ -94,10 +91,6 @@ tasks.forEach((button, i) => {
   })
 })
 motion.addEventListener('change', () => race(false))
-function positionLabel() {
-  diagram.style.setProperty('--label', "max(0px, " + task.scint/task.stock*100 + "% - clamp(90px,11vw,138px))")
-}
-positionLabel()
 const observer = new IntersectionObserver(([entry]) => {
   if (entry.intersectionRatio < .45) {
     if (entry.isIntersecting && !paint || !entry.isIntersecting && frame) race(false)

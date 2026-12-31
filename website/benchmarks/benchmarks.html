@@ -16,33 +16,27 @@
 #benchmarks h2 {margin:0}
 .bm-sub {margin-top:.5em;color:var(--steel);font-size:clamp(16px,1.72vw,25px);letter-spacing:-.03em;text-wrap:balance}
 .bm-ratio {grid-area:1/2/3;align-self:center;color:#acd1ff;text-align:right}
-.bm-ratio strong {display:block;font-size:clamp(44px,7.2vw,108px);font-weight:540;letter-spacing:-.052em;line-height:.94}
+.bm-ratio strong {display:block;font-size:clamp(44px,7.2vw,108px);font-family:Pixel,monospace;font-weight:400;letter-spacing:-.065em;line-height:.94}
 .bm-ratio > span {display:block;color:var(--steel);margin-top:.45em;font-size:clamp(14px,1.25vw,18px)}
 .bm-tasks {display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--rule)}
-.bm-tasks button {color:var(--steel);min-height:46px;padding:.7em 0;position:relative;font-weight:510;letter-spacing:-.025em}
+.bm-tasks button {color:var(--steel);min-height:46px;padding:.7em 0;position:relative;font:400 clamp(16px,1.48vw,24px)/1.2 Pixel,monospace;letter-spacing:-.025em}
 .bm-tasks button span+span {display:none}
 .bm-tasks button::after {content:"";position:absolute;inset:auto 0 -1px;height:2px;transform:scaleX(0);background:var(--blue);transition:transform .18s cubic-bezier(.2,0,0,1)}
 .bm-tasks button[aria-checked=true] {color:white}
-.bm-tasks button[aria-checked=true]::after {transform:scaleX(1)}
+.bm-tasks button[aria-checked=true]::after {transform:scaleX(1);box-shadow:0 1px 12px #376cff88}
 @media(hover:hover) {
-  .bm-tasks button:hover,.race-replay:hover {color:white}
+  .bm-tasks button:hover {color:white}
   .bm-tasks button[aria-checked=false]:hover::after {transform:scaleX(1);background:#5a6986}
 }
-.bm-race {height:clamp(415px,36vw,570px);margin-top:clamp(30px,3vw,52px);position:relative;isolation:isolate}
+.bm-race {height:clamp(380px,36vw,565px);margin-top:clamp(25px,3vw,48px);position:relative;isolation:isolate}
 .bm-race .terrain {position:absolute;inset:0;width:100%;height:100%;z-index:-1;mask-image:linear-gradient(black 72%,transparent)}
 .plot {position:relative;margin:0 var(--gutter);height:100%}
-.lane {height:36%;position:relative}
-.lane canvas {display:block;width:100%;height:100%}
-.bm-time {position:absolute;top:0;left:var(--label);display:grid;font-weight:550;font-size:clamp(16px,1.54vw,22px);letter-spacing:-.025em;line-height:1.22}
-.bm-time span {font:400 clamp(22px,2.05vw,32px)/1.22 Pixel,monospace;letter-spacing:-.025em}
-.lane:first-child {color:#c6cfe2}
-.lane+.lane span {color:#acd1ff}
-.lane+.lane .bm-time {left:auto;right:10%}
-.bm-time::after {content:"";position:absolute;left:0;right:-5px;top:calc(100% + 4px);height:10px;border-top:1px solid;border-right:1px solid;transform:skew(38deg);transform-origin:left top;opacity:.72}
-.bm-time::before {content:"";position:absolute;right:-15px;top:calc(100% + 12px);width:4px;height:4px;border-radius:50%;background:currentColor}
-.race-finish {display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:-2vw;position:relative;color:var(--steel)}
-.race-replay {display:flex;align-items:center;gap:.48em;min-height:44px;font-weight:530;color:var(--ice)}
-.race-replay svg {width:1.25em}
+.lane,.lane canvas {position:absolute;inset:0;width:100%;height:100%}
+.bm-time {position:absolute;top:2%;text-shadow:0 1px 4px #000,0 0 10px #01040b;left:calc(50% + min(5.5vw,60px));transform:translateX(-50%);display:flex;gap:.5em;align-items:baseline;color:#d6dfed;font:400 clamp(18px,1.82vw,28px)/1.15 Pixel,monospace;letter-spacing:-.03em;white-space:nowrap}
+.bm-time span {color:#fff;font-size:1.22em}
+.lane+.lane .bm-time {top:39%;color:#98baff}
+.bm-time::before {content:"";align-self:center;width:.36em;height:.36em;background:#a3aec4}
+.lane+.lane .bm-time::before {background:var(--blue);box-shadow:0 0 12px #568bff}
 #benchmarks table {width:100%;border-collapse:collapse;font-size:clamp(14px,1.3vw,18px);text-align:right}
 #benchmarks caption {color:var(--steel);font-size:clamp(14px,1.1vw,16px);text-align:left;line-height:1.55}
 #benchmarks th,#benchmarks td {padding:.75em 0;border-bottom:1px solid var(--rule)}
@@ -50,28 +44,23 @@
 #benchmarks thead,#benchmarks td:nth-child(3) {color:var(--steel)}
 .bm-sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 {{resultStyles}}
-#results {margin-top:clamp(60px,7vw,125px)}
+#results {margin-top:clamp(24px,3.4vw,60px)}
 @media(max-width:700px){
   .bm-tasks button {font-size:clamp(13px,3.8vw,17px)}
   .bm-tasks button span:first-child {display:none}
   .bm-tasks button span+span {display:block}
   .bm-head {display:block}
-  #benchmarks .bm-head h2 {font-size:clamp(34px,11vw,55px);line-height:1.02}
-  .bm-sub {text-wrap:pretty;font-size:clamp(16px,4.65vw,22px);margin-top:.6em}
-  .bm-race {height:clamp(394px,110vw,530px);margin-top:8vw}
-  .lane {height:35%}
-  .bm-time {font-size:16px;color:var(--ice)}
-  .bm-time span {font-size:clamp(19px,5.2vw,26px)}
-  .lane+.lane .bm-time {right:13%}
-  .race-finish {margin-top:10px;gap:8px}
-  .race-finish p {font-size:15px;max-width:23ch;text-wrap:balance}
-  .bm-ratio {text-align:left;color:white;display:flex;align-items:baseline;gap:8px;margin-bottom:.4em}
-  .bm-ratio strong {font-size:clamp(42px,13.4vw,72px)}
-  .bm-ratio > span {font-size:clamp(24px,7vw,38px);font-weight:540;letter-spacing:-.045em;color:white}
-  .bm-ratio > span span {display:none}
-  #results {margin-top:56px}
+  #benchmarks .bm-head h2 {font-size:clamp(27px,8.6vw,53px);line-height:1.04}
+  .bm-sub {text-wrap:pretty;font-size:clamp(16px,4.35vw,22px);margin-top:.6em}
+  .bm-race {height:clamp(312px,88vw,450px);margin-top:6vw}
+  .bm-time {font-size:clamp(16px,4.8vw,22px);top:0;left:0;transform:none}
+  .lane+.lane .bm-time {top:0;left:auto;right:0}
+  .bm-time span {font-size:1.05em}
+  .bm-ratio {text-align:left;color:white;display:flex;align-items:baseline;gap:10px}
+  .bm-ratio strong {font-size:clamp(44px,14vw,72px);color:#acd1ff}
+  .bm-ratio > span {font:400 clamp(17px,5.1vw,26px)/1.2 Pixel,monospace;letter-spacing:-.03em;color:white}
+  #results {margin-top:52px}
 }
-@media(prefers-reduced-motion:reduce){.race-replay{display:none}.race-finish p{max-width:none}}
 </style>
 <div class="bm-wrap">
   <div class="bm-tasks" role="radiogroup" aria-label="Compare Cargo tasks on ripgrep">
@@ -79,7 +68,7 @@
   </div>
   <div class="bm-head">
     <h2 id="benchmarks-title">{{taskName}}</h2>
-    <p class="bm-ratio"><strong><span data-ratio>{{ratio}}</span>×</strong><span>as fast<span> as standard Cargo</span></span></p>
+    <p class="bm-ratio"><strong><span data-ratio>{{ratio}}</span>×</strong><span>as fast as Cargo</span></p>
     <p class="bm-sub">{{taskDescription}}</p>
   </div>
 </div>
@@ -97,14 +86,6 @@
   </div>
 </div>
 <div class="bm-wrap">
-  <div class="race-finish">
-    <p>The race stops when Scint finishes.</p>
-    <button class="race-replay" type="button" aria-label="Replay race">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
-        <path d="M21 11a9 9 0 1 0-2.6 7.4M21 4v7h-7"/>
-      </svg>Replay
-    </button>
-  </div>
   <p class="bm-sr" role="status" data-status></p>
   {{results}}
 </div>

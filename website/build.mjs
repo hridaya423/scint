@@ -39,10 +39,10 @@ function task(id,name,description){
   return {id,name,description,scint,stock,n:rounds,t:[ms(scint),ms(stock)],
     rust:duration(stock),duration:duration(scint),r:(stock/scint).toPrecision(3)}
 }
-const check=task('check-after-build','After a build','Check ripgrep right after a build.')
+const check=task('check-after-build','Check after a build','Run cargo check on ripgrep right after compiling it.')
 const repeat=task('repeat-check','Repeat check','Check ripgrep again with no edits.')
-const release=task('release','Cold builds','Build ripgrep from scratch.')
-const tasks=[release,task('edit-dev','After an edit','Rebuild ripgrep after a one-line edit.'),check,repeat]
+const release=task('release','Cold builds','Build ripgrep from scratch with an empty cache.')
+const tasks=[release,task('edit-dev','Rebuild after an edit','Change one line of code in ripgrep and build it again.'),check,repeat]
 const buttons=tasks.map(({name},i)=>
   `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><span>${name}</span><span>${['Cold build','Rebuild','Check','Recheck'][i]}</span></button>`
 ).join('\n    ')

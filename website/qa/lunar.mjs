@@ -32,12 +32,14 @@ try{
     await p.waitForTimeout(2900)
     const blueRim=await p.locator('.landscape').evaluate(c=>{
       const {width:w,height:h}=c,ctx=c.getContext('2d')
-      const pixels=ctx.getImageData(0,Math.floor(.59*h),w,Math.ceil(.23*h)).data
+      const pixels=ctx.getImageData(0,Math.floor(.56*h),w,Math.ceil(.36*h)).data
       let blue=0
-      for(let x=0;x<w;x++)for(let i=4*x;i<pixels.length;i+=4*w){
-        if(!pixels[i+3])continue
+      for(let x=0;x<w;x++){
+        // Follow the solid ground up to its edge, skipping isolated stars above it.
+        let i=pixels.length-4*w+4*x
+        if(!pixels[i+3]) throw Error('Missing ground at '+x)
+        while(i>=4*w && pixels[i-4*w+3]) i-=4*w
         if(pixels[i+2]-pixels[i]>24)blue++
-        break
       }
       return blue/w
     })

@@ -83,7 +83,9 @@ try {
     const valid=await page.locator('header').first().evaluate(header=>{
       const mark=header.querySelector('.signature').getBoundingClientRect()
       const links=[...header.querySelectorAll('nav a')].filter(el=>el.clientWidth)
-      return (innerWidth<=360 ? ['Benchmarks','Get started'] : ['Sponsor','Star','Get started']).every(name=>links.some(a=>a.textContent.trim().startsWith(name))) &&
+      const mobile=innerWidth<=600
+      return !!header.querySelector('.menu').clientWidth===mobile &&
+        (mobile ? ['Get started'] : ['Benchmarks','Sponsor','Star','Get started']).every(name=>links.some(a=>a.textContent.trim().startsWith(name))) &&
         links.every(a=>getComputedStyle(a).fontFamily.startsWith('Pixel') && a.getBoundingClientRect().left>=mark.right && a.getBoundingClientRect().right<=innerWidth)
     })
     assert.ok(valid,'Header layout or type at '+width)

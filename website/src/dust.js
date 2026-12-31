@@ -22,7 +22,7 @@ function sample() {
   for (let y=0;y<448;y+=5) {
     for (let x=0;x<1588;x+=5) {
       if (!pixels[4*(1588*y+x)+3]) continue
-      const drift = Math.pow(y/448,4)
+      const drift = Math.pow(y/448,3)
       const scatter = drift*random()**5
       dots.push([x+scatter*(random()-.5)*100,y+scatter*70,3.9-random()*.9-drift,1-random()*(.16+.68*drift)])
     }
@@ -36,9 +36,9 @@ function paint() {
   ctx.setTransform(canvas.width/1588,0,0,canvas.height/480,0,0)
   const ink = ctx.createLinearGradient(0,0,0,480)
   ink.addColorStop(0,'#fff')
-  ink.addColorStop(.32,'#eaf4ff')
+  ink.addColorStop(.32,'#dce9ff')
   ink.addColorStop(.65,'#5689ff')
-  ink.addColorStop(.92,'#215aff')
+  ink.addColorStop(.92,'#3262ff')
   ink.addColorStop(1,'#123478')
   ctx.fillStyle = ink
   for (const [x,y,w,a] of dots) {

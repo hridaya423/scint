@@ -16,17 +16,17 @@ The opening follows the video clock. Both rabbits start together. When Scint fin
 | Headline and benchmark, [style.css](src/style.css#L97) | Support | 2.32 | 0.40 | Rise 8 px together. | The shot reveals both lines. |
 | Header, [style.css](src/style.css#L96) | Support | 2.32 | 0.46 | Appear with the sky. | Links work as soon as they appear. |
 | Planet, [style.css](src/style.css#L98) | Decoration | 2.40 | 0.34 | Fade above the stationary nose. | Completes the i. |
-| [Rabbits](benchmarks/hares.js) | Lead | On entry, task change or replay | 1.65 | Each bound follows distance along the track. | Cargo travels the fraction given by the Scint median divided by the Cargo median. |
+| [Rabbits](benchmarks/hares.js) | Lead | On entry or task change | 1.65 | Each bound follows distance along the track. | Cargo travels the fraction given by the Scint median divided by the Cargo median. |
 | Trails | Support | Together with rabbits | 1.65 | Light trails grow from the last stride. | Their length follows distance travelled. |
 | Finish line | Support | 1.65 | 0.34 | The blue gate flashes once. | Both rabbits freeze on contact. |
 | Fabric, [cloth.js](src/cloth.js#L60) | Lead | In view | Continuous | Folds and their shadows travel from pole to hem. | The printed mark follows the same surface. |
 
 ## What stays still
 
-The skip label stays under the pointer until the navigation appears. The cold build result travels with its headline. The planet stays at its final size. The benchmark labels, winning ratio and tabs remain readable during the replay. The terrain and pole hold the flag in place.
+The skip label stays under the pointer until the navigation appears. The cold build result travels with its headline. The planet stays at its final size. The benchmark labels, winning ratio and tabs remain readable throughout the race. The terrain and pole hold the flag in place.
 
 ## Feel check
 
 Compare [the end of the camera move](qa/output/cut/opening/390-2.32.jpg), [mid-dissolve](qa/output/cut/opening/390-2.55.jpg) and [the live page](qa/output/cut/opening/390-2.79.jpg) on a tall phone. Watch the nose and the top edge of the lettering for any second outline during the dissolve. Escape, scrolling, changing tabs and reduced motion end the opening immediately.
 
-Switch from a cold build to a repeat check. Cargo should be much closer to the finish when Scint arrives. Replay and switch tasks mid-stride. Each runner should start again immediately. With reduced motion, show the finish without the run or flash. Both setup panels open below the heading without moving it.
+Switch from a cold build to a repeat check. Cargo should be much closer to the finish when Scint arrives. Change tasks mid-stride. Each runner should start again immediately. With reduced motion, show the finish without the run or flash. Both setup panels open below the heading without moving it.

@@ -74,7 +74,7 @@ function resize(){
     height=nextHeight
     paint()
   }
-  terrain(gw,gh,Math.round((flag.offsetLeft+.021*h)*scale))
+  terrain(gw,gh,Math.round((flag.offsetLeft+.021*h*.7)*scale))
 }
 const clamp=x=>Math.max(-1,Math.min(1,x))
 function touch(e){

@@ -92,8 +92,8 @@ nav a:active,.foot-links a:active {transform:scale(.97)}
 .pitch {align-self:center;text-align:center;padding:1.45cqw 0 1.1cqw}
 h1,h2 {font:400 4.53cqw/1.04 Pixel,monospace;letter-spacing:-.004em;-webkit-text-stroke:.021em}
 h1 span {white-space:nowrap}
-.hero h1,.page h2 {font-family:Flight,sans-serif;letter-spacing:-.046em;font-weight:590;-webkit-text-stroke:0}
-.hero h1 {font-size:calc(5.68 * var(--unit))}
+.hero h1,.page h2 {letter-spacing:-.038em;-webkit-text-stroke:.018em}
+.hero h1 {font-size:calc(5.36 * var(--unit))}
 .pitch strong {font-weight:570;color:#acd1ff}
 .pitch a:hover {text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
 .pitch p {margin:.56em auto 0;color:#d7dfef;font:410 max(16px,1.86 * var(--unit))/1.3 Flight,sans-serif;letter-spacing:-.021em;text-wrap:balance}
@@ -120,19 +120,20 @@ button:active{transform:scale(.97)}
 .article-link,details a,.story article a{color:#88b5ff;text-decoration:underline;text-decoration-color:#8db5ff66;text-underline-offset:.24em}
 .article-link:hover,details a:hover,.story article a:hover{color:white}
 .article-link {font-size:clamp(14px,1.26cqw,20px)}
-.questions summary {font-size:clamp(16px,1.66cqw,24px);font-weight:510;letter-spacing:-.033em}
+.questions summary,.instructions summary {font:400 clamp(17px,1.55cqw,24px)/1.35 Pixel,monospace;letter-spacing:-.022em}
+details[open] summary {color:var(--accent)}
 .questions p {max-width:60ch;line-height:1.62;margin-bottom:1.55em}
 .start {
   isolation:isolate; position:relative; margin-top:4cqw;
-  padding:clamp(46px,6cqw,110px) var(--gutter) 15cqw;
-  min-height:43.48cqw;
+  padding:clamp(46px,6cqw,110px) var(--gutter) 40cqw;
+  min-height:64cqw;
   background:#000;
   overflow-anchor:none;
 }
-.moon {position:absolute;bottom:0;right:0;z-index:-1;width:100%;aspect-ratio:2.3;mask-image:linear-gradient(transparent,black 10% 94%,transparent)}
+.moon {position:absolute;bottom:0;right:0;z-index:-1;width:100%;height:62cqw;mask-image:linear-gradient(transparent,black 8% 94%,transparent)}
 .moon:not(.landed) .flag {visibility:hidden}
-.landscape {display:block;width:100%;height:100%}
-.flag {position:absolute;left:71%;top:7%;width:29%;height:59%;touch-action:pan-y;user-select:none}
+.landscape {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.flag {position:absolute;left:calc(75% - 1.09cqw);top:4.9%;width:26%;height:41.3%;touch-action:pan-y;user-select:none}
 .flag.over-cloth {cursor:grab}
 .moon.dragging,.moon.dragging .flag {cursor:grabbing}
 @media(prefers-reduced-motion:reduce){.flag{pointer-events:none}}
@@ -194,20 +195,21 @@ details pre {
   border-radius: 6px;
 }
 footer {overflow-anchor:none}
-.dust {position:relative;width:96%;margin:1cqw auto 0;color:#97b9ff}
+.dust {position:absolute;left:3.5%;width:93%;bottom:7.8cqw;color:#97b9ff}
+.moon::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 70% 51% at 50% 86%,#133998,#03132f 52%,transparent 95%)}
 .dust svg,.dust canvas {display:block;width:100%}
 .dust svg {mask-image:linear-gradient(black 50%,transparent)}
 .dust canvas {position:absolute;inset:0;height:100%;pointer-events:none}
 @media (hover:hover) and (prefers-reduced-motion:no-preference) {
   .dust::after {
     content:"";position:absolute;inset:0;pointer-events:none;mix-blend-mode:color-dodge;
-    background:linear-gradient(105deg,transparent calc(var(--light,50%) - 12%),#8aadeb var(--light,50%),transparent calc(var(--light,50%) + 12%));
+    background:radial-gradient(ellipse 14% 50% at var(--light,50%) 52%,#8aaeff,#457aff88 45%,transparent);
     opacity:0;transition:opacity .22s ease-out
   }
   .dust:hover::after {opacity:1}
 }
 .dust:has(canvas[width]) svg {visibility:hidden}
-.foot-links {margin:0 4.5cqw;border-top:1px solid var(--rule);justify-content:space-between;font-size:max(14px,.9em);gap:1em}
+.foot-links {margin:0 var(--gutter);justify-content:space-between;font:400 clamp(15px,1.3cqw,21px)/1.35 Pixel,monospace;gap:1.4em}
 .foot-links .signature {margin-right:auto}
 nav .on-github,.star-count:empty,.foot-links .star-count {display:none}
 footer .signature { color: #b8b9bb }
@@ -237,7 +239,7 @@ footer a { padding-block: .5em }
   .sky{min-height:clamp(78cqw,48svh,103cqw);padding-bottom:1cqw}
   header{padding:4cqw 5.5cqw 0}
   .signature>svg{width:clamp(92px,25cqw,132px)}
-  nav{gap:4cqw;font:550 clamp(14px,3.8cqw,17px)/1.2 Flight,sans-serif}
+  nav{gap:4cqw;font:400 clamp(15px,4cqw,18px)/1.2 Pixel,monospace}
   .primary{padding:.56em 1em;min-height:38px;order:-1}
   .hero nav{margin-right:-10px}
   .story nav .star,.story nav .sponsor{display:none}
@@ -248,10 +250,10 @@ footer a { padding-block: .5em }
   nav .menu svg {height:24px;width:24px}
   #site-links[popover]{display:none;position:fixed;inset:max(74px,16cqw) 4cqw auto auto;width:210px;padding:10px 18px;border:1px solid var(--rule);border-radius:10px;margin:0;color:white;background:#0c111c;box-shadow:0 12px 40px #0009}
   #site-links[popover]:popover-open{display:grid}
-  #site-links a{justify-content:flex-start;min-height:46px;font:500 17px Flight,sans-serif}
+  #site-links a{justify-content:flex-start;min-height:46px;font:400 17px Pixel,monospace}
   #site-links .sponsor span,#site-links .star span:first-of-type{display:inline}
   .pitch{padding:5cqw 0}
-  .hero h1{font-size:10.35cqw;line-height:1.04}
+  .hero h1{font-size:9.95cqw;line-height:1.04}
   h1 span{display:block}
   .pitch p{font-size:max(17px,4.9cqw);margin-top:1em;max-width:30ch}
   .hero{--sun:6.8cqw;background:radial-gradient(ellipse 56cqw 53cqw at 50% calc(100% - 30cqw),#204580,#09162d 51%,transparent),#01040b}
@@ -260,9 +262,11 @@ footer a { padding-block: .5em }
   #faq{display:block}
   #faq>div:first-child{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:1.5em}
   .instructions {width:100%}
-  .start {--scene:clamp(58cqw,100svh - 500px,65cqw);padding-block:10cqw var(--scene)}
-  .moon {height:calc(var(--scene) + 3cqw)}
-  .flag {left:auto;right:0;width:calc((var(--scene) + 3cqw)*.8)}
+  .instructions summary {font-size:clamp(15px,4.3cqw,18px)}
+  .start {padding-block:10cqw 85cqw}
+  .moon {height:84cqw}
+  .dust {bottom:11.8cqw}
+  .flag {left:calc(46.2% - 1.5cqw);width:48%}
   .foot-links {padding-block:4cqw;gap:0;font-size:clamp(13px,3.5cqw,16px)}
   .foot-links .signature {display:none}
 }
