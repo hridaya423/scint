@@ -1,418 +1,112 @@
 <section id="benchmarks" aria-labelledby="benchmarks-title">
 <style>
 #benchmarks {
-  --blue: #275bff;
-  --ice: #f2f6ff;
-  --steel: #a2adc3;
-  --mono: Departure, ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-  background: #000;
-  color: var(--ice);
-  color-scheme: dark;
-  font-family: Flight, "Helvetica Neue", Helvetica, Arial, sans-serif;
-  position: relative;
-  padding: clamp(28px, 3.2vw, 46px) 0 clamp(26px, 2.8vw, 40px);
-  overflow: clip;
-  line-height: 1.4;
+  --blue:#427dff;
+  --ice:#f2f6ff;
+  --steel:#b7c2d4;
+  position:relative;
+  padding:clamp(30px,5vw,86px) 0 clamp(26px,3vw,48px);
+  overflow:clip;
+  background:linear-gradient(#000,#020713 17%,#000 35%);
+  line-height:1.4;
+  font-variant-numeric:tabular-nums;
 }
-#benchmarks *, #benchmarks *::before, #benchmarks *::after { box-sizing: border-box }
-#benchmarks .bm-wrap { width: min(88%, 1190px); margin: 0 auto }
-#benchmarks .bm-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 32px }
-#benchmarks h2 { margin: 0 }
-#benchmarks .bm-sub { margin: .7em 0 0; color: var(--steel); font-size: clamp(13px, 1.3vw, 18px); letter-spacing: -.01em; max-width: 34ch; text-wrap: balance }
-#benchmarks .bm-ratio { color:var(--ice); margin: 0; text-align: right; flex: none }
-#benchmarks .bm-ratio b { font-weight: inherit }
-#benchmarks .bm-ratio strong { display: block; font:400 clamp(52px,9vw,130px) Pixel,monospace; letter-spacing: -.045em; line-height: .82; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: .05em }
-#benchmarks .bm-ratio strong i { font-style: normal; color: var(--blue); font-weight: 500; margin-left: .03em }
-#benchmarks .bm-ratio span { display: block; margin-top: .65em; font-size: clamp(13px, 1.3vw, 18px); font-weight: 600; letter-spacing: -.015em }
-#benchmarks .bm-ratio[data-winner="stock"] strong { color: var(--steel) }
-#benchmarks .bm-ratio[data-winner="stock"] i { color: var(--steel) }
-#benchmarks .bm-tasks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: clamp(18px, 2vw, 28px) }
-#benchmarks .bm-tasks button {
-  appearance: none; background: none; border: 0; border-radius: 0; margin: 0; cursor: pointer;
-  text-align: left; color: var(--steel); font: inherit; padding: 8px 10px 11px 0; position: relative;
-  min-width: 0; -webkit-tap-highlight-color: transparent;
-  transition: color .15s ease, transform .14s cubic-bezier(.23,1,.32,1);
+.bm-wrap {margin:0 var(--gutter)}
+.bm-head {display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 16px;margin:clamp(28px,3vw,52px) 0 0}
+#benchmarks h2 {margin:0}
+.bm-sub {margin-top:.5em;color:var(--steel);font-size:clamp(16px,1.72vw,25px);letter-spacing:-.03em;text-wrap:balance}
+.bm-ratio {grid-area:1/2/3;align-self:center;color:#acd1ff;text-align:right}
+.bm-ratio strong {display:block;font-size:clamp(44px,7.2vw,108px);font-weight:540;letter-spacing:-.052em;line-height:.94}
+.bm-ratio > span {display:block;color:var(--steel);margin-top:.45em;font-size:clamp(14px,1.25vw,18px)}
+.bm-tasks {display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--rule)}
+.bm-tasks button {color:var(--steel);min-height:46px;padding:.7em 0;position:relative;font-weight:510;letter-spacing:-.025em}
+.bm-tasks button span+span {display:none}
+.bm-tasks button::after {content:"";position:absolute;inset:auto 0 -1px;height:2px;transform:scaleX(0);background:var(--blue);transition:transform .18s cubic-bezier(.2,0,0,1)}
+.bm-tasks button[aria-checked=true] {color:white}
+.bm-tasks button[aria-checked=true]::after {transform:scaleX(1)}
+@media(hover:hover) {
+  .bm-tasks button:hover,.race-replay:hover {color:white}
+  .bm-tasks button[aria-checked=false]:hover::after {transform:scaleX(1);background:#5a6986}
 }
-#benchmarks .bm-tasks button b { display: block; font-size: clamp(13px, 1.35vw, 19px); font-weight: 600; letter-spacing: -.025em; line-height: 1.2 }
-#benchmarks .bm-tasks button small { display: block; margin-top: 3px; font: clamp(11px, 1vw, 14px)/1.4 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.03em; color: var(--steel) }
-#benchmarks .bm-tasks button::after { content: ""; position: absolute; left: 0; right: 14px; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, #8791a540 0 4px, transparent 4px 8px) }
-#benchmarks .bm-tasks button[aria-checked="true"] { color: var(--ice) }
-#benchmarks .bm-tasks button[aria-checked="true"]::after { background: var(--blue); box-shadow: 0 0 18px #275bff }
-#benchmarks .bm-tasks button:active { transform: scale(.97) }
-#benchmarks .bm-tasks button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px }
-@media (hover: hover) { #benchmarks .bm-tasks button:hover { color: var(--ice) } }
-#benchmarks .bm-race { margin-top: clamp(16px, 2.2vw, 30px) }
-#benchmarks .bm-lane + .bm-lane { margin-top: clamp(8px, 1vw, 14px) }
-#benchmarks .bm-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px }
-#benchmarks .bm-name { font-size: clamp(14px, 1.6vw, 23px); font-weight: 700; letter-spacing: -.035em }
-#benchmarks .bm-lane[data-runner="stock"] .bm-name { color: var(--steel) }
-#benchmarks .bm-time { font: 400 clamp(19px, 2.55vw, 36px)/1.15 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.045em; white-space: nowrap }
-#benchmarks .bm-time em { font-style: normal; font-size: .46em; font-weight: 500; color: var(--steel); margin-left: .5em; letter-spacing: 0 }
-#benchmarks canvas { display: block; width: 100%; image-rendering: pixelated }
-#benchmarks .bm-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 6px 24px; margin-top: 12px; color: var(--steel); font: clamp(11px, .95vw, 13px)/1.55 var(--mono); letter-spacing: -.025em }
-#benchmarks .bm-foot p { margin: 0 }
-#benchmarks .bm-clock { flex: none; color: var(--ice); font-variant-numeric: tabular-nums; text-align: right }
-#benchmarks table { width: 100%; border-collapse: collapse; font-size: clamp(12px, 1.22vw, 17px); text-align: right; font-variant-numeric: tabular-nums }
-#benchmarks caption { color: var(--steel); padding: 0 0 1em; font-size: clamp(12px, 1.1vw, 15px); text-align: left; line-height: 1.55; text-wrap: balance }
-#benchmarks th, #benchmarks td { padding: .75em 0; border-top: 1px solid var(--rule) }
-#benchmarks th { font-weight: 550 }
-#benchmarks th:first-child { text-align: left }
-#benchmarks thead, #benchmarks td:nth-child(3) { color: var(--steel) }
-#benchmarks td:last-child { font-family: var(--mono) }
-#benchmarks .bm-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+.bm-race {height:clamp(415px,36vw,570px);margin-top:clamp(30px,3vw,52px);position:relative;isolation:isolate}
+.bm-race .terrain {position:absolute;inset:0;width:100%;height:100%;z-index:-1;mask-image:linear-gradient(black 72%,transparent)}
+.plot {position:relative;margin:0 var(--gutter);height:100%}
+.lane {height:36%;position:relative}
+.lane canvas {display:block;width:100%;height:100%}
+.bm-time {position:absolute;top:0;left:var(--label);display:grid;font-weight:550;font-size:clamp(16px,1.54vw,22px);letter-spacing:-.025em;line-height:1.22}
+.bm-time span {font:400 clamp(22px,2.05vw,32px)/1.22 Pixel,monospace;letter-spacing:-.025em}
+.lane:first-child {color:#c6cfe2}
+.lane+.lane span {color:#acd1ff}
+.lane+.lane .bm-time {left:auto;right:10%}
+.bm-time::after {content:"";position:absolute;left:0;right:-5px;top:calc(100% + 4px);height:10px;border-top:1px solid;border-right:1px solid;transform:skew(38deg);transform-origin:left top;opacity:.72}
+.bm-time::before {content:"";position:absolute;right:-15px;top:calc(100% + 12px);width:4px;height:4px;border-radius:50%;background:currentColor}
+.race-finish {display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:-2vw;position:relative;color:var(--steel)}
+.race-replay {display:flex;align-items:center;gap:.48em;min-height:44px;font-weight:530;color:var(--ice)}
+.race-replay svg {width:1.25em}
+#benchmarks table {width:100%;border-collapse:collapse;font-size:clamp(14px,1.3vw,18px);text-align:right}
+#benchmarks caption {color:var(--steel);font-size:clamp(14px,1.1vw,16px);text-align:left;line-height:1.55}
+#benchmarks th,#benchmarks td {padding:.75em 0;border-bottom:1px solid var(--rule)}
+#benchmarks th:first-child {text-align:left}
+#benchmarks thead,#benchmarks td:nth-child(3) {color:var(--steel)}
+.bm-sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 {{resultStyles}}
-@media (max-width: 600px) {
-  #benchmarks .bm-head { flex-direction: column; align-items: stretch; gap: 16px }
-  #benchmarks .bm-sub { margin-top: 6px; max-width: none }
-  #benchmarks .bm-ratio { display: flex; align-items: flex-end; gap: 14px; text-align: left }
-  #benchmarks .bm-ratio span { margin: 0 0 2px; line-height: 1.25; max-width: 16ch }
-  #benchmarks .bm-ratio strong { font-size: clamp(49px, 15.6vw, 68px) }
-  #benchmarks .bm-tasks { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 6px }
-  #benchmarks .bm-foot { flex-direction: column }
-  #benchmarks .bm-clock { text-align: left }
+#results {margin-top:clamp(60px,7vw,125px)}
+@media(max-width:700px){
+  .bm-tasks button {font-size:clamp(13px,3.8vw,17px)}
+  .bm-tasks button span:first-child {display:none}
+  .bm-tasks button span+span {display:block}
+  .bm-head {display:block}
+  #benchmarks .bm-head h2 {font-size:clamp(34px,11vw,55px);line-height:1.02}
+  .bm-sub {text-wrap:pretty;font-size:clamp(16px,4.65vw,22px);margin-top:.6em}
+  .bm-race {height:clamp(394px,110vw,530px);margin-top:8vw}
+  .lane {height:35%}
+  .bm-time {font-size:16px;color:var(--ice)}
+  .bm-time span {font-size:clamp(19px,5.2vw,26px)}
+  .lane+.lane .bm-time {right:13%}
+  .race-finish {margin-top:10px;gap:8px}
+  .race-finish p {font-size:15px;max-width:23ch;text-wrap:balance}
+  .bm-ratio {text-align:left;color:white;display:flex;align-items:baseline;gap:8px;margin-bottom:.4em}
+  .bm-ratio strong {font-size:clamp(42px,13.4vw,72px)}
+  .bm-ratio > span {font-size:clamp(24px,7vw,38px);font-weight:540;letter-spacing:-.045em;color:white}
+  .bm-ratio > span span {display:none}
+  #results {margin-top:56px}
 }
-@media (prefers-reduced-motion: reduce) { #benchmarks .bm-tasks button { transition: none } }
+@media(prefers-reduced-motion:reduce){.race-replay{display:none}.race-finish p{max-width:none}}
 </style>
-
 <div class="bm-wrap">
-  <div class="bm-head">
-    <div>
-      <h2 id="benchmarks-title">Benchmarks</h2>
-      <p class="bm-sub">Four Cargo tasks on ripgrep. The clock stops when the first rabbit finishes.</p>
-    </div>
-    <p class="bm-ratio" data-winner="{{winner}}">
-      <strong><b data-ratio>{{ratio}}</b><i>×</i></strong>
-      <span data-verdict>{{verdict}}</span>
-    </p>
-  </div>
-
-  <div class="bm-tasks" role="radiogroup" aria-label="Cargo task">
+  <div class="bm-tasks" role="radiogroup" aria-label="Compare Cargo tasks on ripgrep">
     {{buttons}}
   </div>
-
-  <div class="bm-race">
-    <div class="bm-lane" data-runner="scint">
-      <div class="bm-line"><span class="bm-name">Scint v0.1.0</span><span class="bm-time"><span data-time>{{scintTime}}</span><em>ms</em></span></div>
+  <div class="bm-head">
+    <h2 id="benchmarks-title">{{taskName}}</h2>
+    <p class="bm-ratio"><strong><span data-ratio>{{ratio}}</span>×</strong><span>as fast<span> as standard Cargo</span></span></p>
+    <p class="bm-sub">{{taskDescription}}</p>
+  </div>
+</div>
+<div class="bm-race">
+  <canvas class="terrain" aria-hidden="true"></canvas>
+  <div class="plot">
+    <div class="lane">
       <canvas aria-hidden="true"></canvas>
+      <div class="bm-time">Cargo<span data-time>{{rustDuration}}</span></div>
     </div>
-    <div class="bm-lane" data-runner="stock">
-      <div class="bm-line"><span class="bm-name">Rust 1.100.0</span><span class="bm-time"><span data-time>{{stockTime}}</span><em>ms</em></span></div>
+    <div class="lane">
       <canvas aria-hidden="true"></canvas>
+      <div class="bm-time">Scint<span data-time>{{scintDuration}}</span></div>
     </div>
   </div>
-
-  <div class="bm-foot">
-    <p>Median of <span data-runs>{{runs}}</span> runs · 8 vCPUs · Linux · 30 Dec 2026</p>
-    <p class="bm-clock" aria-hidden="true">photo finish at {{firstTime}} ms</p>
+</div>
+<div class="bm-wrap">
+  <div class="race-finish">
+    <p>The race stops when Scint finishes.</p>
+    <button class="race-replay" type="button" aria-label="Replay race">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
+        <path d="M21 11a9 9 0 1 0-2.6 7.4M21 4v7h-7"/>
+      </svg>Replay
+    </button>
   </div>
   <p class="bm-sr" role="status" data-status></p>
   {{results}}
 </div>
-
-<script>
-(() => {
-  const root = document.getElementById("benchmarks");
-  if (!root) return;
-  const TASKS = {{tasks}};
-  const BLUE = "#275bff", ICE = "#f2f6ff", STEEL = "#8791a5";
-  const SW = 54, SH = 34;
-
-  function sprite(pose, frame, pal) {
-    const g = Array.from({ length: SH }, () => Array(SW).fill(null));
-    const put = (x, y, c) => { if (x >= 0 && x < SW && y >= 0 && y < SH) g[y][x] = c; };
-    const oval = (cx, cy, rx, ry, a, c) => {
-      const s = Math.sin(a), k = Math.cos(a);
-      const r = Math.ceil(Math.max(rx,ry));
-      for (let y=Math.floor(cy)-r; y<=cy+r; y++) for (let x=Math.floor(cx)-r; x<=cx+r; x++) {
-        const dx = x + .5 - cx, dy = y + .5 - cy;
-        const u = dx * k + dy * s, v = dy * k - dx * s;
-        if (u * u / (rx * rx) + v * v / (ry * ry) <= 1) put(x, y, c);
-      }
-    };
-    const limb = (pts, r0, r1, c) => {
-      const n = pts.length - 1;
-      for (let i = 0; i < n; i++) for (let j = 0; j <= 24; j++) {
-        const f = j / 24, r = r0 + (r1 - r0) * (i + f) / n;
-        oval(pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f, r, r, 0, c);
-      }
-    };
-    const [hx,hy,back,sy,head,ear,kx,ky,heelX,heelY,footX,footY,elbowX,elbowY,wristX,wristY,pawX,pawY] = pose;
-    const fore = [[33,sy],[elbowX,elbowY],[wristX,wristY],[pawX,pawY]];
-    const hind = [[hx,hy],[kx,ky],[heelX,heelY],[footX,footY]];
-    const far = stride(frame + 2);
-    const farFore = [[32,sy],[far[12],far[13]],[far[14],far[15]],[far[16],far[17]]];
-    const farHind = [[hx,hy],[far[6],far[7]],[far[8],far[9]],[far[10],far[11]]];
-    limb(farHind,2.6,1,pal.far);
-    limb(farFore,1.8,.8,pal.far);
-    limb([[38,head-1],[35,head-6],[29,Math.max(1.7,ear-3.8)]],2.1,1.1,pal.far);
-
-    oval(hx-6,hy-2,3.4,2.7,-.28,pal.tail);
-    limb([[hx,hy],[(hx+32)/2,back-.5],[32,sy]],4.6,3.75,pal.base);
-    oval(hx,hy,6.6,6.1,-.3,pal.base);
-    oval(32,sy,5.7,4.8,-.35,pal.base);
-    limb([[33,sy],[39,head+.5]],3.85,3.3,pal.base);
-    oval(41,head,5.4,4.4,.18,pal.base);
-    oval(45.4,head+1.3,3.8,2.8,.24,pal.base);
-    limb(hind.slice(0,2),4.85,2.8,pal.base);
-    limb(hind.slice(1,3),3,1.25,pal.base);
-    limb(fore.slice(0,3),2.5,1.2,pal.base);
-
-    const lit = g.map(row => row.slice());
-    for (let yy=0; yy<SH; yy++) for (let x=0; x<SW; x++) {
-      if (lit[yy][x]!==pal.base) continue;
-      if (lit[yy-1]?.[x]!==pal.base) g[yy][x]=pal.light;
-      else if (lit[yy+1]?.[x]!==pal.base || lit[yy+2]?.[x]!==pal.base) g[yy][x]=pal.shade;
-    }
-    limb([[hx-3,hy-2],[hx-1,hy-4],[hx+2,hy-4],[hx+4,hy-2]],.62,.48,pal.shade);
-    limb(hind.slice(-2),1.28,1.05,pal.light);
-    limb(fore.slice(-2),1.13,1.02,pal.light);
-    limb([[38,head-1.6],[32,(ear+head)/2],[26,ear+1]],2.42,1.14,pal.shade);
-    limb([[38,head-2],[33,(ear+head)/2-1],[26,ear],[22,ear-.3]],2.35,.86,pal.light);
-    limb([[36,head-3],[32,(ear+head)/2-1],[26,ear]],.78,.41,pal.inner);
-    const ey=Math.round(head)-2;
-    for(let y=0;y<2;y++)for(let x=0;x<2;x++)put(43+x,ey+y,"#020810");
-    put(44,ey,"#fff");
-    put(48,ey+3,pal.inner);
-    put(46,ey+5,pal.shade);
-
-    const c = document.createElement("canvas");
-    c.width = SW; c.height = SH;
-    const x2 = c.getContext("2d");
-    g.forEach((row, yy) => row.forEach((col, x) => { if (col) { x2.fillStyle = col; x2.fillRect(x, yy, 1, 1); } }));
-    return c;
-  }
-
-  // A bound starts in extension. During stance the paw travels seven pixels
-  // back per key, cancelling the same forward distance on the track.
-  // hip, spine, shoulder, head, ear tip, knee, hock, hind toes, elbow, wrist, front toes
-  const keys = [
-    [16,17,17,17,13, 6, 14,21, 8,22, 1,24, 36,22,43,23,49,23],
-    [16,16,17,19,15, 7, 15,20, 8,19, 2,19, 35,23,43,26,48,27],
-    [17,15,16,20,17, 8, 20,20,12,18, 5,15, 33,24,40,30,45,31.7],
-    [18,15,16,22,19, 9, 23,20,16,20, 9,18, 30,25,34,31,38,31.7],
-    [20,16,15,22,19,10, 26,20,19,24,14,25, 28,25,27,31,31,31.7],
-    [21,18,15,21,18,10, 28,21,20,26,25,29, 30,25,25,29,24,31.7],
-    [21,21,17,20,16, 8, 28,23,24,30,32,31.7, 31,25,28,26,25,25],
-    [20,23,18,19,14, 6, 26,25,18,30,25,31.7, 31,24,36,26,38,24],
-    [18,22,18,17,13, 5, 23,26,12,31,18,31.7, 32,22,38,24,41,22],
-    [17,20,18,16,12, 4, 19,25, 9,29,11,31.7, 33,21,40,23,44,22],
-    [16,19,17,15,11, 4, 16,24, 9,27, 4,30, 34,20,42,21,47,21],
-    [16,18,17,16,12, 5, 14,22, 8,24, 1,26, 35,21,43,21,48,22]
-  ];
-  const count=keys.length*2, strideLength=keys.length*7;
-  function stride(frame){
-    const i=Math.floor(frame/2)%keys.length;
-    if(frame%2===0)return keys[i];
-    const at=k=>keys[(i+k+keys.length)%keys.length];
-    return keys[i].map((n,j)=>(9*(n+at(1)[j])-at(-1)[j]-at(2)[j])/16);
-  }
-  function cycle(palette){
-    return Array.from({length:count},(_,i)=>sprite(stride(i),i,palette));
-  }
-  const frames = {
-    scint: cycle({base:"#cfdcff", light:ICE, shade:"#7f9cff", far:"#4772dc", tail:"#ffffff", inner:BLUE}),
-    stock: cycle({base:"#788397", light:"#b4bfd2", shade:"#535e74", far:"#384256", tail:"#d6ddea", inner:"#37435c"})
-  };
-
-  const lanes = [...root.querySelectorAll(".bm-lane")].map(el => ({
-    id: el.dataset.runner, cv: el.querySelector("canvas"), time: el.querySelector("[data-time]")
-  }));
-  const radios = [...root.querySelectorAll('[role="radio"]')];
-  const ratio = root.querySelector("[data-ratio]");
-  const ratioBox = root.querySelector(".bm-ratio");
-  const verdict = root.querySelector("[data-verdict]");
-  const clock = root.querySelector(".bm-clock");
-  const status = root.querySelector("[data-status]");
-  const still = matchMedia("(prefers-reduced-motion: reduce)");
-  let current = 0, progress = 1, flash = 0, raf = 0;
-  const raceMs = 1380, exposureMs = 240;
-  // Integrate one acceleration curve for both lanes and the clock. The final
-  // 18% of the replay stretches the last bound before the shutter fires.
-  function raceTime(t) {
-    const ramp = .16, brake = .82;
-    const lead = t < ramp ? t*t/(2*ramp) : t-ramp*.5;
-    const slow = Math.max(0,t-brake);
-    return (lead-.4*slow*slow/(1-brake))/(1-ramp*.5-.4*(1-brake));
-  }
-
-  function size() {
-    const vw = root.clientWidth;
-    const px = vw < 600 ? 2 : vw < 1100 ? 3 : 4;
-    const h = vw < 600 ? 37 : vw < 1100 ? 37 : 39;
-    for (const l of lanes) {
-      l.w = Math.max(120, Math.round(l.cv.clientWidth / px));
-      l.h = h;
-      l.scale = px;
-      l.cv.width = l.w*px;
-      l.cv.height = h*px;
-      l.cv.style.height = h * px + "px";
-    }
-    draw();
-  }
-
-  function draw() {
-    const d = TASKS[current];
-    const first = Math.min(d.scint, d.stock);
-    for (const l of lanes) {
-      const c = l.cv.getContext("2d"), W = l.w, H = l.h;
-      c.setTransform(l.scale,0,0,l.scale,0,0);
-      c.imageSmoothingEnabled=false;
-      const ground = H - 5, mine = d[l.id], won = mine === first, blue = l.id === "scint";
-      const start = SW - 2, finish = W - 9;
-      const reach = progress * first / mine;
-      const nose = start + Math.round((finish-start)*reach*l.scale)/l.scale;
-      const travel = nose - start;
-      c.clearRect(0, 0, W, H);
-      const rect = (x, y, w, h, col, a = 1) => { c.globalAlpha = a; c.fillStyle = col; c.fillRect(x, y, w, h); c.globalAlpha = 1; };
-
-      for (let i = 0; i < W / 9; i++) {
-        const x = (i * 47 + (blue ? 3 : 29)) % W, y = (i * 23 + 5) % (ground - 10);
-        rect(x, y, 1, 1, i % 4 ? BLUE : ICE, i % 4 ? .5 : .28);
-      }
-      for (let i = 0; i < 22; i++) {
-        const w = Math.round(3 + i * 1.5);
-        rect(finish - w, H - 22 + i, w * 2 + 1, 1, BLUE, .035 + i * .004);
-      }
-      rect(0, ground, W, 1, BLUE, .9);
-      rect(0, ground + 1, W, 1, BLUE, .35);
-      for (let x = 0; x < W; x += 8) rect(x, ground + 3, 4, 1, STEEL, .32);
-      for (let x = 3; x < W; x += 16) rect(x, ground + 4, 2, 1, BLUE, .45);
-      for (let y = 3; y < ground; y += 4) rect(start, y, 1, 2, STEEL, .28);
-
-      for (let y = 0; y < H - 2; y += 2) {
-        rect(finish, y, 2, 2, (y / 2) % 2 ? BLUE : ICE);
-        rect(finish + 2, y, 2, 2, (y / 2) % 2 ? ICE : BLUE);
-      }
-      rect(finish - 1, 0, 1, ground, BLUE, .55);
-      rect(finish + 4, 0, 1, ground, BLUE, .55);
-
-      const speed = first / mine;
-      const fullBounds = Math.max(1,Math.round((finish-start)/strideLength-10/count));
-      const steps = fullBounds*count + 10;
-      const phase = 14 + reach*steps;
-      const f = Math.round(phase)%count;
-      const [hip,height] = stride(f);
-      const sx = nose-49;
-      const tail = sx+hip-6;
-      const ink = blue ? BLUE : STEEL;
-      const span = Math.min(travel*.88,(finish-start)*speed*.74);
-      const lift = Math.max(0,20-height);
-
-      for(let i=-2;i<=2;i++){
-        const len=span*[.41,.8,1,.65,.32][i+2];
-        const y=ground-17+i*3;
-        // The near end follows the hips. Older pixels keep their altitude.
-        for(let k=0;k<len;k+=3){
-          const fade=1-k/len;
-          const py=y+Math.round((height-17)*fade**5);
-          const x=Math.round(tail-k);
-          if(fade<.5 && (x+3*i)%5===0)continue;
-          const hot=fade>.76+.052*Math.abs(i);
-          rect(x-3,py,fade<.35?1:3,1,hot?ICE:ink,fade*(blue ? .96 : .68));
-          if(fade>.47)rect(x-3,py+1,3,1,ink,.33*fade);
-        }
-      }
-
-      // Dust originates at hind-foot push-off and falls back to the lane.
-      const age=((phase+count-18)%count)/count;
-      if(age<.52 && travel>4){
-        const contact=sx+11-age*(finish-start)*count/steps;
-        for(let i=0;i<8;i++){
-          const a=age*2;
-          const x=contact-a*(5+3*i);
-          const y=ground-1-(4+(7*i)%9)*a*(1-a)*3;
-          rect(Math.round(x),Math.round(y),i%3?1:2,1,i%3?ink:ICE,Math.max(0,1-a)*.81);
-        }
-      }
-      rect(sx+10,ground-1,29,1,ink,.26-lift*.025);
-      c.drawImage(frames[l.id][f],sx,ground-SH+1);
-      if(progress===1 && won){
-        rect(finish-1,0,6,ground,ICE,.16+.62*flash);
-        for(let i=1;i<13;i++)rect(finish-i,0,1,ground,BLUE,flash*.51*(1-i/13));
-        for(const [dx,y] of [[-5,4],[7,10],[-4,ground-5]]){
-          const x=finish+dx, spread=Math.round((1-flash)*2);
-          const py=y+(y<15?-1:1)*spread;
-          rect(x-1,py,3,1,ICE,.68+.32*flash);
-          rect(x,py-1,1,3,ICE,.68+.32*flash);
-        }
-      }
-    }
-  }
-
-  const fmt = n => n.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  function setClock() {
-    const first = Math.min(TASKS[current].scint, TASKS[current].stock);
-    clock.textContent = (progress < 1 ? "replay " : "photo finish at ") + fmt(first * progress) + " ms";
-  }
-
-  function freeze(){
-    cancelAnimationFrame(raf);
-    progress=1;
-    flash=0;
-    draw();
-    setClock();
-  }
-  function race(){
-    cancelAnimationFrame(raf);
-    if(still.matches || document.hidden)return freeze();
-    let t0;
-    progress=flash=0;
-    draw();
-    setClock();
-    const tick=now=>{
-      t0 ??= now;
-      const elapsed=now-t0;
-      progress=elapsed>=raceMs?1:raceTime(elapsed/raceMs);
-      flash=elapsed<raceMs?0:Math.max(0,1-(elapsed-raceMs)/exposureMs)**2;
-      draw();
-      setClock();
-      if(elapsed<raceMs+exposureMs)raf=requestAnimationFrame(tick);
-    };
-    raf=requestAnimationFrame(tick);
-  }
-  still.addEventListener('change',freeze);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)freeze()});
-
-  function select(i, animate) {
-    current = i;
-    const d = TASKS[i];
-    radios.forEach((b, j) => { b.setAttribute("aria-checked", j === i); b.tabIndex = j === i ? 0 : -1; });
-    lanes.forEach((l, j) => l.time.textContent = d.t[j]);
-    ratio.textContent = d.r;
-    ratioBox.dataset.winner = d.winner;
-    verdict.textContent = d.verdict;
-    root.querySelector("[data-runs]").textContent = d.n;
-    status.textContent = `${d.name}. Median of ${d.n} runs. Scint v0.1.0 ${d.t[0]} milliseconds, Rust 1.100.0 ${d.t[1]} milliseconds. ${d.verdict}, ${d.r} times.`;
-    seen.disconnect();
-    if (animate) race(); else freeze();
-  }
-
-  radios.forEach((b, i) => {
-    b.addEventListener("click", e => select(i, e.detail > 0));
-    b.addEventListener("keydown", e => {
-      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-      const to = e.key === "Home" ? 0 : e.key === "End" ? 3 : step ? (i + step + 4) % 4 : null;
-      if (to === null) return;
-      e.preventDefault();
-      cancelAnimationFrame(raf);
-      select(to, false);
-      radios[to].focus();
-    });
-  });
-
-  let width = 0;
-  new ResizeObserver(() => {
-    if (root.clientWidth !== width) { width = root.clientWidth; size(); }
-  }).observe(root);
-  size();
-
-  const seen = new IntersectionObserver(([e]) => {
-    if (e.intersectionRatio >= .5) { seen.disconnect(); race(); }
-  }, { threshold: .5 });
-  const observeRace=()=>seen.observe(root.querySelector(".bm-race"));
-  if(document.documentElement.classList.contains('launching')){
-    document.querySelector('.hero').addEventListener('flight-ready',observeRace,{once:true});
-  }else observeRace();
-})();
-</script>
+<script>{{orbit}}</script>
 </section>

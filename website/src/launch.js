@@ -2,7 +2,20 @@
  const doc=document.documentElement
  const hero=document.querySelector('.hero')
  const film=document.querySelector('#take')
- const firstLink=hero.querySelector('nav a')
+ const links=hero.querySelector('#site-links')
+ const compact=matchMedia('(max-width:600px)')
+ function menu(){
+   if(compact.matches)links.popover='auto'
+   else links.removeAttribute('popover')
+ }
+ menu()
+ compact.addEventListener('change',menu)
+ links.addEventListener('click',e=>{
+   if(e.target.closest('a')&&links.matches(':popover-open'))links.hidePopover()
+ })
+ function focusNav(){
+   hero.querySelector(compact.matches?'.primary':'nav a').focus({preventScroll:true})
+ }
  const skip=document.querySelector('.skip')
  const motion=matchMedia('(prefers-reduced-motion: reduce)')
  const live=()=>doc.classList.contains('launching')
@@ -49,7 +62,7 @@
      page.inert=false
      doc.classList.remove('launching','arriving')
      doc.classList.add('settled')
-     if(focused)firstLink.focus({preventScroll:true})
+     if(focused)focusNav()
      hero.dispatchEvent(new Event('flight-ready'))
    }
    function place(){
@@ -84,7 +97,7 @@
        page.inert=false
        doc.classList.add('arriving')
        hero.dispatchEvent(new Event('flight-blend'))
-       if(focused)firstLink.focus({preventScroll:true})
+       if(focused)focusNav()
      }
      if(t>=2.4)doc.classList.add('settled')
      frame=requestAnimationFrame(place)
@@ -113,34 +126,15 @@
    film.play().catch(()=>{if(!signal.aborted)finish()})
  }
  const steps=document.querySelector('.instructions')
- const footer=document.querySelector('footer')
- const root=inline?document.querySelector('main'):document.scrollingElement
- let gap=null, limit
- const release=()=>{
-   gap=null
-   anchor.disconnect()
- }
- const anchor=new ResizeObserver(()=>{
-   const top=Math.min(root.scrollHeight-root.clientHeight-gap,limit)
-   root.scrollTo({top,behavior:'instant'})
- })
- steps.addEventListener('click',e=>{
-   if(!e.target.closest('summary') || gap!==null)return
-   const remaining=root.scrollHeight-root.clientHeight-root.scrollTop
-   if(remaining>=footer.offsetHeight)return
-   // Stop at the first summary if a short viewport cannot fit the whole answer.
-   const edge=inline?root.getBoundingClientRect().top:0
-   limit=root.scrollTop+Math.max(0,steps.querySelector('summary').getBoundingClientRect().top-edge-12)
-   gap=Math.max(0,remaining)
-   anchor.observe(steps)
- })
- for(const event of ['wheel','touchmove','pointerdown','keydown','resize']){
-   addEventListener(event,release,{passive:true})
- }
  for(const pre of steps.querySelectorAll('pre')){
-   if(!navigator.clipboard)break
    const code=pre.textContent
+   const command=document.createElement('div')
+   command.className='command'
+   const header=document.createElement('div')
+   header.className='command-head'
+   header.textContent=pre.dataset.label
    const button=document.createElement('button')
+   button.setAttribute('aria-live','polite')
    button.textContent='Copy'
    button.className='copy'
    let reset
@@ -153,11 +147,13 @@
        range.selectNodeContents(pre)
        const selection=getSelection()
        selection.removeAllRanges();selection.addRange(range)
-       button.textContent='Selected'
+       button.textContent='Text selected'
      }
      clearTimeout(reset)
      reset=setTimeout(()=>button.textContent='Copy',1800)
    }
-   pre.before(button)
+   pre.before(command)
+   header.append(button)
+   command.append(header,pre)
  }
 })()

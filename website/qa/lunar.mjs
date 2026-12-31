@@ -13,9 +13,16 @@ try{
     const errors=[]
     p.on('pageerror',e=>errors.push(e.message.slice(0,220)))
     p.on('console',m=>{if(m.type()==='warning')console.log(m.text().slice(0,250));if(m.type()==='error')errors.push(m.text().slice(0,220))})
-    if(mode==='software')await p.addInitScript(()=>Object.defineProperty(navigator,'gpu',{value:undefined}))
+    if(mode==='software')await p.addInitScript(()=>{
+      Object.defineProperty(navigator,'gpu',{value:undefined})
+      document.addEventListener('DOMContentLoaded',()=>document.querySelector('.flag').style.width='0')
+    })
     await p.goto(url+'#get-started')
     const section=p.locator('#get-started'), moon=p.locator('.moon'), flag=p.locator('.flag')
+    if(mode==='software'){
+      await p.waitForFunction(()=>document.querySelector('.moon').dataset.renderer==='software')
+      await flag.evaluate(el=>el.style.removeProperty('width'))
+    }
     await section.scrollIntoViewIfNeeded()
     await p.waitForFunction(mode=>document.querySelector('.moon.landed')?.dataset.renderer===mode,mode,{timeout:7500})
     console.log(mode,await moon.getAttribute('data-renderer'),errors)

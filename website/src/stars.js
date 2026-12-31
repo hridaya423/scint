@@ -8,7 +8,7 @@ if (location.protocol === 'https:') {
       for (const link of document.querySelectorAll('nav .star')) {
         link.querySelector('.star-count').textContent = count
         link.title = `Star Scint on GitHub, ${stars.toLocaleString('en-US')} ${stars === 1 ? 'star' : 'stars'}`
-        link.setAttribute('aria-label', link.title)
+        link.setAttribute('aria-label', `Star ${count} on GitHub`)
       }
     })
     .catch(() => {})

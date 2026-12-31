@@ -5,7 +5,7 @@ const origin = 'https://tryscint.dev'
 const repo = 'https://github.com/hridaya423/scint'
 const release = repo + '/releases/download/v0.1.0'
 const title = 'Scint Rust toolchain · Faster builds with Cargo'
-const summary = 'Scint is a free Rust toolchain for x86-64 Linux and WSL 2. Compare clean builds, checks, tests and program speed with stock Rust 1.100.0.'
+const summary = 'Scint is a free Rust toolchain for x86-64 Linux and WSL 2. Compare cold builds, checks, tests and program speed with stock Rust 1.100.0.'
 const publisher = {'@type':'Organization', name:'Scint', url:origin+'/', sameAs:[repo]}
 const read = file => readFileSync(file,'utf8')
 const write = (file, contents) => writeFileSync('dist/'+file,contents)

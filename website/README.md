@@ -1,6 +1,6 @@
 # The Scint website
 
-[tryscint.dev](https://tryscint.dev/) runs from this directory. The rabbit race, the results tables and the article all read the [published measurements](../benchmarks/v0.1.0). The site needs no server at runtime.
+[tryscint.dev](https://tryscint.dev/) runs from this directory. The flight paths, the results tables and the article all read the [published measurements](../benchmarks/v0.1.0). The site needs no server at runtime.
 
 ## Build and check it
 
@@ -18,7 +18,7 @@ Open `qa/output/liftoff.html` for a self-contained local preview. The checks sav
 ## Work on the site
 
 - [Homepage](src/flight.html), [styles](src/style.css) and [flight controls](src/launch.js)
-- [Rabbit race](benchmarks/benchmarks.html), [benchmark tables](benchmarks/results.mjs), [chart styles](benchmarks/results.css) and [metric picker](benchmarks/picker.js)
+- [Race](benchmarks/benchmarks.html), [rabbits](benchmarks/hares.js), [race clock](benchmarks/orbit.js), [benchmark tables](benchmarks/results.mjs), [chart styles](benchmarks/results.css) and [metric picker](benchmarks/picker.js)
 - [How Scint works](src/article.html)
 - [Design](DESIGN.md) and [motion](choreography.md)
 

@@ -68,6 +68,7 @@ function resize(){
   const scale=Math.min(2400/w,Math.max(1.55,devicePixelRatio))
   const gw=Math.round(w*scale),gh=Math.round(h*scale)
   const nextWidth=Math.round(flag.clientWidth*scale),nextHeight=Math.round(flag.clientHeight*scale)
+  if(!nextWidth || !nextHeight)return
   if(width!==nextWidth || height!==nextHeight){
     width=nextWidth
     height=nextHeight
@@ -119,8 +120,10 @@ async function initialize(){
   tile=weave()
   draw=software(flag,mesh,tile)
   resize()
-  new ResizeObserver(resize).observe(moon)
-  if(inline || !navigator.gpu)return
+  const sizeObserver=new ResizeObserver(resize)
+  sizeObserver.observe(moon)
+  sizeObserver.observe(flag)
+  if(inline || !navigator.gpu || !width)return
   const target=flag.cloneNode()
   function fallback(){
     if(flag!==target)return
@@ -135,6 +138,7 @@ async function initialize(){
     const render=await hardware(target,mesh,tile,fallback)
     if(!render)return
     render(width,height)
+    sizeObserver.unobserve(flag)
     flag.replaceWith(target)
     flag=target
     draw=render

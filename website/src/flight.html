@@ -21,6 +21,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
   <section class="hero" aria-labelledby="headline">
     {{stars}}
     <div class="sky">
+      <a class="skip-content" href="#benchmarks">Skip to benchmarks</a>
       <header>
         <div class="signature" role="img" aria-label="Scint">
           <svg id="scint-mark" aria-hidden="true" viewBox="0 0 65 15" shape-rendering="crispEdges">
@@ -31,23 +32,30 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
           </svg>
         </div>
         <nav aria-label="Main">
+          <button class="menu" type="button" aria-label="Menu" popovertarget="site-links">
+            <svg width="24" height="24" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.25" aria-hidden="true"><path d="M1 8h22M1 16h22"/></svg>
+          </button>
+          <div id="site-links">
           <a href="#benchmarks">Benchmarks</a>
           <a href="how-it-works.html">How it works</a>
           {{support}}
+          </div>
           <a class="primary" href="#get-started">Get started</a>
         </nav>
       </header>
       <div class="pitch">
-        <h1 id="headline">Faster Rust builds <span>with Cargo.</span></h1>
-        <p>Scint v0.1.0 for x86-64 Linux</p>
+        <h1 id="headline">Same Cargo. <span>Faster Rust builds.</span></h1>
+        <p><a href="#results"><strong>{{coldRatio}}×</strong> as fast on cold&nbsp;builds across nine projects.</a></p>
       </div>
     </div>
     <div class="stage" role="img" aria-label="Scint, with a black Starship in place of the letter i">
       <svg class="lettering" viewBox="0 0 1671 450" fill="currentColor" aria-hidden="true">
+        <g id="letters">
         <path d="M120 90H362V140H412V182H174V222H354V263H412V395H360V444H120V395H69V348H134V360H296V305H119V260H69V140H120Z"/>
         <path d="M501 90H715V140H766V216H661V180H557V355H661V314H766V395H715V444H501V395H451V140H501Z"/>
         <path d="M953 90H1193V140H1245V444H1136V216H1090V180H1007V444H903V140H953Z"/>
         <path d="M1361 8H1467V90H1569V180H1467V355H1513V314H1618V395H1567V444H1413V395H1361V180H1295V90H1361Z"/>
+        </g>
       </svg>
       <div class="sun"><img src="art/planet.png" alt=""></div>
       <div class="exhaust">
@@ -93,7 +101,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>Which builds get faster?</summary>
         <div class="answer">
-          <p>Try a clean release build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. <a href="https://tryscint.dev/faster-rust-builds">Measure your own build</a> or see <a href="https://tryscint.dev/scint-vs-forge">Scint and Forge build ripgrep</a>.</p>
+          <p>Try a cold build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. <a href="https://tryscint.dev/faster-rust-builds">Measure your own build</a> or see <a href="https://tryscint.dev/scint-vs-forge">Scint and Forge build ripgrep</a>.</p>
         </div>
       </details>
       <details>
@@ -123,33 +131,42 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
     </div>
     <div class="instructions">
       <h2 id="start-title">Get started</h2>
-      <p>Your usual Rust toolchain stays the default.</p>
+      <p>Try Scint v0.1.0 without changing your default toolchain.</p>
       <details name="platform">
-        <summary>Linux or WSL 2 · x86-64</summary>
+        <summary>Install on Linux or WSL 2 (x86-64)</summary>
         <div class="answer">
           <p>Install rustup, curl, tar, sha256sum, a C toolchain, OpenSSL 3 and zlib. See the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release files</a>.</p>
-          <pre>curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install.sh | sh</pre>
-          <p>Run it again to update. Then test your project.</p>
-          <pre>CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
+          <pre data-label="Install Scint">curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install.sh | sh</pre>
+          <p>In your project, run the tests with Scint.</p>
+          <pre data-label="Run your tests">CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
         </div>
       </details>
       <details name="platform">
         <summary>Verify the download</summary>
         <div class="answer">
           <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
-          <pre>sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256</pre>
+          <pre data-label="Check the archive">sha256sum -c scint-0.1.0-x86_64-<wbr>unknown-linux-gnu.tar.gz.sha256</pre>
           <p>Run <code>rustc +scint-0.1.0 -vV</code>. If the commit hash starts with <code>{{compilerHash}}</code>, you have the compiler we benchmarked.</p>
         </div>
       </details>
     </div>
   </section>
   <footer>
-    <div class="signature" role="img" aria-label="Scint">
-      <svg aria-hidden="true" viewBox="0 0 65 15"><use href="#scint-mark"/></svg>
+    <div class="dust" aria-hidden="true">
+      <svg viewBox="50 0 1588 480" fill="currentColor">
+        <use href="#letters"/>
+        <path d="M793 8h84v62h-84zM793 90h84v354h-84z"/>
+      </svg>
+      <canvas></canvas>
     </div>
-    <a href="https://github.com/hridaya423/scint">GitHub</a>
-    <a href="#faq">FAQ</a>
-    <a href="#top">Back to top</a>
+    <div class="foot-links">
+      <div class="signature" role="img" aria-label="Scint">
+        <svg aria-hidden="true" viewBox="0 0 65 15"><use href="#scint-mark"/></svg>
+      </div>
+      {{support}}
+      <a href="#faq">FAQ</a>
+      <a href="#top">Back to top</a>
+    </div>
   </footer>
 </div>
 </main>

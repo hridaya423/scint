@@ -13,7 +13,7 @@ function random() {
   seed = Math.imul(48271,seed) >>> 0
   return seed / 4294967296
 }
-for (let i = 0; i<175; i++) {
+for (let i = 0; i<395; i++) {
   const x = Math.floor(random()*1600), y = Math.floor(random()*980)
   if (y<240 && x>240 && x<1360) continue
   const r = .45+Math.pow(random(),4)*.98
@@ -32,31 +32,32 @@ function median(samples, count=rounds){
   const sorted=samples.toSorted((a,b)=>a-b)
   return (sorted[count/2-1]+sorted[count/2])/2
 }
-function task(id,name){
+const duration = t => t >= 1000 ? (t/1000).toFixed(2)+' s' : ms(t)+' ms'
+function task(id,name,description){
   const samples=commands[id].ripgrep
   const scint=median(samples.scint), stock=median(samples.stock)
-  const winner=scint<stock?'scint':'stock'
-  const verdict=(winner==='scint'?'Scint':'Stock Rust')+' finished faster'
-  const r=(Math.max(scint,stock)/Math.min(scint,stock)).toPrecision(3)
-  return {name,scint,stock,n:rounds,t:[ms(scint),ms(stock)],r,winner,verdict}
+  return {id,name,description,scint,stock,n:rounds,t:[ms(scint),ms(stock)],
+    rust:duration(stock),duration:duration(scint),r:(stock/scint).toPrecision(3)}
 }
-const check=task('check-after-build','Check after build')
-const repeat=task('repeat-check','Repeat check')
-const release=task('release','Clean release')
-const tasks=[release,task('edit-dev','Build after edit'),check,repeat]
-const buttons=tasks.map(({name,r,winner},i)=>
-  `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><b>${name}</b><small>${winner==='scint'?'Scint':'Stock'} ${r}× faster</small></button>`
+const check=task('check-after-build','After a build','Check ripgrep right after a build.')
+const repeat=task('repeat-check','Repeat check','Check ripgrep again with no edits.')
+const release=task('release','Cold builds','Build ripgrep from scratch.')
+const tasks=[release,task('edit-dev','After an edit','Rebuild ripgrep after a one-line edit.'),check,repeat]
+const buttons=tasks.map(({name},i)=>
+  `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><span>${name}</span><span>${['Cold build','Rebuild','Check','Recheck'][i]}</span></button>`
 ).join('\n    ')
+const {html:tables,coldRatio}=results({commands,programs,forge,resources,memory,median})
 const timings = (html,d)=>html.replace('{{scintTime}}',d.t[0]).replace('{{stockTime}}',d.t[1]).replace('{{ratio}}',d.r)
 const race=timings(text('benchmarks/benchmarks.html'),release)
   .replace('{{resultStyles}}',()=>text('benchmarks/results.css'))
-  .replace('{{results}}',()=>results({commands,programs,forge,resources,memory,median}))
-  .replace('{{tasks}}',JSON.stringify(tasks)).replace('{{buttons}}',buttons)
-  .replace('{{winner}}',release.winner).replace('{{verdict}}',release.verdict)
-  .replace('{{runs}}',release.n).replace('{{firstTime}}',ms(Math.min(release.scint,release.stock)))
+  .replace('{{results}}',()=>tables)
+  .replace('{{buttons}}',buttons)
+  .replace('{{taskName}}',release.name).replace('{{taskDescription}}',release.description)
+  .replace('{{rustDuration}}',release.rust).replace('{{scintDuration}}',release.duration)
 const support = text('src/support.html').trim()
 const source = text('src/flight.html')
-  .replace('{{support}}',support)
+  .replace('{{coldRatio}}',coldRatio)
+  .replaceAll('{{support}}',support)
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
   .replaceAll('{{compilerHash}}',compiler.slice(0,8))
@@ -88,8 +89,9 @@ const bundleScript=async(entry,define={})=>{
 const picker=await bundleScript('benchmarks/picker.js')
 const terrain=await bundleScript('src/terrain.worker.js')
 const moon=await bundleScript('src/lunar.js',{TERRAIN_WORKER:JSON.stringify(terrain)})
-const controls=text('src/launch.js')+'\n;'+moon
-const home=source.replace('{{picker}}',()=>picker).replace('{{css}}',()=>css).replace('<head>',()=>'<head>'+favicon+licenses).replace('{{controls}}',()=>controls)
+const controls=text('src/launch.js')+'\n;'+moon+'\n;'+await bundleScript('src/dust.js')
+const orbit=await bundleScript('benchmarks/orbit.js',{TASKS:JSON.stringify(tasks)})
+const home=source.replace('{{orbit}}',()=>orbit).replace('{{picker}}',()=>picker).replace('{{css}}',()=>css).replace('<head>',()=>'<head>'+favicon+licenses).replace('{{controls}}',()=>controls)
 
 const samples=commands['check-after-build'].ripgrep
 function bar(label,time,color){

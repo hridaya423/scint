@@ -27,8 +27,8 @@ const races=['release','edit-dev','check-after-build','repeat-check'].map(key=>{
   const {scint,stock}=commands[key].ripgrep
   const a=median(scint),b=median(stock)
   return {
-    times:[ms(a),ms(b)], first:'photo finish at '+ms(Math.min(a,b))+' ms',
-    winner:a<b?'scint':'stock',ratio:Math.max(a/b,b/a).toPrecision(3)
+    reach:a/b, times:[ms(a),ms(b)], labels:[b,a].map(t=>t>=1000?(t/1000).toFixed(2)+' s':ms(t)+' ms'),
+    ratio:(b/a).toPrecision(3)
   }
 })
 const url=pathToFileURL(process.argv[2] || 'qa/output/liftoff.html').href
@@ -57,10 +57,11 @@ try {
   await page.waitForFunction(()=>document.querySelector('.hero').dataset.renderer==='webgpu',null,{timeout:6000})
   await page.evaluate(()=>document.fonts.ready)
   await page.waitForTimeout(390)
+  await page.evaluate(()=>document.fonts.load("14px Departure"))
   assert.ok(await page.evaluate(()=>[...document.fonts].filter(font=>font.status==='loaded' && /^(Flight|Pixel|Departure)$/.test(font.family)).length===3))
-  assert.equal(await page.locator('.pitch p').textContent(),'Scint v0.1.0 for x86-64 Linux')
+  assert.match(await page.locator('.pitch p').innerText(),/3.03× as fast on cold\sbuilds across nine projects/)
   assert.equal(await page.locator('.instructions pre').first().textContent(),'curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh')
-  assert.equal(await page.locator('footer a').first().getAttribute('href'),'https://github.com/hridaya423/scint')
+  assert.equal(await page.locator('footer .star').getAttribute('href'),'https://github.com/hridaya423/scint')
   const checkPixels=async name=>{
     const image=await shot(name)
     const counts=await page.evaluate(async encoded=>{
@@ -154,31 +155,47 @@ try {
   await page.screenshot({path:output+'sprint.png'})
   await page.waitForTimeout(1000)
   await shot('finish','#benchmarks')
-  const runningHare=page.locator('[data-runner=scint] canvas')
-  assert.ok(await runningHare.evaluate(c=>getComputedStyle(c).imageRendering==='pixelated' && !!c.getContext('2d')))
-  assert.deepEqual(await page.locator('[data-time]').allTextContents(),races[0].times)
-  await page.locator('[data-task="0"]').click()
-  const pose=await runningHare.evaluate(c=>c.toDataURL())
-  await page.waitForTimeout(240)
-  assert.notEqual(await runningHare.evaluate(c=>c.toDataURL()),pose)
-  const clock=page.locator('.bm-clock')
+  const race=page.locator('.bm-race')
+  const replay=page.locator('.race-replay')
+  await replay.click()
+  await page.locator('.bm-race[data-running]').waitFor()
+  assert.deepEqual(await page.locator('[data-time]').allTextContents(),races[0].labels)
+
   for(const i of [1,2,3,0]){
-    const {times,ratio,winner}=races[i]
+    const {labels,ratio}=races[i]
     const button=page.locator('[data-task="'+i+'"]')
     await button.click()
-    assert.deepEqual(await page.locator('[data-time]').allTextContents(),times)
+    assert.deepEqual(await page.locator('[data-time]').allTextContents(),labels)
     assert.equal(await page.locator('[data-ratio]').innerText(),ratio)
-    assert.equal(await button.locator('small').innerText(),(winner==='scint'?'Scint ':'Stock ')+ratio+'× faster')
-    assert.equal(await page.locator('[data-runs]').innerText(),'6')
-    assert.equal(await page.locator('.bm-ratio').getAttribute('data-winner'),winner)
+    assert.equal(await page.locator('#result-select').inputValue(),'result-'+[0,2,6,8][i])
+    assert.equal(await button.getAttribute('aria-checked'),'true')
   }
+  await replay.click()
+  await page.locator('.bm-race[data-running]').waitFor()
+  await page.locator('[data-task="0"]').focus()
   await page.keyboard.press('End')
-  assert.equal(await clock.innerText(),races[3].first)
-  await page.locator('[data-task="1"]').click()
-  await page.waitForTimeout(160)
-  assert.match(await clock.innerText(),/^replay /)
+  assert.deepEqual(await page.locator('[data-time]').allTextContents(),races[3].labels)
+  await page.keyboard.press('Home')
   await page.emulateMedia({reducedMotion:'reduce'})
-  await page.waitForFunction(t=>document.querySelector('.bm-clock').textContent===t,races[1].first)
+  await replay.waitFor({state:'hidden'})
+  assert.equal(await race.getAttribute('data-running'),null)
+  for(const i of [1,2,3,0]){
+    await page.locator('[data-task="'+i+'"]').click()
+    const positions=await page.locator('.lane canvas').evaluateAll(lanes=>lanes.map((canvas,lane)=>{
+      const {width:w,height:h}=canvas
+      const pixels=canvas.getContext('2d').getImageData(0,0,w,h).data
+      const unit=Math.min(h/72,w/210)
+      const start=49*unit, end=w-Math.round(8*unit)
+      const color=lane ? [207,220,255] : [120,131,151]
+      let nose=-1
+      for(let k=0;k<pixels.length;k+=4){
+        if(pixels[k]===color[0]&&pixels[k+1]===color[1]&&pixels[k+2]===color[2]) nose=Math.max(nose,k/4%w)
+      }
+      return (nose-start)/(end-start)
+    }))
+    assert.ok(Math.abs(positions[0]-races[i].reach)<.016,'Cargo position at the finish for task '+i)
+    assert.ok(Math.abs(positions[1]-1)<.016,'Scint must be at the finish')
+  }
   await page.locator('link[rel=icon]').evaluate(async link=>{
     const icon=new Image()
     icon.src=link.href
@@ -212,14 +229,14 @@ try {
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
-  assert.equal(await menu.locator('.selection').innerText(),'Clean check')
+  assert.equal(await menu.locator('.selection').innerText(),'First check')
   await page.keyboard.press('Enter')
   await picker.locator('[value="result-5"]:focus').waitFor()
   await page.keyboard.type('whole')
   await picker.locator('[value="result-14"]:focus').waitFor()
   await page.keyboard.press('Escape')
   assert.equal(await menu.getAttribute('aria-expanded'),'false')
-  assert.equal(await menu.locator('.selection').innerText(),'Clean check')
+  assert.equal(await menu.locator('.selection').innerText(),'First check')
   assert.ok(await menu.evaluate(el=>el===document.activeElement))
   await choose(0)
   const release=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(({scint})=>(median(scint)/1000).toFixed(2))
@@ -295,6 +312,11 @@ try {
   assert.equal(await state(),'poster')
   assert.equal(await take.evaluate(v=>v.paused&&v.currentTime===0),true)
   await shot('still-phone')
+  await page.locator('.menu').click()
+  await page.locator('#site-links a[href="#benchmarks"]').click()
+  assert.equal(await page.locator('#site-links').isVisible(),false)
+  assert.equal(new URL(page.url()).hash,'#benchmarks')
+  await page.evaluate(()=>history.replaceState(null,'',location.href.split('#')[0]))
   const imagesReady=()=>page.evaluate(async()=>{
     const imgs=[...document.images]
     await Promise.all(imgs.map(i=>i.decode()))
