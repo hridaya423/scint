@@ -9809,7 +9809,7 @@ index 77dd77c82ac60e353aad786afdecf61d3c734e33..b9ebfd6f5f552df9fe9737681d3b98a3
      // Disabling the owner validation in git can, in theory, lead to code execution
 diff --git a/src/compiler/action_cache.rs b/src/compiler/action_cache.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7c790b6b21274735f3a4bf9f6043d5a8982bb782
+index 0000000000000000000000000000000000000000..02754e959fbf1c4252d3e66e35fd7b2409b65ee2
 --- /dev/null
 +++ b/src/compiler/action_cache.rs
 @@ -0,0 +1,5556 @@
@@ -13948,7 +13948,7 @@ index 0000000000000000000000000000000000000000..7c790b6b21274735f3a4bf9f6043d5a8
 +            return Ok(None);
 +        };
 +        // The rest of this function keeps the next unit waiting.
-+        if !self.cache.is_eager && compiled < Keeper::cost(0) * Keeper::SHARE {
++        if !self.cache.is_eager && compiled < Duration::from_millis(8) {
 +            self.trace_too_cheap(compiled);
 +            return Ok(None);
 +        }

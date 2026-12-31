@@ -20,8 +20,8 @@ HOST = "x86_64-unknown-linux-gnu"
 VERSION = "1.100.0"
 RUST = "fcb495d4281481c2f9fc34d69f61f0107e4df9af"
 # The bootstrap standard library still requires the earlier Scint compiler above.
-RUST_CHECKOUT = "6ef07e7e1db26d0557915ebc2143e3d2e588c304"
-CARGO = "35f25cad8788599c7c4ffd0a71e4ce8d37af36b8"
+RUST_CHECKOUT = "98fbc0e671da31ca88f820f2a3d7116a561efd1b"
+CARGO = "d703c373f7d6f1f088593454d28ccb11fb12708d"
 TRAIN = ("mini-redis", "serde", "heapless")
 
 
