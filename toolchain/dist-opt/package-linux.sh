@@ -21,6 +21,14 @@ if $native; then
     [[ -z $(find "$dist" \( -name 'libLLVM*' -o -name 'libhostcodegen*' \) -print -quit) ]]
     cmp "$dist/bin/wild-ld" "$dist/lib/rustlib/$host/bin/wild-ld/ld.bfd"
     tools="$dist/lib/rustlib/$host/bin"
+    [[ $("$tools/gcc-ld/ld.lld" --version) == *'LLD 23.1.5 '* ]]
+    if readelf -d "$tools/rust-lld" | grep -q NEEDED; then
+        echo "Expected a standalone rust-lld" >&2
+        exit 1
+    fi
+    for file in LLD LLVM zlib1g-dev libzstd-dev libc6; do
+        [[ -s $dist/share/doc/lld/$file.txt ]]
+    done
     for tool in gnm gstrip; do
         helper="$tools/collect-tools/$tool"
         [[ -x $helper ]]

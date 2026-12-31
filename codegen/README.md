@@ -74,12 +74,18 @@ source directory for each build. The first pass uses stock Rust 1.100.0 and its
 `llvm-tools` component. Profile training requires the pinned projects and their
 locked dependencies to be available offline.
 
+Wild handles ordinary links. To keep explicit LLD requests working on machines
+without LLVM, the Linux package includes a standalone build of Rust's pinned
+LLD. Build it once and reuse the same directory for both passes. On Debian
+you need Clang, LLD, CMake, Ninja, zlib1g-dev and libzstd-dev.
+
 ```sh
 dist=toolchain/dist-opt
+bash "$dist/build-lld.sh" link-build
 bash "$dist/prepare-sources.sh" stage1
-python3 "$dist/build-standalone-linux.py" stage1 "$SCINT_SEED" --native-std --pgo --thin-lto
+python3 "$dist/build-standalone-linux.py" stage1 "$SCINT_SEED" --native-std --pgo --thin-lto --lld link-build/portable
 bash "$dist/prepare-sources.sh" stage2
-python3 "$dist/build-standalone-linux.py" stage2 stage1/standalone --self-host --tools --build-wild
+python3 "$dist/build-standalone-linux.py" stage2 stage1/standalone --self-host --tools --build-wild --lld link-build/portable
 stage2/standalone/bin/rustc -vV
 python3 scripts/native-abi/check.py stage2/standalone
 ```
