@@ -100,7 +100,13 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>Which builds get faster?</summary>
         <div class="answer">
-          <p>Try a cold build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. <a href="https://tryscint.dev/faster-rust-builds">Measure your own build</a> or see <a href="https://tryscint.dev/scint-vs-forge">Scint and Forge build ripgrep</a>.</p>
+          <p>Try a cold build or a check right after a dev build. The gains depend on how much code Scint can compile directly or reuse. On an unchanged project, stock Cargo can finish first. <a href="faster-rust-builds.html">Measure your own build</a> or see <a href="scint-vs-forge.html">Scint and Forge build ripgrep</a>.</p>
+        </div>
+      </details>
+      <details>
+        <summary>Will my build use less memory?</summary>
+        <div class="answer">
+          <p>It depends on the project. Scint used less peak RAM building dufs and more building ripgrep. <a href="cargo-build-memory.html">Compare peak memory on nine projects</a> and see how to measure Cargo and its child processes together.</p>
         </div>
       </details>
       <details>
@@ -125,6 +131,24 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
   </section>
   <section class="start" id="get-started" aria-labelledby="start-title">
     <div class="moon" aria-hidden="true">
+      <svg class="orbit-light" viewBox="0 0 1440 480" preserveAspectRatio="none" fill="none">
+        <defs>
+          <linearGradient id="starlight">
+            <stop stop-color="#265eff" stop-opacity="0"/>
+            <stop offset=".35" stop-color="#75b6ff"/>
+            <stop offset=".72" stop-color="#3368ff"/>
+            <stop offset="1" stop-color="#2050ff" stop-opacity="0"/>
+          </linearGradient>
+          <path id="arc" pathLength="100" d="M-20 416 Q385 -138 1460 56"/>
+        </defs>
+        <use href="#arc" stroke="url(#starlight)" stroke-opacity=".56" stroke-width="1.2"/>
+        <use href="#arc" stroke="url(#starlight)" stroke-dasharray="1 13" stroke-width="3" transform="translate(0 -9)" opacity=".72"/>
+        <g class="flare" stroke-linecap="round">
+          <use href="#arc" stroke="#245aff" stroke-width="6" stroke-dasharray="16 120" opacity=".42"/>
+          <use href="#arc" stroke="#74bfff" stroke-width="3" stroke-dasharray="0 8 8 120"/>
+          <use href="#arc" stroke="white" stroke-width="6" stroke-dasharray="0 15.64 .36 120"/>
+        </g>
+      </svg>
       <div class="dust" aria-hidden="true">
         <svg viewBox="50 0 1588 480" fill="currentColor">
           <use href="#letters"/>
@@ -137,7 +161,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
     </div>
     <div class="instructions">
       <h2 id="start-title">Get started</h2>
-      <p>Try Scint v0.1.0 without changing your default toolchain.</p>
+      <p>Try the Scint v0.1.0 Rust toolchain without changing your default.</p>
       <details name="platform">
         <summary>Install on Linux or WSL 2 (x86-64)</summary>
         <div class="answer">

@@ -304,7 +304,7 @@ footer a { padding-block: .5em }
   *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
 .story{background:radial-gradient(ellipse 72% 24em at 50% 0,#071737,transparent),#02040a;min-height:100%}
-.story article{max-width:min(91%,720px);margin:clamp(44px,7cqw,108px) auto 6em;line-height:1.67;font-size:clamp(16px,1.36cqw,19px)}
+.story article{overflow-wrap:anywhere;max-width:min(91%,720px);margin:clamp(44px,7cqw,108px) auto 6em;line-height:1.67;font-size:clamp(16px,1.36cqw,19px)}
 .story h1{font-size:clamp(40px,5.2cqw,76px);text-wrap:balance}
 .story .topic{color:#a5c5ff;font:400 .84em/1.4 Departure,monospace;margin-bottom:1em}
 .story h2{-webkit-text-stroke:0;font-family:Flight,sans-serif;font-weight:560;font-size:1.54em;letter-spacing:-.048em;margin:1.95em 0 .72em}
@@ -329,3 +329,59 @@ figcaption,caption{font-size:.8em;text-align:left;color:#a7b2c5;line-height:1.5}
 .story tr>:last-child{color:#9dc5ff}
 .story table tfoot{font-weight:630}
 .story pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* The speed of each layer comes from the same native scroll position. */
+[data-inline] main {scroll-behavior:smooth}
+.hero::after {
+  content:"";position:absolute;inset:auto 0 0;height:3cqw;
+  background:linear-gradient(transparent,#000);pointer-events:none
+}
+#faq {position:relative;isolation:isolate}
+#faq::before {
+  content:"";position:absolute;inset:0 0 0 calc(-1 * var(--gutter));z-index:-1;pointer-events:none;
+  background:radial-gradient(ellipse 46% 45% at 7% 50%,#07152e,transparent)
+}
+.orbit-light {position:absolute;pointer-events:none;bottom:11.5%;width:100%;height:51%;overflow:hidden}
+.orbit-light .flare {opacity:0}
+@media(prefers-reduced-motion:no-preference) {
+  @supports (animation-timeline:view()) {
+    .hero {view-timeline:--lift}
+    .hero .stars {
+      animation:drift linear both;
+      animation-timeline:--lift;animation-range:exit 0% exit 100%
+    }
+    .bm-race {view-timeline:--flight}
+    .bm-race .terrain {
+      animation:approach linear both;
+      animation-timeline:--flight;animation-range:entry 0% entry 90%
+    }
+    .bm-wrap:has(.bm-head),.results-head,#faq>div,.instructions {
+      animation:arrive linear both;
+      animation-timeline:view();animation-range:entry 0% entry 85px
+    }
+    #results tbody tr {view-timeline:--row}
+    #results .tracks i {
+      animation:measure cubic-bezier(.18,.72,.25,1) both;
+      animation-timeline:--row;animation-range:entry 0% entry 95px
+    }
+    .moon {view-timeline:--landing}
+    .dust {
+      animation:moonrise cubic-bezier(.25,.45,.29,1) both;
+      animation-timeline:--landing;animation-range:entry 43% entry 96%
+    }
+    .orbit-light .flare {
+      animation:shoot linear both;
+      animation-timeline:--landing;animation-range:entry 30% entry 98%
+    }
+  }
+}
+@keyframes drift {to {transform:translateY(23%)}}
+@keyframes approach {from {transform:translateY(10%);opacity:.45}}
+@keyframes arrive {from {transform:translateY(17px);opacity:.48}}
+@keyframes measure {from {opacity:.32}}
+@keyframes moonrise {from {transform:translateY(75%);opacity:.08}}
+@keyframes shoot {
+  0% {stroke-dashoffset:25;opacity:0}
+  25%,82% {opacity:1}
+  100% {stroke-dashoffset:-103;opacity:0}
+}

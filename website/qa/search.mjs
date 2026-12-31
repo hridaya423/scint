@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs'
 const read = path => readFileSync('dist/'+path,'utf8')
 const origin = 'https://tryscint.dev'
 const urls = [...read('sitemap.xml').matchAll(/<loc>([^<]+)<\/loc>/g)].map(match=>match[1])
-assert.deepEqual(urls,['/','/how-it-works','/faster-rust-builds','/scint-vs-forge'].map(path=>origin+path))
+assert.deepEqual(urls,['/','/how-it-works','/faster-rust-builds','/cargo-build-memory','/scint-vs-forge'].map(path=>origin+path))
 assert.ok(read('robots.txt').includes('Sitemap: '+origin+'/sitemap.xml'))
 assert.ok(read('rocket.html').includes('noindex'))
 assert.ok(read('404.html').includes('Page not found'))
@@ -24,7 +24,7 @@ for(const url of urls) {
   assert.ok(head.includes('property="og:url" content="'+url+'"'))
   assert.ok(!head.includes('noindex'))
   assert.equal(html.match(/<h1\b/g).length,1)
-  assert.ok(!html.includes('{{clean'))
+  assert.doesNotMatch(html,/\{\{\w+\}\}/)
   titles.add(head.match(/<title>([^<]+)<\/title>/)[1])
   const graph = JSON.parse(head.match(/<script type="application\/ld\+json">([^]*?)<\/script>/)[1])['@graph']
   if (path) {
@@ -52,4 +52,37 @@ assert.ok(home.includes('data-desktop-src="launch/liftoff.mp4"'))
 for(const file of ['vehicle/rocket.webp','art/planet.webp','art/vapor-wide.webp']) {
   assert.ok(home.includes(file))
   assert.ok(read(file).startsWith('RIFF'))
+}
+
+assert.equal(guide.match(/curl -fsSL/g)?.length,1)
+assert.doesNotMatch(guide,/install\.sh\s*\|\s*sh|\{\{\w+\}\}/)
+const data = name => readFileSync('../benchmarks/v0.1.0/'+name,'utf8').trim().split('\n')
+function middle(values) {
+  assert.equal(values.length,6)
+  values.sort((a,b)=>a-b)
+  return (values[2]+values[3])/2
+}
+const runs = data('commands.csv').map(line=>line.split(',')).filter(row=>row[1]==='ripgrep')
+const seconds = ['stock','scint'].map(tool=>middle(Array.from({length:6},(_,turn)=>
+  ['before-check','check-after-build'].reduce((sum,task)=>{
+    const pair = runs.filter(row=>row[2]===task && row[3]===tool && +row[4]===turn)
+    assert.equal(pair.length,1)
+    return sum+Number(pair[0][6])
+  },0)))/1e9)
+for (const copy of [read('how-it-works.html'),guide]) {
+  assert.ok(copy.includes(seconds.map(s=>s.toFixed(2)).join(' seconds to ')+' seconds'))
+  assert.ok(copy.includes((seconds[0]/seconds[1]).toFixed(2)+'×'))
+}
+const memory = read('cargo-build-memory.html')
+const dataset = JSON.parse(memory.match(/application\/ld\+json">([^]*?)<\/script>/)[1])['@graph'].find(item=>item['@type']==='Dataset')
+assert.ok(dataset.distribution.contentUrl.endsWith('/v0.1.0/benchmarks/v0.1.0/memory.jsonl'))
+assert.ok(memory.includes('href="'+dataset.distribution.contentUrl+'"'))
+const traces = data('memory.jsonl').map(JSON.parse).filter(row=>row.group_kib!=null)
+assert.equal(traces.length,162)
+for (const project of new Set(traces.map(row=>row.project))) {
+  const cells = ['stock','scint','no-thp'].map(tool=>{
+    const samples = traces.filter(row=>row.project===project && row.tool===tool)
+    return '<td>'+(middle(samples.map(row=>row.group_kib))/1024).toFixed(1)+'</td>'
+  })
+  assert.ok(memory.includes('>'+project+'</th>'+cells.join('')))
 }

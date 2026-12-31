@@ -30,3 +30,9 @@ The skip label stays under the pointer until the navigation appears. The cold bu
 Compare [the end of the camera move](qa/output/cut/opening/390-2.32.jpg), [mid-dissolve](qa/output/cut/opening/390-2.55.jpg) and [the live page](qa/output/cut/opening/390-2.79.jpg) on a tall phone. Watch the nose and the top edge of the lettering for any second outline during the dissolve. Escape, scrolling, changing tabs and reduced motion end the opening immediately.
 
 Switch from a cold build to a repeat check. Cargo should be much closer to the finish when Scint arrives. Change tasks mid-stride. Each runner should start again immediately. With reduced motion, show the finish without the run or flash. Both setup panels open below the heading without moving it.
+
+## Scrolling to the moon
+
+The star field trails the rocket as the launch scrolls out. Terrain rises under the race. Each chart row fades in at its measured width. A point of light crosses the last orbit while the letters rise from behind the ridge. These effects follow the viewport in either direction. Browsers without view timelines show the finished composition.
+
+Select Get started, interrupt the glide with a wheel or touch, then try again. The address and focus should change only on arrival. Back should return to the previous section. Keyboard navigation uses native anchors. Reduced motion skips the glide and shows the final scene.

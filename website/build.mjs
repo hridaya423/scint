@@ -46,7 +46,7 @@ const tasks=[release,task('edit-dev','Rebuild after an edit','Change one line of
 const buttons=tasks.map(({name},i)=>
   `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><span>${name}</span><span>${['Cold build','Rebuild','Check','Recheck'][i]}</span></button>`
 ).join('\n    ')
-const {html:tables,coldRatio}=results({commands,programs,forge,resources,memory,median})
+const {html:tables,coldRatio,ram}=results({commands,programs,forge,resources,memory,median})
 const timings = (html,d)=>html.replace('{{scintTime}}',d.t[0]).replace('{{stockTime}}',d.t[1]).replace('{{ratio}}',d.r)
 const race=timings(text('benchmarks/benchmarks.html'),release)
   .replace('{{resultStyles}}',()=>text('benchmarks/results.css'))
@@ -90,7 +90,7 @@ const bundleScript=async(entry,define={})=>{
 const picker=await bundleScript('benchmarks/picker.js')
 const terrain=await bundleScript('src/terrain.worker.js')
 const moon=await bundleScript('src/lunar.js',{TERRAIN_WORKER:JSON.stringify(terrain)})
-const controls=text('src/launch.js')+'\n;'+moon+'\n;'+await bundleScript('src/dust.js')
+const controls=text('src/launch.js')+'\n;'+moon+'\n;'+await bundleScript('src/dust.js')+'\n;'+await bundleScript('src/glide.js')
 const orbit=await bundleScript('benchmarks/orbit.js',{TASKS:JSON.stringify(tasks)})
 const home=source.replace('{{orbit}}',()=>orbit).replace('{{picker}}',()=>picker).replace('{{css}}',()=>css).replace('<head>',()=>'<head>'+favicon+licenses).replace('{{controls}}',()=>controls)
 
@@ -100,9 +100,15 @@ function bar(label,time,color){
   return `<div>${label}<strong>${ms(time)} ms</strong></div><i aria-hidden="true" style="width:${width}%;color:${color}"></i>`
 }
 const row=(label,a,b)=>'<tr><th scope="row">'+label+'</th><td>'+ms(a)+'</td><td>'+ms(b)+'</td></tr>'
+const paired = tool => median(samples[tool].map((time,i)=>time+commands['before-check'].ripgrep[tool][i]))
 const story=timings(text('src/article.html'),check)
   .replace('{{mark}}',mark)
   .replace('{{support}}',support)
+  .replace('{{stockPair}}',(paired('stock')/1000).toFixed(2))
+  .replace('{{scintPair}}',(paired('scint')/1000).toFixed(2))
+  .replace('{{pairRatio}}',(paired('stock')/paired('scint')).toFixed(2))
+  .replace('{{editStock}}',Math.round(median(commands['edit-check'].ripgrep.stock)))
+  .replace('{{editScint}}',Math.round(median(commands['edit-check'].ripgrep.scint)))
   .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint v0.1.0',check.scint,'#407eff'))
   .replace('{{samples}}',samples.stock.map((t,i)=>row(i+1,t,samples.scint[i])).join(''))
   .replace('</tbody>','</tbody><tfoot>'+row('Median',check.stock,check.scint)+'</tfoot>')
@@ -144,7 +150,7 @@ async function standalone(entry, html, name, controller) {
     const file=controller?'flight-engine.js':'inspect.js'
     writeFileSync(output+file,code)
     scripts=controller?`<script type="text/plain" id="flight-engine" data-src="/${file}"></script>`:`<script src="/${file}"></script>`
-    html=html.replaceAll('href="how-it-works.html"','href="/how-it-works"')
+    html=html.replace(/href="(how-it-works|cargo-build-memory|scint-vs-forge|faster-rust-builds)\.html"/g,'href="/$1"')
   }else{
     scripts=controller?`<script type="text/plain" id="flight-engine">${code}</script>`:`<script>${code}</script>`
   }
@@ -168,4 +174,4 @@ async function standalone(entry, html, name, controller) {
 await standalone('src/flight-engine.js',home,pages?'index.html':'liftoff.html','src/renderer.js')
 await standalone('src/inspect.js',text('src/inspect.html').replace('<head>','<head>'+favicon).replace('{{mark}}',mark),'rocket.html')
 
-if(pages) publishSearch(forge,median)
+publishSearch(forge,median,ram,pages)

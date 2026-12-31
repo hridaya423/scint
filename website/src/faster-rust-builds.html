@@ -20,7 +20,10 @@ CARGO_TARGET_DIR="$stock" cargo build --release --locked --timings</pre>
   <pre>scint=$(mktemp -d)
 CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 build --release --locked --timings
 CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 test --locked</pre>
+  <h2 id="compare">How do I compare two rustup toolchains?</h2>
+  <p>The commands above use a separate <code>CARGO_TARGET_DIR</code> for each toolchain. If you set a shared build directory or compiler cache, isolate that too. A fresh target alone does not guarantee a cold build. Omit <code>+scint-0.1.0</code> to switch back.</p>
   <p>For a fair comparison, record both compiler versions with <code>rustc -vV</code> and <code>rustc +scint-0.1.0 -vV</code>. Keep features, jobs and cache policy the same. Swap the order, give each clean build a new directory and compare medians. Time a real command with both binaries and check its output.</p>
   <p>Across nine projects on eight Linux vCPUs, Scint v0.1.0 built releases 3.03 times as fast as Rust 1.100.0. That’s the geometric mean of nine speed ratios, each based on six runs per toolchain. For Just, the build fell from 68.68 to 7.13 seconds, but the four Just commands we tested took 4.4% to 5.8% longer. Keep stock Rust for production.</p>
+  <p>If the runner runs out of RAM, <a href="/cargo-build-memory">measure the peak across all Cargo processes</a> before adding parallel jobs.</p>
   <p><a href="/#results">Explore the measurements</a> or <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">check the raw data</a>.</p>
 </article>

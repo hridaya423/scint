@@ -95,11 +95,14 @@ export function results({ commands, programs, forge, resources, memory, median }
   const timeCost = change(projects.map(label =>
     measure(timings, label, 'no-thp', 'ns') / measure(timings, label, 'scint', 'ns')
   ))
+  const ram = {cost:percent(timeCost)}
   for (const [tool, name] of [['scint', 'Whole-build memory'], ['no-thp', 'Memory · THP off']]) {
     const samples = projects.map(label => ({
       label, stock: measure(traces, label, 'stock', 'group_kib') / 1024,
       scint: measure(traces, label, tool, 'group_kib') / 1024
     }))
+    const delta = percent(change(samples.map(s => s.scint / s.stock)))
+    ram[tool] = {samples,delta}
     const setting = tool === 'scint' ? 'At default settings, Scint' : 'With <code>MIMALLOC_ALLOW_THP=0</code>, Scint'
     const detail = tool === 'scint'
       ? 'The compiler keeps transparent huge pages enabled. Allocations larger than 2 MiB bypass mimalloc’s arenas.'
@@ -107,7 +110,7 @@ export function results({ commands, programs, forge, resources, memory, median }
     panel('Build memory', name, 'MiB',
       'We sampled Cargo and its child processes together, splitting shared memory proportionally (PSS). Each row shows the median peak of six cold builds. Each project has equal weight in the geometric mean.',
       samples,
-      `${setting} used <strong>${percent(change(samples.map(s => s.scint / s.stock)))} peak RAM</strong> than stock across nine projects. ${detail}`)
+      `${setting} used <strong>${delta} peak RAM</strong> than stock across nine projects. ${detail}`)
   }
   const clean = forge.builds.clean
   for (const [part, name, labels, note] of [
@@ -141,7 +144,7 @@ export function results({ commands, programs, forge, resources, memory, median }
       ${items.map(({id,name})=>`<button type="button" value="${id}" aria-controls="${id}">${name}</button>`).join('')}
     </div>`
   ).join('')
-  return {coldRatio,html:`<section class="results" aria-labelledby="results-title" id="results">
+  return {coldRatio,ram,html:`<section class="results" aria-labelledby="results-title" id="results">
     <div class="results-head">
       <h2 id="results-title">Benchmarks</h2>
       <select aria-label="Benchmark" id="result-select">${options}</select>
