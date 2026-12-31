@@ -72,7 +72,9 @@ SO=/path/to/libfill.so bash codegen/cases/vars-registers.sh
 Use a matching Scint 1.100.0 package with Wild 0.11.0 as the seed. Prepare a fresh
 source directory for each build. The first pass uses stock Rust 1.100.0 and its
 `llvm-tools` component. Profile training requires the pinned projects and their
-locked dependencies to be available offline.
+locked dependencies to be available offline. With `--pgo`, the builder profiles
+the compiler and Cargo separately. Cargo also runs metadata queries and repeated
+checks and builds on the same three projects. Neither profile uses benchmark data.
 
 Wild handles ordinary links. To keep explicit LLD requests working on machines
 without LLVM, the Linux package includes a standalone build of Rust's pinned

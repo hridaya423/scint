@@ -375,13 +375,17 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
         raise SystemExit("Missing standard library frames in panic backtrace")
 
 
-def train(rust, base, key, jobs, **options):
-    work = rust.parent
+def profile_tools():
     stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
-    cargo = stock / "bin/cargo"
     profdata = stock / "lib/rustlib" / HOST / "bin/llvm-profdata"
     if not profdata.is_file():
         raise SystemExit("Install llvm-tools for " + VERSION)
+    return stock / "bin/cargo", profdata
+
+
+def train(rust, base, key, jobs, **options):
+    work = rust.parent
+    cargo, profdata = profile_tools()
     for project, _, _ in workloads.projects(work / "training", TRAIN):
         if not (project / ".git").exists():
             raise SystemExit(f"Missing pinned training checkout at {project}")
@@ -436,13 +440,71 @@ def layout(work, dest, bolt, jobs):
         check_linkage(dest / "bin" / name)
 
 
+def install_cargo(rust, bin_dir, jobs, bootstrap, pgo):
+    work = rust.parent
+    target = work / "build-cargo"
+    cargo = bin_dir / "cargo"
+    compiler = bin_dir / "rustc"
+    env = dict(
+        os.environ,
+        SCINT_BUNDLED_RUSTC=str(compiler),
+        CARGO_TARGET_DIR=str(target),
+        CARGO_PROFILE_RELEASE_DEBUG="0",
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="10",
+    )
+    if bootstrap:
+        env.update(RUSTC=str(compiler), RUSTDOC=str(bin_dir / "rustdoc"))
+
+    def build(*flags):
+        # An explicit target keeps profile instrumentation out of host build scripts and macros.
+        run(
+            *cargo_cmd(bootstrap), "build", "--locked", "--release", "-j", str(jobs),
+            *(["--target", HOST] if flags else []),
+            "-p", "cargo", "--bin", "cargo", "--features", "ohm-defaults",
+            cwd=rust / "src/tools/cargo",
+            env=dict(env, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)) if flags else env,
+        )
+        shutil.copy2(target / (HOST if flags else "") / "release/cargo", cargo)
+
+    if pgo:
+        _, profdata = profile_tools()
+        with tempfile.TemporaryDirectory(dir=work) as scratch:
+            tmp = Path(scratch)
+            raw = tmp / "raw"
+            raw.mkdir()
+            build(f"-Cprofile-generate={raw}", "-Cllvm-args=-vp-counters-per-site=8")
+            if any(raw.iterdir()):
+                raise SystemExit("Cargo instrumentation ran before training")
+            os.environ["LLVM_PROFILE_FILE"] = str(raw / "%4m.profraw")
+            try:
+                workloads.train(compiler, cargo, work / "training", tmp, TRAIN, min(8, jobs),
+                                offline=True, cargo_host=HOST)
+            finally:
+                del os.environ["LLVM_PROFILE_FILE"]
+            if not any(p.stat().st_size for p in raw.glob("*.profraw")):
+                raise SystemExit("Training produced no Cargo profiles")
+            profile = work / "cargo.profdata"
+            run(profdata, "merge", "-o", profile, raw)
+            run(profdata, "show", profile)
+            build(f"-Cprofile-use={profile}")
+    else:
+        build()
+    check_linkage(cargo)
+    with tempfile.TemporaryDirectory(dir=work) as probe:
+        run(cargo, "-vV", env=dict(os.environ, LLVM_PROFILE_FILE=str(Path(probe) / "%m.profraw")))
+        if any(Path(probe).glob("*.profraw")):
+            raise SystemExit("The installed Cargo is still instrumented")
+    if compiler.read_bytes() not in cargo.read_bytes():
+        raise SystemExit("Cargo did not embed the installed launcher")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Disposable clean workspace from prepare-sources.sh")
     parser.add_argument(
         "base", type=Path, help="Scint Linux distribution with matching standard library and Wild"
     )
-    parser.add_argument("--pgo", action="store_true", help="Profile the driver on three pinned projects")
+    parser.add_argument("--pgo", action="store_true", help="Profile the driver and Cargo on three pinned projects")
     parser.add_argument("--native-std", action="store_true", help="Build the standard library with Scint")
     parser.add_argument("--tools", action="store_true", help="Build Clippy and rustfmt against this compiler")
     parser.add_argument("--build-wild", action="store_true", help="Rebuild Wild with the new Cargo and compiler")
@@ -537,37 +599,7 @@ def main():
         shutil.copy2(HERE / "collect-tool.sh", helpers / name)
     if args.bolt:
         layout(work, dest, args.bolt, args.jobs)
-    target = work / "build-cargo"
-    env = dict(
-        os.environ,
-        SCINT_BUNDLED_RUSTC=str(bin_dir / "rustc"),
-        CARGO_TARGET_DIR=str(target),
-        CARGO_PROFILE_RELEASE_DEBUG="0",
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="10",
-    )
-    if bootstrap:
-        env.update(RUSTC=str(bin_dir / "rustc"), RUSTDOC=str(bin_dir / "rustdoc"))
-    run(
-        *cargo_cmd(bootstrap),
-        "build",
-        "--locked",
-        "--release",
-        "-j",
-        str(args.jobs),
-        "-p",
-        "cargo",
-        "--bin",
-        "cargo",
-        "--features",
-        "ohm-defaults",
-        cwd=rust / "src/tools/cargo",
-        env=env,
-    )
-    shutil.copy2(target / "release/cargo", bin_dir)
-    check_linkage(bin_dir / "cargo")
-    run(bin_dir / "cargo", "-vV")
-    if (bin_dir / "rustc").read_bytes() not in (bin_dir / "cargo").read_bytes():
-        raise SystemExit("Cargo did not embed the installed launcher")
+    install_cargo(rust, bin_dir, args.jobs, bootstrap, args.pgo)
     if args.build_wild:
         target = work / "build-wild"
         run(
