@@ -82,6 +82,15 @@ done
 for step in build1 check1 edit broken build2 repair; do same $step; done
 reuse pure "" "" ""
 
+# Allocator housekeeping must not look like a clock read by the macro.
+body='let pages: Vec<_> = (0..1024).map(|_| vec![42u8; 4096]).collect();
+      std::hint::black_box(pages);
+      "1".parse().unwrap()'
+reuse allocations "" ""
+body='std::hint::black_box(std::time::SystemTime::now()); "1".parse().unwrap()'
+reuse clock "app helper " ""
+body=$PURE
+
 # Refused settings. Every unit that loaded a macro is checked again.
 reuse release "app helper " --release
 CARGO_INCREMENTAL=0 reuse CARGO_INCREMENTAL=0 "app helper " ""
@@ -106,15 +115,16 @@ for kind in file env; do
         if [ $kind = file ]; then echo bad > data.txt; run $tc $arm-changed check; else SEEN=bad run $tc $arm-changed check; fi
     done
     for step in build1 check1; do same $step; done
+    # An ordinary stock check can miss an undeclared macro input on a repeat.
+    # Compare the reused result to stock with a fresh target directory.
     if [ $kind = file ]; then
-        same changed
+        CARGO_TARGET_DIR="$T/fresh-$kind" run "$STOCK" stock-fresh check
     else
-        # Stock does not track the variable and calls its check fresh. The reused
-        # receipt no longer holds, so here the unit is compiled and sees the value.
-        grep -q "bad env" "$T/new-changed.out" || fail "env: reused after the variable changed"
+        CARGO_TARGET_DIR="$T/fresh-$kind" SEEN=bad run "$STOCK" stock-fresh check
     fi
-    # A variable which is unset both times is the same value, a file is not.
-    [ $kind = file ] && reuse $kind "app helper " "" "" || reuse $kind "" "" ""
+    grep -q '^exit=101$' "$T/stock-fresh.out" || fail "$kind: expected a compiler error"
+    diff "$T/stock-fresh.out" "$T/new-changed.out" || fail "$kind: stale macro output"
+    reuse "$kind" "" "" ""
     # Changed between `build` and the first `check`, which stock compiles from scratch.
     for tc in "$STOCK" "$TC"; do
         arm=new
@@ -159,7 +169,10 @@ body='let _ = std::env::var("CARGO_MANIFEST_DIR"); let _ = std::env::var("CARGO_
 named cargo-variables "" - -
 # A name and a file in one receipt.
 body='let _ = std::env::var("SEEN"); let _ = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../data.txt")); "1".parse().unwrap()'
-named variable-and-file "app helper " ok ok
+named variable-and-file "" ok ok
+change='echo bad > data.txt'
+named variable-and-file-changed "app helper " ok ok
+change=
 # Listing every variable leaves no names to compare.
 body='let _ = std::env::vars().count(); "1".parse().unwrap()'
 named context "app helper " - -
@@ -180,8 +193,15 @@ change='printf "[env]\nPINNED=\"b\"\n" > .cargo/config.toml'
 named config-env-changed "app helper " - -
 setup='echo "fn main() { println!(\"cargo::rustc-env=PINNED=a\"); }" > helper/build.rs'
 change=
-# The unit with a build script cannot be compared, and `app` depends on it.
-named build-script "app helper " - -
+# The recorded script output is usable only while the script stays fresh.
+named build-script "" - -
+body='if std::env::var("PINNED").is_ok_and(|v| v == "b") {
+    "compile_error!(\"changed script\")".parse().unwrap()
+} else { "1".parse().unwrap() }'
+change='sed -i s/PINNED=a/PINNED=b/ helper/build.rs'
+named changed-script "build_script_build helper " - -
+grep -q "error: changed script" "$T/new-named.out" || fail "reused a stale build script"
+change=
 setup=
 
 [ "$failed" = 0 ] && echo "PASS"

@@ -8915,10 +8915,10 @@ index 0000000000000000000000000000000000000000..945ea0ca3731ece65998ffe017dfa70f
 +#endif
 diff --git a/compiler/rustc/mimalloc/src/arena.c b/compiler/rustc/mimalloc/src/arena.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..2bda823bc972f59a78d5b276b38092dcc7483325
+index 0000000000000000000000000000000000000000..1032c0afb90158a930377cd6edfb896412e4be87
 --- /dev/null
 +++ b/compiler/rustc/mimalloc/src/arena.c
-@@ -0,0 +1,2763 @@
+@@ -0,0 +1,2779 @@
 +/* ----------------------------------------------------------------------------
 +Copyright (c) 2019-2026, Microsoft Research, Daan Leijen
 +This is free software; you can redistribute it and/or modify it under the
@@ -8944,6 +8944,9 @@ index 0000000000000000000000000000000000000000..2bda823bc972f59a78d5b276b38092dc
 +#include "mimalloc/internal.h"
 +#include "mimalloc/prim-tls.h"
 +#include "bitmap.h"
++#if defined(__linux__)
++#include <time.h>
++#endif
 +
 +
 +/* -----------------------------------------------------------
@@ -11170,6 +11173,18 @@ index 0000000000000000000000000000000000000000..2bda823bc972f59a78d5b276b38092dc
 +  Arena purge
 +----------------------------------------------------------- */
 +
++// Arena purges can wait for the next timer tick. On Linux the coarse
++// monotonic clock needs no counter read while rustc observes a macro.
++static mi_msecs_t mi_purge_clock_now(void) {
++  #if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
++  struct timespec t;
++  if (clock_gettime(CLOCK_MONOTONIC_COARSE, &t) == 0) {
++    return (mi_msecs_t)t.tv_sec * 1000 + t.tv_nsec / 1000000L;
++  }
++  #endif
++  return _mi_clock_now();
++}
++
 +static long mi_arena_purge_delay(void) {
 +  // <0 = no purging allowed, 0=immediate purging, >0=milli-second delay
 +  const long delay = mi_option_get(mi_option_purge_delay);
@@ -11227,7 +11242,7 @@ index 0000000000000000000000000000000000000000..2bda823bc972f59a78d5b276b38092dc
 +  }
 +  else {
 +    // schedule purge
-+    const mi_msecs_t expire = _mi_clock_now() + delay;
++    const mi_msecs_t expire = mi_purge_clock_now() + delay;
 +    mi_msecs_t expire0 = 0;
 +    if (mi_atomic_casi64_strong_acq_rel(&arena->purge_expire, &expire0, expire)) {
 +      // expiration was not yet set
@@ -11324,9 +11339,10 @@ index 0000000000000000000000000000000000000000..2bda823bc972f59a78d5b276b38092dc
 +  if (_mi_preloading() || delay <= 0) return;  // nothing will be scheduled
 +
 +  // check if any arena needs purging?
-+  const mi_msecs_t now = _mi_clock_now();
 +  const mi_msecs_t arenas_expire = mi_atomic_loadi64_acquire(&subproc->purge_expire);
-+  if (!visit_all && !force && (arenas_expire == 0 || arenas_expire > now)) return;
++  if (!visit_all && !force && arenas_expire == 0) return;
++  const mi_msecs_t now = mi_purge_clock_now();
++  if (!visit_all && !force && arenas_expire > now) return;
 +
 +  const size_t max_arena = mi_arenas_get_count(subproc);
 +  if (max_arena == 0) return;

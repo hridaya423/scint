@@ -1,4 +1,4 @@
-rustc c978d547f53a88d5e0aaf970ab96c496dc8d76e4
+rustc 4ae0bf652733cc7662f62365506e20a061fdb41c
 cargo 7ebe1c54b3711f02d3c66203651d7864230c0ffb
 wild 684732ec6beef736c5a28667172bb524f855abaa
 codegen 36e7b3532b417aed
@@ -6,5 +6,5 @@ codegen-features shipped
 cargo-macos ef9705bf35828ce49f929123686b6094b9c0572b
 cargo-macos-loader 9375c1b5bd2e45f275fe274f112ccd98e9ad3249
 cargo-linux-loader af9d3d6f2185662ada457a342a5c41e486b315ae
-rustc-linux-loader d2aebe6672a55ba3ec9c4beaf10ca0cc7e77cca3
-rustc-macos-loader 1c6f25236b1a5b0fab195dba93859329243e0d8b
+rustc-linux-loader d5935e45ef89976c70218b26d65d6786c69b5bc5
+rustc-macos-loader 1422a5949a46523b0d057fff53b55d23a3233962
