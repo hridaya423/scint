@@ -20,8 +20,8 @@ HOST = "x86_64-unknown-linux-gnu"
 VERSION = "1.100.0"
 RUST = "fcb495d4281481c2f9fc34d69f61f0107e4df9af"
 # The bootstrap standard library still requires the earlier Scint compiler above.
-RUST_CHECKOUT = "52b4d1010ac721d86596435535f2adc70a562850"
-CARGO = "4115f5f83e8d1fc04cd9f5208d0a4360a4d54ac4"
+RUST_CHECKOUT = "261d3a10550658766f9eb8ad12d926e15de34be8"
+CARGO = "90570a8a69def9d6e2336d2034bbb57b8a819c94"
 TRAIN = ("mini-redis", "serde", "heapless")
 
 
@@ -505,6 +505,10 @@ def main():
     link = dest / "lib/rustlib" / HOST / "bin/wild-ld"
     link.mkdir(parents=True)
     shutil.copy2(bin_dir / "wild-ld", link / "ld.bfd")
+    helpers = link.with_name("collect-tools")
+    helpers.mkdir()
+    for name in ("gnm", "gstrip"):
+        shutil.copy2(HERE / "collect-tool.sh", helpers / name)
     if args.bolt:
         layout(work, dest, args.bolt, args.jobs)
     target = work / "build-cargo"
