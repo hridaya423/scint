@@ -1,3 +1,5 @@
+import {linux, programs, forge, memory, wsl, measured, report} from './data.mjs'
+
 const change = ratios => Math.expm1(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / ratios.length)
 const percent = delta => (100 * Math.abs(delta)).toFixed(1) + '% ' + (delta > 0 ? 'more' : 'less')
 const format = (value, unit) => (unit === 's' ? value / 1000 : value).toFixed(2)
@@ -16,7 +18,8 @@ function row({label, stock, scint, forge, interval}, unit, longest) {
   return `<tr><th scope="row">${label}</th><td class="tracks" aria-hidden="true"><span>${track}</span></td>${times}<td class="${tone}">${delta}</td></tr>`
 }
 
-export function results({ commands, programs, forge, resources, memory, median }) {
+export function results(median) {
+  const {commands, resources, compiler} = linux
   const groups = new Map(), tables = []
   let coldRatio
   function panel(group, name, unit, note, rows, summary, withForge=false, command='') {
@@ -26,7 +29,7 @@ export function results({ commands, programs, forge, resources, memory, median }
     if (!groups.has(group)) groups.set(group, [])
     groups.get(group).push({id, name, command})
     const label = withForge || group === 'Programs' && unit === 'ms' ? 'Task' : 'Project'
-    const baseline = command ? 'Cargo' : 'Rust'
+    const baseline = command || group === 'WSL 2' ? 'Cargo' : 'Rust'
     const units = unit === 'MiB' ? 'Size in MiB' : unit === 's' ? 'Time in seconds' : 'Time in milliseconds'
     const peak = scale/(unit === 's' ? 1000 : 1)
     const magnitude = 10**Math.floor(Math.log10(peak/4))
@@ -43,16 +46,16 @@ export function results({ commands, programs, forge, resources, memory, median }
       <details class="method">
         <summary>How we measured</summary>
         <div class="answer"><p>${note}</p>
-        <p>Scint v0.1.0 ({{compilerHash}}) vs Cargo with Rust 1.100.0. All bars share one scale.${withForge ? ' Speedup compares Scint with standard Rust.' : ''}</p></div>
+        <p>${measured} uses compiler ${compiler.slice(0,8)}. The baseline is Cargo with Rust 1.100.0. All bars share one scale.${withForge ? ' Speedup compares Scint with standard Rust.' : ''}</p></div>
       </details>
     </div>`)
   }
   const cargo = [
-    ['Build', 'release', 'Cold builds', 's', 'We ran cargo build --release with empty build caches and dependencies already downloaded. Each tool had one warmup.'],
+    ['Build', 'release', 'Cold builds', 's', 'We ran cargo build --release with empty build caches and dependencies already downloaded. Each tool had one warmup. The VMs shared CPU time with other workloads. We kept all six rounds.'],
     ['Build', 'dev', 'Cold debug builds', 's', 'We ran cargo build from scratch with dependencies already downloaded.'],
     ['Build', 'edit-dev', 'Rebuild after an edit', 'ms', 'We added a call to std::hint::black_box in ripgrep’s main function and rebuilt it.'],
     ['Build', 'repeat-dev', 'Repeat build', 'ms', 'We built the same project twice and timed the second build.'],
-    ['Build', 'first-release', 'Cold builds on fresh machines', 's', 'We started these six rounds on freshly restored machines, before warming up the files. Each build had an empty target directory.'],
+    ['Build', 'first-release', 'Before warmup', 's', 'We ran six rounds of cargo build --release before the warmup pass. Each build had an empty target directory and fresh caches.'],
     ['Check', 'check', 'First check', 's', 'The first cargo check in a fresh target directory.'],
     ['Check', 'check-after-build', 'Check after a build', 'ms', 'The first cargo check after a fresh debug build of ripgrep.'],
     ['Check', 'edit-check', 'Check after an edit', 'ms', 'We changed ripgrep’s main function and ran cargo check again.'],
@@ -70,14 +73,14 @@ export function results({ commands, programs, forge, resources, memory, median }
     const weight = samples.length === 1 ? '' : ' Each project has equal weight in the geometric mean.'
     if (key === 'release') coldRatio = (1 / (1 + delta)).toFixed(2)
     const summary = key === 'release'
-      ? `Across ${samples.length} projects, Scint built from scratch <strong>${coldRatio}× as fast</strong> as Cargo.`
+      ? `Across ${samples.length} Linux projects, Scint built from scratch <strong>${coldRatio}× as fast</strong> as Cargo with <code>--release</code>.`
       : `Scint took <strong>${percent(delta)} time</strong> ${where}.`
     panel(group, name, unit, note + ' Medians of six runs on eight Linux vCPUs.' + weight, samples, summary, false, key)
   }
   panel('Programs', 'Program runtime', 'ms',
     'Four programs, ten tasks. Each time is the geometric mean of 72 launches. Gray means the paired 95% interval includes zero.',
     Object.values(programs.workloads).map(s => ({label:s.label, ...s.geometricMs, interval:s.vsStock})),
-    `Scint’s binaries took <strong>${percent(programs.overall.vsStock[0] / 100)} time</strong> overall. In ripgrep, regex search took ${percent(programs.workloads.regex.vsStock[0] / 100)} time and literal search took ${percent(programs.workloads.literal.vsStock[0] / 100)} time.`)
+    `Scint’s binaries took <strong>${percent(programs.overall.vsStock[0] / 100)} time</strong> overall, within the margin of error. In ripgrep, regex search took ${percent(programs.workloads.regex.vsStock[0] / 100)} time and literal search took ${percent(programs.workloads.literal.vsStock[0] / 100)} time.`)
   const sizes = Object.entries(resources.exe_bytes).map(([label, s]) => ({
     label, stock: median(s.stock) / 1024 ** 2, scint: median(s.scint) / 1024 ** 2
   }))
@@ -90,7 +93,7 @@ export function results({ commands, programs, forge, resources, memory, median }
   const traces = memory.filter(m => m.group_kib != null)
   const timings = memory.filter(m => m.group_kib == null)
   function measure(data, project, tool, key) {
-    return median(data.filter(m => m.project === project && m.tool === tool).map(m => m[key]))
+    return median(data.filter(m => m.project === project && m.tool === tool).map(m => m[key]), key === 'group_kib' ? 8 : 6)
   }
   const timeCost = change(projects.map(label =>
     measure(timings, label, 'no-thp', 'ns') / measure(timings, label, 'scint', 'ns')
@@ -108,7 +111,7 @@ export function results({ commands, programs, forge, resources, memory, median }
       ? 'The compiler keeps transparent huge pages enabled. Allocations larger than 2 MiB bypass mimalloc’s arenas.'
       : `With transparent huge pages off, builds took ${percent(timeCost)} time than default Scint.`
     panel('Build memory', name, 'MiB',
-      'We sampled Cargo and its child processes together, splitting shared memory proportionally (PSS). Each row shows the median peak of six cold builds. Each project has equal weight in the geometric mean.',
+      'We sampled Cargo and its child processes together, splitting shared memory proportionally (PSS). Each row shows the median peak of eight cold release builds. Each project has equal weight in the geometric mean.',
       samples,
       `${setting} used <strong>${delta} peak RAM</strong> than stock across nine projects. ${detail}`)
   }
@@ -131,8 +134,26 @@ export function results({ commands, programs, forge, resources, memory, median }
         ? `Scint took <strong>${percent(median(clean.scint) / median(clean.forge) - 1)} time</strong> than Forge to build ripgrep from scratch.`
         : 'We ran the binaries from all 18 clean builds. All 324 searches returned the expected count.', true)
   }
+  for (const [name, task, field] of [
+    ['Clean release', 'release', 'release'],
+    ['Clean dev', 'dev', 'dev'],
+    ['First check', 'check', 'check'],
+    ['Repeat build', 'dev', 'repeat'],
+    ['Repeat check', 'check', 'repeat']
+  ]) {
+    const runs = wsl.filter(r => r.task === task)
+    const rows = [...new Set(runs.map(r => r.project))].map(label => {
+      const time = tool => median(runs.filter(r => r.project === label && r.tool === tool).map(r => r[field]))
+      return {label, stock:time('stock'), scint:time('scint'), preview:time('v0.1.0')}
+    })
+    const speed = key => (1 + change(rows.map(r => r[key] / r.scint))).toFixed(2)
+    const note = field === 'repeat' ? 'We timed a second run with no edits.' : 'Each run started with empty build caches.'
+    panel('WSL 2', 'WSL 2 · ' + name, field === 'repeat' ? 'ms' : 's',
+      `Ubuntu on an Intel Core i9-13900K with eight Cargo jobs, files on the Linux filesystem and Windows directories on PATH. ${note} We used all six tool orders and weighted the three projects equally. The host was shared.`,
+      rows, `On WSL 2, Scint main ran this command <strong>${speed('stock')}× as fast</strong> as stock Cargo and ${speed('preview')}× as fast as Scint v0.1.0 across three projects.`)
+  }
   const sections = [...groups.entries()]
-  const labels = {Programs:'Output', 'Build memory':'RAM', 'Forge comparison':'Forge'}
+  const labels = {Programs:'Output', 'Build memory':'RAM', 'Forge comparison':'Forge', 'WSL 2':'WSL'}
   const options = sections.map(([group, items]) =>
     `<optgroup label="${group}">${items.map(({id,name,command})=>`<option data-command="${command}" value="${id}">${name}</option>`).join('')}</optgroup>`
   ).join('')
@@ -157,8 +178,9 @@ export function results({ commands, programs, forge, resources, memory, median }
         ${choices}
       </div>
     </div>
+    <p class="results-source">${measured} <span>vs Rust 1.100.0 · 31 Dec 2026</span></p>
     ${tables.join('\n')}
-    <a class="article-link" href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Raw data</a>
+    <a class="article-link" href="${report}">Raw data</a>
   </section>
   <script>{{picker}}</script>`}
 }

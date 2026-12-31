@@ -1,0 +1,35 @@
+--- a/benchmarks/v0.1.0/builds.py
++++ b/benchmarks/v0.1.0/builds.py
+@@ -143,5 +143,5 @@
+         toolchain = tool
+         if args.memory:
+-            toolchain = "1.100.0" if tool == "stock" else "scint-0.1.0"
++            toolchain = "scint-new" if tool == "no-thp" else tool
+             if tool == "no-thp":
+                 env["MIMALLOC_ALLOW_THP"] = "0"
+@@ -228,19 +228,15 @@
+             ap.error("--memory uses fixed release commands and tools without warmups")
+         args.tasks = ["release"]
+-        args.tools = ["scint", "no-thp"]
++        args.tools = ["scint-new", "no-thp"]
+         if args.memory == "sample":
+-            args.tools.insert(0, "stock")
++            args.tools = ["1.100.0", "scint-0.1.0", *args.tools]
+     args.tools = args.tools or ["1.100.0", "scint-0.1.0"]
+     args.tasks = args.tasks or ["release", "dev", "check"]
+-    if not 1 <= len(set(args.tools)) == len(args.tools) <= 3:
+-        ap.error("choose up to three distinct toolchains")
++    if not 1 <= len(set(args.tools)) == len(args.tools) <= 4:
++        ap.error("choose up to four distinct toolchains")
+     orders = list(itertools.permutations(args.tools))
+     if args.memory == "sample":
+-        # Match the recorded schedule. Rotate stock through all positions and alternate Scint order.
+-        orders = []
+-        for i in range(6):
+-            order = ["scint", "no-thp"] if i % 2 == 0 else ["no-thp", "scint"]
+-            order.insert(i % 3, "stock")
+-            orders.append(order)
++        # Four balanced orders cover each position and every ordered pair of neighbours.
++        orders = [[args.tools[(i + offset) % 4] for offset in (0, 1, 3, 2)] for i in range(4)]
+     if args.rounds < 1 or args.rounds % len(orders):
+         ap.error("rounds must cover every tool order equally")

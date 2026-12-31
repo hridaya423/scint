@@ -43,10 +43,29 @@ for(const url of urls) {
   }
 }
 assert.equal(titles.size,urls.length)
-assert.ok(read('scint-vs-forge.html').includes('2.455 seconds'))
-assert.ok(read('scint-vs-forge.html').includes('<td>65.20</td>'))
+const folder = '../benchmarks/2026-12-31/'
+const forge = JSON.parse(readFileSync(folder+'forge.json','utf8'))
+const source = JSON.parse(readFileSync(folder+'linux.json','utf8'))
+const download = JSON.parse(readFileSync('../benchmarks/v0.1.0/linux.json','utf8'))
+const comparison = read('scint-vs-forge.html')
+for (const tool of ['stock','scint','forge']) {
+  assert.ok(comparison.includes((middle(forge.builds.clean[tool])/1000).toFixed(3)))
+  for (const job of Object.values(forge.runs))
+    assert.ok(comparison.includes('<td>'+middle(job[tool],36).toFixed(2)+'</td>'))
+}
+assert.equal(source.revision,'93dfcfe616d129b0f137fa79da1f52ed69f875a8')
+for (const file of ['index.html','how-it-works.html','faster-rust-builds.html','cargo-build-memory.html','scint-vs-forge.html','llms.txt','llms-full.txt']) {
+  const page = read(file)
+  assert.ok(page.includes(source.revision.slice(0,7)),file)
+  assert.doesNotMatch(page,/benchmarks\/v0\.1\.0\/(?:commands|memory|forge)\.|3\.03×|2\.455 seconds/)
+}
 
 const home = read('index.html')
+assert.ok(home.includes('/commit/'+source.revision))
+assert.ok(home.includes('/tree/main/benchmarks/2026-12-31'))
+assert.ok(home.includes('download starts with <code>'+download.compiler.slice(0,8)+'</code>'))
+assert.ok(home.includes('uses compiler '+source.compiler.slice(0,8)))
+assert.notEqual(source.compiler,download.compiler)
 assert.ok(home.includes('data-mobile-src="launch/intro.mp4"'))
 assert.ok(home.includes('data-desktop-src="launch/liftoff.mp4"'))
 for(const file of ['vehicle/rocket.webp','art/planet.webp','art/vapor-wide.webp']) {
@@ -56,18 +75,18 @@ for(const file of ['vehicle/rocket.webp','art/planet.webp','art/vapor-wide.webp'
 
 assert.equal(guide.match(/curl -fsSL/g)?.length,1)
 assert.doesNotMatch(guide,/install\.sh\s*\|\s*sh|\{\{\w+\}\}/)
-const data = name => readFileSync('../benchmarks/v0.1.0/'+name,'utf8').trim().split('\n')
-function middle(values) {
-  assert.equal(values.length,6)
+const data = name => readFileSync(folder+name,'utf8').trim().split('\n')
+function middle(values,count=6) {
+  assert.equal(values.length,count)
   values.sort((a,b)=>a-b)
-  return (values[2]+values[3])/2
+  return (values[count/2-1]+values[count/2])/2
 }
-const runs = data('commands.csv').map(line=>line.split(',')).filter(row=>row[1]==='ripgrep')
+const runs = data('commands.csv').map(line=>line.split(',')).filter(row=>row[0]==='ripgrep')
 const seconds = ['stock','scint'].map(tool=>middle(Array.from({length:6},(_,turn)=>
   ['before-check','check-after-build'].reduce((sum,task)=>{
-    const pair = runs.filter(row=>row[2]===task && row[3]===tool && +row[4]===turn)
+    const pair = runs.filter(row=>row[1]===task && row[2]===tool && +row[3]===turn)
     assert.equal(pair.length,1)
-    return sum+Number(pair[0][6])
+    return sum+Number(pair[0][5])
   },0)))/1e9)
 for (const copy of [read('how-it-works.html'),guide]) {
   assert.ok(copy.includes(seconds.map(s=>s.toFixed(2)).join(' seconds to ')+' seconds'))
@@ -75,14 +94,15 @@ for (const copy of [read('how-it-works.html'),guide]) {
 }
 const memory = read('cargo-build-memory.html')
 const dataset = JSON.parse(memory.match(/application\/ld\+json">([^]*?)<\/script>/)[1])['@graph'].find(item=>item['@type']==='Dataset')
-assert.ok(dataset.distribution.contentUrl.endsWith('/v0.1.0/benchmarks/v0.1.0/memory.jsonl'))
+assert.ok(dataset.distribution.contentUrl.endsWith('/main/benchmarks/2026-12-31/memory.jsonl'))
 assert.ok(memory.includes('href="'+dataset.distribution.contentUrl+'"'))
 const traces = data('memory.jsonl').map(JSON.parse).filter(row=>row.group_kib!=null)
-assert.equal(traces.length,162)
+assert.equal(traces.length,288)
+assert.ok(dataset.description.includes(String(traces.length)))
 for (const project of new Set(traces.map(row=>row.project))) {
   const cells = ['stock','scint','no-thp'].map(tool=>{
     const samples = traces.filter(row=>row.project===project && row.tool===tool)
-    return '<td>'+(middle(samples.map(row=>row.group_kib))/1024).toFixed(1)+'</td>'
+    return '<td>'+(middle(samples.map(row=>row.group_kib),8)/1024).toFixed(1)+'</td>'
   })
   assert.ok(memory.includes('>'+project+'</th>'+cells.join('')))
 }

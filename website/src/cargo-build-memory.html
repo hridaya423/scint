@@ -15,16 +15,16 @@ exit "$status"
   <p>The limit and peak use bytes. A limit of <code>max</code> means this group has no local cap. An increase in <code>oom_kill</code> means the kernel killed a process in the group. If the whole job dies, check your runner’s metrics. A shared or long-lived group can include other work. See the <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html#memory">Linux memory controller</a>.</p>
   <h2 id="pss">Which toolchain used less RAM?</h2>
   <p>For a closer look at Cargo itself, we sampled the proportional set size (PSS) of every process in its group. Shared pages count only in proportion to each process’s share. We summed the readings at each sweep and kept the highest total. Adding up individual peaks would count work that happened at different times.</p>
-  <p>Scint v0.1.0 used {{defaultDelta}} peak memory than Rust 1.100.0 across nine projects. It used more on {{higher}} of them. Check your project before choosing a compiler for a small runner.</p>
+  <p>{{measured}} used {{defaultDelta}} peak memory than Rust 1.100.0 across nine projects. It used more on {{higher}} of them. Check your project before choosing a compiler for a small runner.</p>
   <table>
-    <caption>Median peak PSS in MiB for six cold release builds per configuration</caption>
+    <caption>Median peak PSS in MiB for eight cold release builds per configuration</caption>
     <thead><tr><th scope="col">Project</th><th scope="col">Rust</th><th scope="col">Scint</th><th scope="col">Scint<br>THP off</th></tr></thead>
     <tbody>{{ramRows}}</tbody>
   </table>
   <h2>What does switching off huge pages cost?</h2>
   <p>Setting <code>MIMALLOC_ALLOW_THP=0</code> asks Scint’s allocator to skip transparent huge pages. It used {{tunedDelta}} peak RAM than stock Rust. In a separate timing experiment with sampling off, builds took {{cost}} time than default Scint. Try fewer parallel jobs first if your runner is running out of memory.</p>
   <h2>How to reproduce the comparison</h2>
-  <p>We sampled 162 cold release builds and timed another 108 builds separately. We ran all six orders of the three configurations on a Debian 13 VM with eight AMD EPYC vCPUs and 16 GiB RAM. Each project has equal weight in the geometric mean of the median ratios.</p>
-  <p>The <a href="https://github.com/hridaya423/scint/blob/v0.1.0/benchmarks/v0.1.0/builds.py">sampler</a> reads <code>/proc/&lt;pid&gt;/smaps_rollup</code> and sleeps 30 ms between sweeps. It can miss brief peaks and excludes processes outside the group. A cgroup also accounts for memory such as filesystem cache, so budget headroom.</p>
-  <p>In the <a href="https://raw.githubusercontent.com/hridaya423/scint/v0.1.0/benchmarks/v0.1.0/memory.jsonl">raw measurements (JSON Lines)</a>, use <code>group_kib</code> for the process group. The <code>peak_kib</code> field measures one process. The timing runs omit <code>group_kib</code>. Follow the <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0#whole-build-memory">reproduction steps</a> or <a href="/faster-rust-builds">compare build times on your own project</a>.</p>
+  <p>We sampled 288 cold release builds on two Debian 13 VMs with eight AMD EPYC vCPUs each. Every project ran on one machine. We rotated stock Rust, Scint v0.1.0 and both settings of Scint main through each position twice. The table shows stock and the two main builds. Each project has equal weight in the geometric mean of the median ratios.</p>
+  <p>We timed another 108 builds on a third VM with sampling off. The <a href="https://github.com/hridaya423/scint/blob/main/benchmarks/v0.1.0/builds.py#L69">sampler</a> reads <code>/proc/&lt;pid&gt;/smaps_rollup</code> and sleeps 30 ms between sweeps. It can miss brief peaks and excludes processes outside the group. A cgroup also accounts for memory such as filesystem cache, so budget headroom.</p>
+  <p>In the <a href="{{raw}}/memory.jsonl">raw measurements (JSON Lines)</a>, use <code>group_kib</code> for the process group. The <code>peak_kib</code> field measures one process. The timing runs omit <code>group_kib</code>. Follow the <a href="{{report}}#whole-build-memory">reproduction steps</a> or <a href="/faster-rust-builds">compare build times on your own project</a>.</p>
 </article>

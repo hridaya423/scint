@@ -11,7 +11,7 @@
     <p class="topic">How Scint works</p>
     <h1>Why does cargo check repeat work after a build?</h1>
     <p class="lede">Cargo tracks builds and checks separately. The Scint Rust toolchain can reuse compatible libraries from a dev build when you run <code>cargo check</code> with the same inputs.</p>
-    <p>On ripgrep, the first unchanged check took {{stockTime}}&nbsp;ms with Rust 1.100.0 and {{scintTime}}&nbsp;ms with Scint v0.1.0 on x86-64 Linux.</p>
+    <p>On ripgrep, the first unchanged check took {{stockTime}}&nbsp;ms with Rust 1.100.0 and {{scintTime}}&nbsp;ms with {{measured}} on x86-64 Linux.</p>
     <figure>
       {{checks}}
       <figcaption>Median time for the first check after a build. Both bars use the same scale.</figcaption>
@@ -24,7 +24,7 @@
     <p>A check also needs that information. See <a href="https://github.com/rust-lang/cargo/issues/3501">Cargo’s discussion of metadata reuse</a>. But Cargo ordinarily tracks builds and checks as different jobs. A fresh build can leave work for the first check, even when the source files haven’t changed.</p>
     <h2>When Scint can reuse a crate</h2>
     <p>Scint checks the compiler identity, the files left by the build and the fingerprint Cargo saved for each dependency. If they still match, the check can reuse a compatible library. A changed input or a missing file sends it back through rustc.</p>
-    <p>Try these commands in a project with registry dependencies. Look for lines beginning with <code>Checking</code> in the second command’s output.</p>
+    <p>You can try this with the v0.1.0 preview in a project with registry dependencies. Look for lines beginning with <code>Checking</code> in the second command’s output.</p>
     <pre>cargo +scint-0.1.0 build
 cargo +scint-0.1.0 check</pre>
     <p>Now enable a feature that changes a dependency. The old artifact may no longer match what your project needs. You should expect more work on that check.</p>
@@ -32,14 +32,14 @@ cargo +scint-0.1.0 check</pre>
     <p>After a one-line edit to ripgrep, a check took {{editStock}} ms with stock Rust and {{editScint}} ms with Scint. That’s the comparison to use if you run a check every time you save. The much shorter time above applies only to a check immediately after a build with no edits.</p>
     <p>To test invalidation, introduce a type error in a file the check covers. Verify both toolchains reject it, undo the edit, then rerun the checks. Keep stock Rust for production while Scint is in preview.</p>
     <h2 id="method">What we measured</h2>
-    <p>On 30 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran each toolchain six times. Stock Rust went before Scint three times and after it three times. We kept downloaded sources and started each build with an empty target and fresh caches. The clock below starts when we run the check.</p>
+    <p>On 31 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran stock Rust, Scint v0.1.0 and Scint main in all six orders. We kept downloaded sources and started each build with an empty target and fresh caches. The table compares stock and main. The clock starts when we run the check.</p>
     <table>
       <caption>Time to check after a build, in milliseconds</caption>
-      <thead><tr><th scope="col">Run</th><th scope="col">Rust 1.100.0</th><th scope="col">Scint v0.1.0</th></tr></thead>
+      <thead><tr><th scope="col">Run</th><th scope="col">Rust 1.100.0</th><th scope="col">Scint main</th></tr></thead>
       <tbody>{{samples}}</tbody>
     </table>
     <p>The first check after a build is a special case. In a separate trial, we ran <code>cargo check</code> twice without editing a file. Both toolchains could reuse the first check. Across {{repeatRuns}} runs each, the second check took {{repeatStock}}&nbsp;ms for stock Rust and {{repeatScint}}&nbsp;ms for Scint.</p>
-    <p>In the <a href="https://raw.githubusercontent.com/hridaya423/scint/v0.1.0/benchmarks/v0.1.0/commands.csv">timings CSV</a>, filter to ripgrep. Pair <code>before-check</code> and <code>check-after-build</code> by tool and turn. The <code>ns</code> column records nanoseconds.</p>
-    <p><a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">Read the method and raw timings</a> or <a href="/faster-rust-builds">measure a slow build on your machine</a>.</p>
+    <p>In the <a href="{{raw}}/commands.csv">timings CSV</a>, filter to ripgrep. Pair <code>before-check</code> and <code>check-after-build</code> by tool and turn. The <code>ns</code> column records nanoseconds.</p>
+    <p><a href="{{report}}">Read the method and raw timings</a> or <a href="/faster-rust-builds">measure a slow build on your machine</a>.</p>
   </article>
 </div>

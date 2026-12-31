@@ -97,7 +97,8 @@ try {
       const mark=header.querySelector('.signature').getBoundingClientRect()
       const links=[...header.querySelectorAll('nav a')].filter(el=>el.clientWidth)
       const mobile=innerWidth<=600
-      return !!header.querySelector('.menu').clientWidth===mobile &&
+      return header.getBoundingClientRect().right<=innerWidth+1 &&
+        !!header.querySelector('.menu').clientWidth===mobile &&
         (mobile ? ['Get started'] : ['Benchmarks','Sponsor','Star','Get started']).every(name=>links.some(a=>a.textContent.trim().startsWith(name))) &&
         links.every(a=>getComputedStyle(a).fontFamily.startsWith('Pixel') && a.getBoundingClientRect().left>=mark.right && a.getBoundingClientRect().right<=innerWidth)
     })

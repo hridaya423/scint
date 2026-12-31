@@ -12,9 +12,9 @@
   <a href="#how-it-works">How it works</a>
 </p>
 
-We waited just over a minute for a clean release build of [Just](https://github.com/casey/just) with stock Rust. With Scint, we waited seven seconds. Then we ran Just. All four commands we timed ran a little slower.
+Building [Just](https://github.com/casey/just) from scratch took a minute and seven seconds with stock Rust. Scint finished in eight and a half. Then we ran `just --list`. The Scint binary took 5.2% longer.
 
-That's why we time both sides of the build. Across nine projects, Scint built releases **3.03× as fast** as Rust 1.100.0 and dev builds **1.85× as fast**. Just was our biggest win at **68.68 s to 7.13 s**. The four commands took **4.4% to 5.8% longer**.
+That’s why we time both the build and the program. Across nine Linux projects, [Scint main at 93dfcfe](benchmarks/2026-12-31) ran clean release builds **2.69× as fast** as Rust 1.100.0 and dev builds **1.71× as fast**. The [v0.1.0 download](#try-it-on-your-project) predates these changes.
 
 Scint is a free, open-source Rust toolchain. It keeps Cargo and rustc, generates x86-64 machine code without LLVM and links with Wild. You can [try it](#try-it-on-your-project) on one command without changing your project's manifest, lockfile or default toolchain.
 
@@ -28,17 +28,17 @@ Clean release builds on x86-64 Linux with eight vCPUs and dependencies already d
 <details>
 <summary>All nine clean release builds in seconds</summary>
 
-| Project | Rust 1.100.0 | Scint v0.1.0 | Speedup |
+| Project | Rust 1.100.0 | Scint main | Speedup |
 |:--|--:|--:|--:|
-| Just | 68.68 | 7.13 | **9.63×** |
-| Dufs | 38.73 | 7.12 | **5.44×** |
-| mdBook | 25.43 | 11.89 | **2.14×** |
-| hyperfine | 23.16 | 5.66 | **4.09×** |
-| StyLua | 21.01 | 8.38 | **2.51×** |
-| Tokei | 15.02 | 7.77 | **1.93×** |
-| pest | 14.92 | 6.55 | **2.28×** |
-| ripgrep | 10.01 | 4.32 | **2.32×** |
-| bstr | 1.17 | 0.64 | **1.83×** |
+| Just | 67.17 | 8.48 | **7.92×** |
+| Dufs | 45.77 | 9.91 | **4.62×** |
+| mdBook | 29.82 | 12.72 | **2.34×** |
+| hyperfine | 22.38 | 6.43 | **3.48×** |
+| pest | 21.77 | 9.62 | **2.26×** |
+| StyLua | 21.26 | 10.56 | **2.01×** |
+| Tokei | 17.31 | 8.94 | **1.94×** |
+| ripgrep | 10.35 | 5.24 | **1.98×** |
+| bstr | 1.16 | 0.82 | **1.42×** |
 
 </details>
 
@@ -54,7 +54,7 @@ curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.
 
 The [installer](scripts/install-preview.sh) checks the archive against the pinned SHA-256 digest `70c43ba320480c8998943ae85c98d393309c5ddd66c06d3aa6ad103659341049`, verifies every extracted file, and links `scint-0.1.0` in rustup. Your default toolchain stays unchanged. You can also [download the files yourself](https://github.com/hridaya423/scint/releases/tag/v0.1.0).
 
-If you already installed v0.1.0, run the install command again to update. Run `rustc +scint-0.1.0 -vV` and confirm that `commit-hash` starts with `37763b0b`.
+To verify the v0.1.0 download, run `rustc +scint-0.1.0 -vV` and confirm that `commit-hash` starts with `37763b0b`.
 
 From a project directory, give Scint its own target directory so its artifacts stay separate from stock Cargo. Run your test suite first, then try a release build.
 
@@ -67,24 +67,26 @@ Omit `+scint-0.1.0` to return to your usual toolchain. Keep stock Rust for produ
 
 ## Benchmarks
 
-We timed whole Cargo commands from launch to exit, including the rustup proxy, on Debian 13 Linux VMs with eight AMD EPYC vCPUs. Every run used `--frozen -j8`, local downloaded sources, and each project's own build profiles. Measured release runs started after one warmup with fresh targets and empty build caches. Each row reports the geometric mean of per-project medians across six alternating runs, giving small and large crates equal weight.
+We timed whole Cargo commands from launch to exit, including the rustup proxy, on Debian 13 Linux VMs with eight AMD EPYC vCPUs. Every run used `--frozen -j8`, local downloaded sources, and each project's own build profiles. Measured release runs started after one warmup with fresh targets and empty build caches. Each row reports the geometric mean of per-project medians across all six orders of stock Rust, v0.1.0 and main, giving small and large crates equal weight.
 
-| Cargo task | Projects | Rust 1.100.0 | Scint v0.1.0 | Speedup |
+| Cargo task | Projects | Rust 1.100.0 | Scint main | Speedup |
 |:--|--:|--:|--:|--:|
-| Clean release build | 9 | 16.41 s | 5.42 s | **3.03×** |
-| Clean dev build | 9 | 8.29 s | 4.48 s | **1.85×** |
-| Clean check | 9 | 5.75 s | 3.36 s | **1.71×** |
-| Compile tests | 2 | 9.86 s | 4.83 s | **2.04×** |
-| Compile and run tests | 2 | 10.75 s | 6.02 s | **1.79×** |
-| Repeat dev build | 9 | 55.5 ms | 37.4 ms | **1.48×** |
-| Repeat check | 9 | 55.8 ms | 38.4 ms | **1.45×** |
-| Repeat tests | 2 | 1.17 s | 1.15 s | **1.02×** |
+| Clean release build | 9 | 17.99 s | 6.69 s | **2.69×** |
+| Clean dev build | 9 | 9.34 s | 5.47 s | **1.71×** |
+| Clean check | 9 | 5.92 s | 3.80 s | **1.56×** |
+| Compile tests | 2 | 11.29 s | 6.08 s | **1.86×** |
+| Compile and run tests | 2 | 11.95 s | 7.36 s | **1.62×** |
+| Repeat dev build | 9 | 64.4 ms | 39.7 ms | **1.62×** |
+| Repeat check | 9 | 63.6 ms | 41.4 ms | **1.54×** |
+| Repeat tests | 2 | 1.36 s | 1.30 s | **1.05×** |
 
-After a one-line edit in ripgrep, a dev build fell from **595 ms** to **317 ms**. A check fell from **215 ms** to **140 ms**. Without an edit, the first check after a dev build fell from **3.40 s to 30 ms** because Scint reuses dependency metadata saved by the build. Read [why the order matters](https://tryscint.dev/how-it-works).
+After a one-line edit in ripgrep, a dev build fell from **966 ms** to **414 ms**. A check fell from **246 ms** to **160 ms**. With no edits, the first check after a dev build fell from **3.32 s to 34 ms** because Scint could reuse all 37 units. Read [why the order matters](https://tryscint.dev/how-it-works).
 
-Across [ten workloads](benchmarks/v0.1.0#running-the-programs), Scint release binaries took **1.0% less time** overall (95% interval −1.4% to −0.6%). Four ran faster, four ran slower, and two were too close to call. In ripgrep, regex search took **23.6% less time** (62.08 ms to 47.42 ms) and literal search took **1.4% less time**. All four Just workloads ran **4.4% to 5.8% slower**. All 1,440 timed launches matched the expected output.
+On [Ubuntu under WSL 2](benchmarks/2026-12-31#wsl-2), clean release builds ran **3.59× as fast as stock Rust** and **2.62× as fast as v0.1.0** across hexyl, ripgrep and Just. We tested on the Linux filesystem with Windows directories on PATH. The Linux VM results above use a different machine and project set.
 
-All raw measurements live in [benchmarks/v0.1.0](benchmarks/v0.1.0), including first runs on restored machines (2.92× on clean release builds) and a [comparison with Forge](https://tryscint.dev/scint-vs-forge). Run `python3 benchmarks/v0.1.0/verify.py` to check the timings, build orders, test counts, and output hashes using only the Python standard library. You can also run [builds.py](benchmarks/v0.1.0/builds.py) locally or browse the [interactive results](https://tryscint.dev/#results).
+Across [ten workloads](benchmarks/2026-12-31#running-the-programs), Scint’s binaries took **0.4% less time** overall (95% interval −0.97% to +0.18%). Two ran faster, five ran slower and three were too close to call. In ripgrep, a regex search took 20.3% less time while a literal search took 10.7% more.
+
+See the [raw measurements](benchmarks/2026-12-31), [interactive tables](https://tryscint.dev/#results), [Forge comparison](https://tryscint.dev/scint-vs-forge) or [original v0.1.0 results](benchmarks/v0.1.0). Run `python3 benchmarks/2026-12-31/verify.py` to check the recorded times, build orders, test counts and runtime intervals.
 
 Want to measure your own project? [Find out what’s taking time in Cargo](https://tryscint.dev/faster-rust-builds).
 
@@ -97,7 +99,7 @@ Want to measure your own project? [Find out what’s taking time in Cargo](https
 
 Cargo plans the build, skips fresh dependencies, and shares saved dependency metadata between `build` and `check`. When few crates are ready to compile, Cargo lends idle cores to rustc.
 
-Inside rustc, Scint cuts repeated work during method lookup and type resolution. Clean `cargo check` runs **1.71× as fast** even though rustc skips machine code generation for the checked crate.
+Inside rustc, Scint cuts repeated work during method lookup and type resolution. Clean `cargo check` ran **1.56× as fast** as stock Rust even though rustc skips machine code generation for the checked crate.
 
 For dev and release builds, the [Scint backend](codegen) lowers Rust MIR to x86-64 ELF objects through its own optimizer. It optimizes parts of a large crate in parallel, writes DWARF debug information, and emits `-Cinstrument-coverage` maps directly. The installed compiler runs without LLVM.
 
@@ -105,17 +107,13 @@ A patched [Wild](https://github.com/wild-linker/wild) linker joins the compiled 
 
 ## Tradeoffs and limits
 
-v0.1.0 ships only for x86-64 Linux with glibc (including WSL 2), with no native macOS or Windows builds. The compiler rejects unsupported target features, sanitizers, and LLVM bitcode requests because v0.1.0 has no automatic LLVM fallback.
+The v0.1.0 download runs on x86-64 Linux with glibc, including WSL 2. There’s no native macOS or Windows package. The native backend rejects unsupported target features, sanitizers and LLVM bitcode requests, including `-Clinker-plugin-lto` on executables.
 
-Across the seven binary projects, Scint release executables were **18.0% larger** on average, ranging from +0.2% on Tokei to +40.7% on hyperfine. Faster builds can still produce slower binaries, as in the four Just workloads above. Keep stock Rust for production builds.
+Across seven projects, the release executables from Scint main were **18.0% larger** on average, ranging from +0.1% for Tokei to +40.7% for hyperfine. Keep stock Rust for production builds.
 
-We measured Cargo and its child processes together by proportional set size during clean release builds. Scint used **1.4% less peak RAM** than stock Rust by default. The compiler bypasses mimalloc arenas for allocations larger than 2 MiB and keeps transparent huge pages enabled. If RAM is tight, turn off huge pages for the compiler.
+We measured Cargo and its child processes together by proportional set size. Across nine projects, Scint main used **3.4% less peak RAM** than stock Rust on average. Its largest individual process used **15.9% more**. The compiler keeps transparent huge pages enabled and bypasses mimalloc arenas for allocations larger than 2 MiB.
 
-```sh
-MIMALLOC_ALLOW_THP=0 cargo +scint-0.1.0 build --release
-```
-
-With that setting, peak RAM fell to **12.3% less** than stock Rust across the nine projects (lower on eight of nine). Builds took **4.2% more time** than default Scint and emitted identical machine code. See [whole-build memory](benchmarks/v0.1.0#whole-build-memory) for per-project peaks.
+Setting `MIMALLOC_ALLOW_THP=0` brought peak RAM to **15.1% below stock**. Builds took **7.2% longer** than default Scint and produced identical machine code in all seven executables. See [whole-build memory](benchmarks/2026-12-31#whole-build-memory) for per-project peaks.
 
 A wrong answer matters more than a slow build. If a build fails or behaves differently from stock Rust, [open an issue](https://github.com/hridaya423/scint/issues) with a small reproduction, both commands and their outputs, `cargo +scint-0.1.0 -vV`, and `rustc +scint-0.1.0 -vV`.
 

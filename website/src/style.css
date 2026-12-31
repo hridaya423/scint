@@ -264,14 +264,14 @@ footer a { padding-block: .5em }
   .story .signature>svg{width:23cqw}
   nav .menu{display:grid;place-items:center;width:44px;height:44px;margin-left:-8px}
   nav .menu svg {height:24px;width:24px}
-  #site-links[popover]{display:none;position:fixed;inset:max(74px,16cqw) 4cqw auto auto;width:210px;padding:10px 18px;border:1px solid var(--rule);border-radius:10px;margin:0;color:white;background:#0c111c;box-shadow:0 12px 40px #0009}
+  #site-links{display:none;position:fixed;inset:max(74px,16cqw) 4cqw auto auto;width:210px;padding:10px 18px;border:1px solid var(--rule);border-radius:10px;margin:0;color:white;background:#0c111c;box-shadow:0 12px 40px #0009}
   #site-links[popover]:popover-open{display:grid}
   #site-links a{justify-content:flex-start;min-height:46px;font:400 17px Pixel,monospace}
   #site-links .sponsor span,#site-links .star:has(.star-count:empty) span:first-of-type{display:inline}
   .pitch{padding:5cqw 0}
   .hero h1{font-size:9.95cqw;line-height:1.04}
   h1 span{display:block}
-  .pitch p{font-size:max(17px,4.9cqw);margin-top:1em;max-width:30ch}
+  .pitch p{font-size:max(17px,4.9cqw);margin-top:1em;max-width:min(30ch,91cqw)}
   .hero{--sun:6.8cqw;background:radial-gradient(ellipse 56cqw 53cqw at 50% calc(100% - 30cqw),#204580,#09162d 51%,transparent),#01040b}
   .exhaust{bottom:-.04cqw}
   .sun {margin-bottom:.9cqw}

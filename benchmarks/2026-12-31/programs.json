@@ -1,0 +1,189 @@
+{
+  "unit": "ms",
+  "cpus": [
+    0,
+    3,
+    6
+  ],
+  "workloads": {
+    "literal": {
+      "label": "ripgrep · literal",
+      "geometricMs": {
+        "stock": 29.166867899175656,
+        "v0.1.0": 32.15571192740512,
+        "scint": 32.286190168384564
+      },
+      "vsStock": [
+        10.694745,
+        8.750085,
+        12.596001
+      ],
+      "stdout": "20906f772bf0b93e695828b6019fcd7284341cbe95ee2865a6e86b8e400551ed",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "alt": {
+      "label": "ripgrep · alternation",
+      "geometricMs": {
+        "stock": 41.81548621988864,
+        "v0.1.0": 38.57265049191394,
+        "scint": 38.48276726509251
+      },
+      "vsStock": [
+        -7.970059,
+        -8.883849,
+        -7.091729
+      ],
+      "stdout": "20906f772bf0b93e695828b6019fcd7284341cbe95ee2865a6e86b8e400551ed",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "regex": {
+      "label": "ripgrep · regex",
+      "geometricMs": {
+        "stock": 50.08238184218984,
+        "v0.1.0": 39.882633497604004,
+        "scint": 39.91594884176396
+      },
+      "vsStock": [
+        -20.29942,
+        -21.240601,
+        -19.439784
+      ],
+      "stdout": "20906f772bf0b93e695828b6019fcd7284341cbe95ee2865a6e86b8e400551ed",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "unicode": {
+      "label": "ripgrep · Unicode",
+      "geometricMs": {
+        "stock": 85.93971665549763,
+        "v0.1.0": 84.79561464099199,
+        "scint": 85.23785058729788
+      },
+      "vsStock": [
+        -0.816696,
+        -1.974758,
+        0.183183
+      ],
+      "stdout": "20906f772bf0b93e695828b6019fcd7284341cbe95ee2865a6e86b8e400551ed",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "list": {
+      "label": "just · list",
+      "geometricMs": {
+        "stock": 43.41293048855487,
+        "v0.1.0": 45.10108908200222,
+        "scint": 45.68467132363604
+      },
+      "vsStock": [
+        5.232867,
+        3.425082,
+        7.136703
+      ],
+      "stdout": "d52d2cd4021538258a20f5ebfe2c82fcb564b984a4eabe646d68dae7e46fd5a7",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "summary": {
+      "label": "just · summary",
+      "geometricMs": {
+        "stock": 33.938326780168175,
+        "v0.1.0": 34.68980786148964,
+        "scint": 34.911456256330005
+      },
+      "vsStock": [
+        2.867347,
+        0.251358,
+        5.831672
+      ],
+      "stdout": "3f0decefd2af962b536adb847b0d80d037eded73e6da735c82fb0b44ce755efb",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "dump": {
+      "label": "just · dump",
+      "geometricMs": {
+        "stock": 43.8488988070238,
+        "v0.1.0": 44.99346008706541,
+        "scint": 45.115725741201494
+      },
+      "vsStock": [
+        2.889074,
+        1.512407,
+        4.05681
+      ],
+      "stdout": "c2569732c3a007514e85d30808307b70313a0d20a60f46d7204e5988219efd60",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "dry-run": {
+      "label": "just · dry run",
+      "geometricMs": {
+        "stock": 33.32588249184212,
+        "v0.1.0": 33.738955655367924,
+        "scint": 33.44555503329203
+      },
+      "vsStock": [
+        0.359098,
+        -1.189328,
+        1.934839
+      ],
+      "stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr": "7db166201b434d10dbc18c78152d68fb67148d44d5aa8ee111eaf820e356cc9c"
+    },
+    "format": {
+      "label": "StyLua · format",
+      "geometricMs": {
+        "stock": 22.355438148227385,
+        "v0.1.0": 22.718011270785833,
+        "scint": 22.75544890828646
+      },
+      "vsStock": [
+        1.789322,
+        -0.035011,
+        3.758588
+      ],
+      "stdout": "127d72a7cae911a1686fd09ca49c2a452a4d98512d1a60ce9811d8d1d90fb378",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "count": {
+      "label": "Tokei · count",
+      "geometricMs": {
+        "stock": 4.912924622914178,
+        "v0.1.0": 5.162249708898642,
+        "scint": 5.154639709721803
+      },
+      "vsStock": [
+        4.919984,
+        1.379032,
+        8.542694
+      ],
+      "stdout": "1c8e9664ad227f7ad600897095dbb011945408c21b5e0bfcc91ae59c6355a278",
+      "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "overall": {
+    "vsStock": [
+      -0.39362,
+      -0.96689,
+      0.17642
+    ]
+  },
+  "sha256": {
+    "ripgrep": {
+      "stock": "92153c148e08f5fb53e7bdf233b132a772a092dc5f5ae44283ecf0ea0e52a3ad",
+      "v0.1.0": "3bde71e0d056c01484afba859e2c2da27a6e86e4d384761bdfff999ddd684896",
+      "scint": "6f4863659b12ed71b3339cc51080ef887a7f6d0900e4cf797c40b69de7ccc2be"
+    },
+    "just": {
+      "stock": "187f712bf7082dc9b2475dc1c37c9b3c2e809bd9d2976b861b96943a1b15baa4",
+      "v0.1.0": "65f67656b7a3a6e2501382fb32babb24ae2236276b1f94289b2304c9e06a077b",
+      "scint": "54ad805864d885e66166f0b1d86177383954f39428d6b9a526ddded76716fad1"
+    },
+    "StyLua": {
+      "stock": "c48dd845d5bafec66a6e1c186c0a52d3cde137d5f8f33e93978d216f2482ce46",
+      "v0.1.0": "e1df6a4d9b65dd0ef2a5266275f63234fdfff17754e2a64e3a5de69d5d6f5fa8",
+      "scint": "8b319bb9d5435a1ad6320fddc5dbb66909967a3f93101d9f561766e89e0beabf"
+    },
+    "tokei": {
+      "stock": "d1961768a81beb8b881be5eb0997f6f4cdff37de9736a29e38eecb011ef6683b",
+      "v0.1.0": "7cdcd843d479e5b12350373e58f44e35d5e84c6fdb992b8feb2f5f730510bc4d",
+      "scint": "1a0f6d720c423427409ae39c4cfd7154ffad602bc0a767e92e8267ca823425cd"
+    }
+  }
+}

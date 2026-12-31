@@ -44,7 +44,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       </header>
       <div class="pitch">
         <h1 id="headline">Same Cargo. <span>Faster Rust builds.</span></h1>
-        <p><a href="#results"><strong>{{coldRatio}}×</strong> as fast on cold&nbsp;builds across nine projects.</a></p>
+        <p><a href="#results">On nine projects, Scint main ran clean release builds <strong>{{coldRatio}}× as fast</strong> as stock Rust.</a></p>
       </div>
     </div>
     <div class="stage" role="img" aria-label="Scint, with a black Starship in place of the letter i">
@@ -106,7 +106,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>Will my build use less memory?</summary>
         <div class="answer">
-          <p>It depends on the project. Scint used less peak RAM building dufs and more building ripgrep. <a href="cargo-build-memory.html">Compare peak memory on nine projects</a> and see how to measure Cargo and its child processes together.</p>
+          <p>It depends on the project. Scint main used less peak RAM building dufs and more building hyperfine. <a href="cargo-build-memory.html">Compare peak memory on nine projects</a> and see how to measure Cargo and its child processes together.</p>
         </div>
       </details>
       <details>
@@ -161,7 +161,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
     </div>
     <div class="instructions">
       <h2 id="start-title">Get started</h2>
-      <p>Try the Scint v0.1.0 Rust toolchain without changing your default.</p>
+      <p>Try v0.1.0 without changing your default. The benchmarks use newer code from main.</p>
       <details name="platform">
         <summary>Install on Linux or WSL 2 (x86-64)</summary>
         <div class="answer">
@@ -176,7 +176,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
         <div class="answer">
           <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
           <pre data-label="Check the archive">sha256sum -c scint-0.1.0-x86_64-<wbr>unknown-linux-gnu.tar.gz.sha256</pre>
-          <p>Run <code>rustc +scint-0.1.0 -vV</code>. If the commit hash starts with <code>{{compilerHash}}</code>, you have the compiler we benchmarked.</p>
+          <p>Run <code>rustc +scint-0.1.0 -vV</code>. The commit hash for the v0.1.0 download starts with <code>{{releaseHash}}</code>.</p>
         </div>
       </details>
     </div>

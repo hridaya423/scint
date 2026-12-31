@@ -1,23 +1,23 @@
 import { open } from './gpu.mjs'
 import { pathToFileURL } from 'node:url'
 import { mkdir, readFile } from 'node:fs/promises'
+import {linux, programs, memory, wsl} from '../benchmarks/data.mjs'
 import assert from 'node:assert/strict'
 
-const {commands,compiler} = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
-const programs=JSON.parse(await readFile('../benchmarks/v0.1.0/programs.json','utf8'))
-const memory=(await readFile('../benchmarks/v0.1.0/memory.jsonl','utf8')).trim().split('\n').map(line=>JSON.parse(line))
+const {commands,compiler} = linux
+const download = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
 const traces=memory.filter(sample=>sample.group_kib!=null)
 const timings=memory.filter(sample=>sample.group_kib==null)
-const median=times=>{
-  assert.equal(times.length,6)
+const median=(times,n=6)=>{
+  assert.equal(times.length,n)
   const sorted=[...times].sort((a,b)=>a-b)
-  return (sorted[2]+sorted[3])/2
+  return (sorted[n/2-1]+sorted[n/2])/2
 }
 const ms=n=>n.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
 function comparison(samples,metric,baseline,tool){
   const projects=Object.keys(commands.release)
   const ratios=projects.map(project=>{
-    const value=arm=>median(samples.filter(row=>row.project===project && row.tool===arm).map(row=>row[metric]))
+    const value=arm=>median(samples.filter(row=>row.project===project && row.tool===arm).map(row=>row[metric]),metric==='group_kib'?8:6)
     return value(tool)/value(baseline)
   })
   const change=ratios.reduce((a,b)=>a*b,1)**(1/projects.length)-1
@@ -59,7 +59,7 @@ try {
   await page.waitForTimeout(390)
   await page.evaluate(()=>document.fonts.load("14px Departure"))
   assert.ok(await page.evaluate(()=>[...document.fonts].filter(font=>font.status==='loaded' && /^(Flight|Pixel|Departure)$/.test(font.family)).length===3))
-  assert.match(await page.locator('.pitch p').innerText(),/3.03× as fast on cold\sbuilds across nine projects/)
+  assert.match(await page.locator('.pitch p').innerText(),/clean release builds 2\.69× as fast as stock Rust/)
   assert.equal(await page.locator('.instructions pre').first().textContent(),'curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh')
   assert.equal(await page.locator('footer .star').getAttribute('href'),'https://github.com/hridaya423/scint')
   const checkPixels=async name=>{
@@ -224,8 +224,8 @@ try {
     assert.equal(await menu.getAttribute('aria-expanded'),'false')
   }
   assert.ok((await page.locator('#result-0 .method').textContent()).includes(compiler.slice(0,8)))
-  assert.equal(await page.locator('details').getByText(compiler.slice(0,8),{exact:true}).count(),1)
-  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3]
+  assert.equal(await page.locator('.instructions').getByText(download.compiler.slice(0,8),{exact:true}).count(),1)
+  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3,3,3,3,3,3]
   assert.equal(await picker.locator('[value]').count(),rowCounts.length)
   await menu.click()
   await picker.getByRole('tab',{name:'Test'}).click()
@@ -257,11 +257,12 @@ try {
     await choose(i)
     assert.equal(await page.locator('.result-panel:visible').count(),1)
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
-    assert.equal(await page.locator('#result-'+i+' thead th').count(),i<16 ? 5 : 6)
+    const tools=i===16 || i===17 ? 3 : 2
+    assert.equal(await page.locator('#result-'+i+' thead th').count(),tools+3)
     assert.equal(await page.locator('#result-'+i+' th:last-child').first().textContent(),[13,14,15].includes(i)?'vs Rust':'Speedup')
-    const unit=[13,14,15].includes(i)?'MiB':[2,3,6,7,8,12,16,17].includes(i)?'ms':'s'
+    const unit=[13,14,15].includes(i)?'MiB':[2,3,6,7,8,12,16,17,21,22].includes(i)?'ms':'s'
     const units=await page.locator('#result-'+i+' tbody small').allTextContents()
-    assert.equal(units.length,count*(i<16?2:3))
+    assert.equal(units.length,count*tools)
     assert.ok(units.every(u=>u===unit))
     const bars=await page.locator('#result-'+i+' tbody i').evaluateAll(items=>items.map(bar=>({
       width:bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width,
@@ -283,7 +284,7 @@ try {
       assert.match(await view.locator('.method').textContent(),/Cargo.*PSS/)
       const expected=Object.keys(commands.release).map(project=>['stock',arm].map(tool=>{
         const sample=traces.filter(row=>row.project===project && row.tool===tool)
-        return (median(sample.map(row=>row.group_kib))/1024).toFixed(2)
+        return (median(sample.map(row=>row.group_kib),8)/1024).toFixed(2)
       })).sort((a,b)=>b[0]-a[0])
       const values=await view.locator('tbody tr').evaluateAll(rows=>
         rows.map(r=>[r.cells[2].firstChild.data,r.cells[3].firstChild.data]))
@@ -301,6 +302,18 @@ try {
       await shot(arm==='no-thp' ? 'memory-thp-off' : 'memory','#results')
     }
     if(i===16) await shot('forge','#results')
+    if(i>=18){
+      const task=['release','dev','check','dev','check'][i-18]
+      const field=i>=21?'repeat':task
+      const rows=page.locator('#result-'+i+' tbody tr')
+      for(const row of await rows.all()){
+        const label=await row.locator('th').innerText()
+        const runs=wsl.filter(r=>r.task===task && r.project===label)
+        const time=tool=>median(runs.filter(r=>r.tool===tool).map(r=>r[field]))
+        assert.equal(await row.locator('td').last().innerText(),(time('stock')/time('scint')).toFixed(2)+'×')
+      }
+      if(i===18) await shot('wsl','#results')
+    }
   }
   await choose(0)
   await page.emulateMedia({reducedMotion:'no-preference'})
@@ -350,12 +363,14 @@ try {
     })
     if(warnings.length)errors.push([width,warnings])
     if(width===320 || width===375){
-      for(const i of [0,12,13,14,15,16,17]){
+      for(const i of [0,12,13,14,15,16,17,18,22]){
         await choose(i)
         assert.ok(await page.locator('#results').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+        if(i>=18) assert.ok(await menu.evaluate(el=>el.offsetHeight<=48),'WSL label wraps')
         if(i===12) await shot('runtime-'+width,'#results')
         if(i===14) await shot('memory-'+width,'#results')
         if(i===15) await shot('memory-thp-off-'+width,'#results')
+        if(i===18) await shot('wsl-'+width,'#results')
       }
       await choose(0)
     }

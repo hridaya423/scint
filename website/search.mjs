@@ -1,6 +1,7 @@
 import {readFileSync, writeFileSync, copyFileSync} from 'node:fs'
+import {linux, forge, programs, measured, raw, report, revision} from './benchmarks/data.mjs'
 
-const modified = path => path==='/scint-vs-forge' ? '2026-12-30' : '2026-12-31'
+const modified = '2026-12-31'
 const origin = 'https://tryscint.dev'
 const repo = 'https://github.com/hridaya423/scint'
 const release = repo + '/releases/download/v0.1.0'
@@ -32,7 +33,7 @@ function document(html, path, name, description, entities) {
     .replace(/<title>[^<]*<\/title>/,()=>tags)
 }
 
-function comparison(forge, median) {
+function comparison(median) {
   function table(group, labels, count) {
     const rows = Object.entries(labels).map(([key,label])=>{
       const cells = ['stock','forge','scint'].map(tool=>'<td>'+median(forge[group][key][tool],count).toFixed(2)+'</td>')
@@ -42,7 +43,12 @@ function comparison(forge, median) {
       <thead><tr><th scope="col">Task</th><th scope="col">Rust</th><th scope="col">Forge</th><th scope="col">Scint</th></tr></thead>
       <tbody>${rows.join('')}</tbody></table>`
   }
+  const saving = task => (100*(1 - median(task.scint)/median(task.forge))).toFixed(1)+'%'
+  const {clean,edit,unchanged} = forge.builds
   return read('src/scint-vs-forge.html')
+    .replace('{{cleanSaving}}',saving(clean))
+    .replace('{{editSaving}}',saving(edit))
+    .replace('{{repeatGap}}',Math.round(Math.abs(median(unchanged.forge)-median(unchanged.scint))))
     .replace('{{revision}}',forge.forge)
     .replace(/{{clean(Scint|Forge|Stock)}}/g,(_,tool)=>(median(forge.builds.clean[tool.toLowerCase()])/1000).toFixed(3))
     .replace('{{buildTable}}',table('builds',{clean:'Clean',unchanged:'No edit',comment:'Comment',edit:'Code edit'},6))
@@ -61,14 +67,24 @@ function memoryGuide(ram) {
     .replace('{{cost}}',ram.cost)
 }
 
-export function publishSearch(forge,median,ram,pages) {
+export function publishSearch(median,ram,coldRatio,pages) {
   const story = read((pages?'dist/':'qa/output/')+'how-it-works.html')
+  const edit = linux.commands['edit-dev'].ripgrep
+  const just = linux.commands.release.just
+  const faster = read('src/faster-rust-builds.html')
+    .replace('{{editStock}}',Math.round(median(edit.stock)))
+    .replace('{{editScint}}',Math.round(median(edit.scint)))
+    .replace('{{coldRatio}}',coldRatio)
+    .replace('{{justStock}}',(median(just.stock)/1000).toFixed(2))
+    .replace('{{justScint}}',(median(just.scint)/1000).toFixed(2))
+    .replace('{{listCost}}',programs.workloads.list.vsStock[0].toFixed(1)+'%')
   const guides = [
     ['/how-it-works','Why cargo check repeats work after cargo build','See what Rust saves when it builds a crate and when Scint can reuse it. Compare the first check after a build with a check after editing ripgrep.',story.match(/<article>[^]*?<\/article>/)[0]],
-    ['/faster-rust-builds','How to speed up Rust builds with Cargo timings','Learn to measure a clean Cargo build, diagnose slow dependencies and linking, and compare toolchains without deleting your target directory.',read('src/faster-rust-builds.html')],
+    ['/faster-rust-builds','How to speed up Rust builds with Cargo timings','Learn to measure a clean Cargo build, diagnose slow dependencies and linking, and compare toolchains without deleting your target directory.',faster],
     ['/cargo-build-memory','How to measure peak RAM for a Cargo build on Linux','Compare process group memory for nine Rust projects, read cgroup limits in CI and see how disabling huge pages affects time and peak RAM.',memoryGuide(ram)],
-    ['/scint-vs-forge','Scint vs Forge on ripgrep','Compare Scint, Forge and stock Rust on clean builds, edits and search speed. Includes the hardware, build flags and raw timings.',comparison(forge,median)]
-  ]
+    ['/scint-vs-forge','Scint vs Forge on ripgrep','Compare Scint, Forge and stock Rust on clean builds, edits and search speed. Includes the hardware, build flags and raw timings.',comparison(median)]
+  ].map(([path,name,description,article])=>[path,name,description,article
+    .replaceAll('{{measured}}',measured).replaceAll('{{raw}}',raw).replaceAll('{{report}}',report)])
   if (!pages) {
     for (const [path,name,,article] of guides) {
       const html=story.replace(/<article>[^]*?<\/article>/,()=>article)
@@ -113,7 +129,8 @@ export function publishSearch(forge,median,ram,pages) {
 ## Guides
 
 `
-  const full = ['# Scint Rust toolchain v0.1.0','Website: '+origin+'/\nSource: '+repo+'\nLicense and credits: '+repo+'/blob/main/NOTICE',
+  const benchmark = `The download is v0.1.0. Benchmarks use main at ${revision}. Across nine Linux projects, clean release builds ran ${coldRatio}× as fast as stock Rust 1.100.0.`
+  const full = ['# Scint Rust toolchain',benchmark,'Website: '+origin+'/\nSource: '+repo+'\nLicense and credits: '+repo+'/blob/main/NOTICE',
     ...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
     '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "ded84f702c66383a9a1f324b9337525c6589961aee20912de5237275ebff3f8a  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
     'The compiler should report a commit-hash starting with 37763b0b. If rustup cannot find Scint, run rustup toolchain list and check that scint-0.1.0 appears. Use the same shell and user account you installed it with.',
@@ -122,18 +139,17 @@ export function publishSearch(forge,median,ram,pages) {
     '    sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256']
   for(const [path,name,description,article] of guides) {
     const url = origin+path
-    const updated = modified(path)
     const page = story.replace(/<article>[^]*?<\/article>/,()=>article.replace('</article>',
-      `<p class="topic">Updated <time datetime="${updated}">${new Date(updated).toLocaleDateString('en-GB',{dateStyle:'long',timeZone:'UTC'})}</time></p></article>`))
+      `<p class="topic">Updated <time datetime="${modified}">${new Date(modified).toLocaleDateString('en-GB',{dateStyle:'long',timeZone:'UTC'})}</time></p></article>`))
     const headline = text(article.match(/<h1>(.*?)<\/h1>/)[1])
     const graph = [
-      {'@type':'TechArticle',headline,description,url,dateModified:updated,mainEntityOfPage:url,author:publisher,publisher,image:origin+'/social.png'},
+      {'@type':'TechArticle',headline,description,url,dateModified:modified,mainEntityOfPage:url,author:publisher,publisher,image:origin+'/social.png'},
       {'@type':'BreadcrumbList',itemListElement:['Scint',headline].map((label,i)=>({'@type':'ListItem',position:i+1,name:label,item:i?url:origin+'/'}))}
     ]
     if (path==='/cargo-build-memory') {
-      const file = 'https://raw.githubusercontent.com/hridaya423/scint/v0.1.0/benchmarks/v0.1.0/memory.jsonl'
+      const file = raw+'/memory.jsonl'
       graph.push({'@type':'Dataset',name:'Cargo build memory on nine Rust projects',url,
-        description:'Peak proportional set size for 162 cold release builds and 108 separate build timings on Debian 13. Rust 1.100.0 and Scint v0.1.0 with two allocator settings.',
+        description:`Peak proportional set size for 288 cold release builds and 108 separate build timings on Debian 13. Rust 1.100.0, Scint v0.1.0 and Scint main at ${revision} with two allocator settings.`,
         creator:publisher,isAccessibleForFree:true,variableMeasured:['Peak process group PSS (KiB)','Build time (ns)'],
         distribution:{'@type':'DataDownload',contentUrl:file,encodingFormat:'JSON Lines'}})
     }
@@ -146,8 +162,10 @@ export function publishSearch(forge,median,ram,pages) {
   write('llms.txt',index+`
 ## Benchmarks
 
-- [Results](${origin}/#results): Build time, program runtime, executable size and whole-build memory.
-- [Raw data](${repo}/tree/v0.1.0/benchmarks/v0.1.0): Method, timings, correctness checks and verification script.
+${benchmark}
+
+- [Results](${origin}/#results): Linux and WSL 2 build times, program runtime, executable size and whole-build memory.
+- [Raw data](${report}): Method, timings, correctness checks and verification script.
 
 ## Optional
 
@@ -155,7 +173,7 @@ export function publishSearch(forge,median,ram,pages) {
 `)
   write('llms-full.txt',full.join('\n\n').replaceAll('&lt;','<').replaceAll('&gt;','>')+'\n')
   write('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+
-    urls.map(path=>'  <url><loc>'+origin+path+'</loc><lastmod>'+modified(path)+'</lastmod></url>').join('\n')+'\n</urlset>\n')
+    urls.map(path=>'  <url><loc>'+origin+path+'</loc><lastmod>'+modified+'</lastmod></url>').join('\n')+'\n</urlset>\n')
   write('robots.txt','User-agent: *\nAllow: /\n\nSitemap: '+origin+'/sitemap.xml\n')
   write('rocket.html',read('dist/rocket.html').replace('</head>','<meta name="robots" content="noindex,follow"></head>'))
   write('404.html','<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found · Scint</title><style>body{background:#02040a;color:white;font:18px system-ui;margin:12vw}a{color:#91baff}</style><h1>Page not found</h1><a href="/">Back to Scint</a></html>')

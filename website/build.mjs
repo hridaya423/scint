@@ -1,5 +1,6 @@
 import { publishSearch } from "./search.mjs"
 import { results } from './benchmarks/results.mjs'
+import {linux, measured, raw, report} from './benchmarks/data.mjs'
 import { build } from 'esbuild'
 import { readFileSync as read, writeFileSync, mkdirSync, copyFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -20,11 +21,10 @@ for (let i = 0; i<395; i++) {
   stars.push(`<circle cx="${x}" cy="${y}" r="${r.toFixed(2)}" opacity="${(.22+random()*.56).toFixed(2)}"/>`)
 }
 execFileSync(process.execPath,['art/planet.mjs'])
-const {commands,rounds,resources,compiler} = JSON.parse(text('../benchmarks/v0.1.0/linux.json'))
-if (!/^[0-9a-f]{40}$/.test(compiler)) throw new Error('Missing or invalid benchmark compiler hash')
-const programs = JSON.parse(text('../benchmarks/v0.1.0/programs.json'))
-const forge = JSON.parse(text('../benchmarks/v0.1.0/forge.json'))
-const memory = text('../benchmarks/v0.1.0/memory.jsonl').trim().split('\n').map(line=>JSON.parse(line))
+const {commands,rounds} = linux
+const releaseCompiler = JSON.parse(text('../benchmarks/v0.1.0/linux.json')).compiler
+if (![releaseCompiler,linux.revision,linux.compiler].every(hash=>/^[0-9a-f]{40}$/.test(hash)))
+  throw new Error('Missing or invalid compiler or source hash')
 const ms = value => value.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
 function median(samples, count=rounds){
   if(rounds!==6 || samples.length!==count || !samples.every(t=>Number.isFinite(t) && t>0))
@@ -46,7 +46,7 @@ const tasks=[release,task('edit-dev','Rebuild after an edit','Change one line of
 const buttons=tasks.map(({name},i)=>
   `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><span>${name}</span><span>${['Cold build','Rebuild','Check','Recheck'][i]}</span></button>`
 ).join('\n    ')
-const {html:tables,coldRatio,ram}=results({commands,programs,forge,resources,memory,median})
+const {html:tables,coldRatio,ram}=results(median)
 const timings = (html,d)=>html.replace('{{scintTime}}',d.t[0]).replace('{{stockTime}}',d.t[1]).replace('{{ratio}}',d.r)
 const race=timings(text('benchmarks/benchmarks.html'),release)
   .replace('{{resultStyles}}',()=>text('benchmarks/results.css'))
@@ -61,7 +61,7 @@ const source = text('src/flight.html')
   .replaceAll('{{support}}',support)
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
-  .replaceAll('{{compilerHash}}',compiler.slice(0,8))
+  .replace('{{releaseHash}}',releaseCompiler.slice(0,8))
   .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
 const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
 const hare=mark.match(/<path [^>]+\/>/)[0]
@@ -102,6 +102,9 @@ function bar(label,time,color){
 const row=(label,a,b)=>'<tr><th scope="row">'+label+'</th><td>'+ms(a)+'</td><td>'+ms(b)+'</td></tr>'
 const paired = tool => median(samples[tool].map((time,i)=>time+commands['before-check'].ripgrep[tool][i]))
 const story=timings(text('src/article.html'),check)
+  .replace('{{measured}}',measured)
+  .replace('{{raw}}',raw)
+  .replace('{{report}}',report)
   .replace('{{mark}}',mark)
   .replace('{{support}}',support)
   .replace('{{stockPair}}',(paired('stock')/1000).toFixed(2))
@@ -109,7 +112,7 @@ const story=timings(text('src/article.html'),check)
   .replace('{{pairRatio}}',(paired('stock')/paired('scint')).toFixed(2))
   .replace('{{editStock}}',Math.round(median(commands['edit-check'].ripgrep.stock)))
   .replace('{{editScint}}',Math.round(median(commands['edit-check'].ripgrep.scint)))
-  .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint v0.1.0',check.scint,'#407eff'))
+  .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint main',check.scint,'#407eff'))
   .replace('{{samples}}',samples.stock.map((t,i)=>row(i+1,t,samples.scint[i])).join(''))
   .replace('</tbody>','</tbody><tfoot>'+row('Median',check.stock,check.scint)+'</tfoot>')
   .replace('{{repeatRuns}}',repeat.n).replace('{{repeatStock}}',repeat.t[1]).replace('{{repeatScint}}',repeat.t[0])
@@ -174,4 +177,4 @@ async function standalone(entry, html, name, controller) {
 await standalone('src/flight-engine.js',home,pages?'index.html':'liftoff.html','src/renderer.js')
 await standalone('src/inspect.js',text('src/inspect.html').replace('<head>','<head>'+favicon).replace('{{mark}}',mark),'rocket.html')
 
-publishSearch(forge,median,ram,pages)
+publishSearch(median,ram,coldRatio,pages)

@@ -14,7 +14,7 @@ CARGO_TARGET_DIR="$stock" cargo build --release --locked --timings</pre>
   <p><strong>You only need a diagnostic.</strong> Try <code>cargo check</code>. It skips generating machine code for the crate you’re checking. A successful check can still miss errors that appear when you build. Here’s <a href="/how-it-works">why a check after a build can still take time</a>.</p>
   <h2>What about Cranelift or Scint?</h2>
   <p>If you can use nightly Rust and want to experiment with dev builds, <a href="https://github.com/rust-lang/rustc_codegen_cranelift">Cranelift</a> lets you change rustc’s code generator for the dev profile. That leaves your release build alone. If you want to try a complete toolchain for both dev and release builds, Scint also changes how Cargo schedules work and reuses artifacts. We haven’t timed these two backends against each other.</p>
-  <p>In our ripgrep test, a dev build after a one-line edit went from 595 ms with stock Rust to 317 ms with Scint. That includes linking. If you need native macOS or Windows support, skip this Scint release.</p>
+  <p>In our ripgrep test, a dev build after a one-line edit went from {{editStock}} ms with stock Rust to {{editScint}} ms with {{measured}}. That includes linking. The v0.1.0 download below predates this benchmark.</p>
   <h2>What if I have to compile from scratch?</h2>
   <p>On x86-64 Linux with glibc, <a href="/#get-started">install the Scint preview</a> and run the same build in another empty directory. Scint uses rustc with a different code generator and linker. It runs alongside your usual rustup toolchain.</p>
   <pre>scint=$(mktemp -d)
@@ -23,7 +23,7 @@ CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 test --locked</pre>
   <h2 id="compare">How do I compare two rustup toolchains?</h2>
   <p>The commands above use a separate <code>CARGO_TARGET_DIR</code> for each toolchain. If you set a shared build directory or compiler cache, isolate that too. A fresh target alone does not guarantee a cold build. Omit <code>+scint-0.1.0</code> to switch back.</p>
   <p>For a fair comparison, record both compiler versions with <code>rustc -vV</code> and <code>rustc +scint-0.1.0 -vV</code>. Keep features, jobs and cache policy the same. Swap the order, give each clean build a new directory and compare medians. Time a real command with both binaries and check its output.</p>
-  <p>Across nine projects on eight Linux vCPUs, Scint v0.1.0 built releases 3.03 times as fast as Rust 1.100.0. That’s the geometric mean of nine speed ratios, each based on six runs per toolchain. For Just, the build fell from 68.68 to 7.13 seconds, but the four Just commands we tested took 4.4% to 5.8% longer. Keep stock Rust for production.</p>
+  <p>Across nine projects on eight Linux vCPUs, Scint main built releases {{coldRatio}} times as fast as Rust 1.100.0. That’s the geometric mean of nine speed ratios, each based on six runs per toolchain. Just took {{justStock}} seconds to build with stock Rust and {{justScint}} with Scint. Running <code>just --list</code> took {{listCost}} longer with the Scint binary. Keep stock Rust for production.</p>
   <p>If the runner runs out of RAM, <a href="/cargo-build-memory">measure the peak across all Cargo processes</a> before adding parallel jobs.</p>
-  <p><a href="/#results">Explore the measurements</a> or <a href="https://github.com/hridaya423/scint/tree/v0.1.0/benchmarks/v0.1.0">check the raw data</a>.</p>
+  <p><a href="/#results">Explore the measurements</a> or <a href="{{report}}">check the raw data</a>.</p>
 </article>
