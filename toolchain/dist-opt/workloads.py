@@ -31,7 +31,7 @@ def projects(training, names):
         raise ValueError(f"Unknown training projects {sorted(remaining)}")
 
 
-def train(compiler, cargo, training, work, names, jobs, *, offline):
+def train(compiler, cargo, training, work, names, jobs, *, offline, cargo_host=None):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -86,6 +86,17 @@ def train(compiler, cargo, training, work, names, jobs, *, offline):
                     failed.append((project.name, *command))
                 if (root / "target").exists():
                     shutil.rmtree(root / "target")
+            if cargo_host:
+                subprocess.run(
+                    [cargo, "metadata", "--format-version=1", "--filter-platform", cargo_host,
+                     "--frozen" if offline else "--locked"],
+                    check=True, cwd=src, env=dict(env, CARGO_TARGET_DIR=str(root / "target")),
+                    stdout=subprocess.DEVNULL,
+                )
+                for command in ("check", "check", "build", "build", "check"):
+                    if build(command, incremental=True):
+                        raise RuntimeError(f"Cargo training failed for {project.name} {command}")
+                shutil.rmtree(root / "target")
             if build("build", incremental=True):
                 failed.append((project.name, "incremental build"))
                 continue
@@ -107,6 +118,7 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("jobs", type=int)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--cargo-host", help="Also train Cargo metadata and repeated builds for this host")
     parser.add_argument("--projects", nargs="+", default=[])
     args = parser.parse_args()
     train(
@@ -117,4 +129,5 @@ if __name__ == "__main__":
         args.projects,
         args.jobs,
         offline=args.offline,
+        cargo_host=args.cargo_host,
     )

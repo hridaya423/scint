@@ -45,7 +45,7 @@ fn together(of: &[Option<&Function>], checked: bool) -> Option<impl Iterator<Ite
 }
 
 /// The functions of `unit`, with `optimize` each after the passes that look at one function alone, its data, and what a debugger wants to know.
-pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec<u8>, String> {
+pub fn keep(unit: &mut Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec<u8>, String> {
     let mut w = Writer::new(stamp, options);
     let mut of = vec![None; unit.symbols.len()];
     unit.functions.iter().for_each(|f| of[f.sym as usize] = Some(f));
@@ -124,7 +124,7 @@ pub fn keep(unit: &Unit, stamp: u64, options: u64, optimize: bool) -> Result<Vec
     if unit.assembly.count != 0 {
         // Assemble here, before the source and any .incbin inputs can go away.
         let object = unit.assembly.object().map_err(|e| format!("global assembly: {e}"))?;
-        return Ok(w.finish_with_object(&debug, &object));
+        return Ok(w.finish_with_object(&debug, object));
     }
     Ok(w.finish(&debug))
 }

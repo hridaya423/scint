@@ -20,8 +20,8 @@ HOST = "x86_64-unknown-linux-gnu"
 VERSION = "1.100.0"
 RUST = "fcb495d4281481c2f9fc34d69f61f0107e4df9af"
 # The bootstrap standard library still requires the earlier Scint compiler above.
-RUST_CHECKOUT = "52b4d1010ac721d86596435535f2adc70a562850"
-CARGO = "4115f5f83e8d1fc04cd9f5208d0a4360a4d54ac4"
+RUST_CHECKOUT = "98fbc0e671da31ca88f820f2a3d7116a561efd1b"
+CARGO = "d703c373f7d6f1f088593454d28ccb11fb12708d"
 TRAIN = ("mini-redis", "serde", "heapless")
 
 
@@ -122,13 +122,15 @@ def cargo_cmd(bootstrap):
     return [bootstrap / "bin/cargo"] if bootstrap else ["cargo", "+" + VERSION]
 
 
-def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None, mimalloc=False, tool_lib=None):
+def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=False, bootstrap=None, bolt=None, mimalloc=False, tool_lib=None, lld=None):
     flags = "--cap-lints=allow -Zunstable-options -Zbinary-dep-depinfo -Cforce-frame-pointers=no -Cprefer-dynamic=no"
     identity = hashlib.sha256(RUST.encode() + key.encode() + PATCH.read_bytes() + Path(__file__).read_bytes())
     if native_std:
         identity.update(b"native-std")
     allocator = "mimalloc" if mimalloc else "jemalloc"
     identity.update(allocator.encode())
+    if lld:
+        identity.update(hashlib.sha256((lld / "rust-lld").read_bytes()).digest())
     if bootstrap:
         identity.update(output(bootstrap / "bin/rustc", "-vV").encode())
     if thin_lto:
@@ -158,6 +160,9 @@ def compiler(rust, target, key, jobs, profile="", *, native_std=False, thin_lto=
         CARGO_TARGET_DIR=str(target),
         RUSTFLAGS=(flags + " " + profile).strip(),
     )
+    env.pop("CFG_DEFAULT_LINKER_SELF_CONTAINED_LLD_CC", None)
+    if lld:
+        env["CFG_DEFAULT_LINKER_SELF_CONTAINED_LLD_CC"] = "1"
     if bootstrap:
         env.update(RUSTC=str(bootstrap / "bin/rustc"), RUSTDOC=str(bootstrap / "bin/rustdoc"))
     args = [
@@ -209,9 +214,20 @@ def copy_library(file, dest):
     shutil.copy2(file, dest / name)
 
 
-def install(build, base, dest, docs=True):
+def install(build, base, dest, docs=True, lld=None):
     host = Path("lib/rustlib") / HOST
     shutil.copytree(base / host / "lib", dest / host / "lib")
+    if lld:
+        # Wild handles ordinary Cargo links. Keep rustc's own LLD for explicit
+        # requests, linker scripts, and retries of unsupported Wild options.
+        tools = dest / host / "bin"
+        (tools / "gcc-ld").mkdir(parents=True)
+        shutil.copy2(lld / "rust-lld", tools)
+        stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
+        shutil.copy2(stock / host / "bin/gcc-ld/ld.lld", tools / "gcc-ld")
+        shutil.copytree(lld / "licenses", dest / "share/doc/lld")
+        if "LLD 23.1.5 " not in output(tools / "gcc-ld/ld.lld", "--version"):
+            raise SystemExit("Expected Rust 1.100.0's LLD 23.1.5")
     (dest / "bin").mkdir()
     copy_library(build / "librustc_driver.so", dest / "lib")
     tools = {"rustc": "rustc-main"}
@@ -315,7 +331,8 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     result = subprocess.run(
         [
             *cargo_cmd(bootstrap), "build", "--locked", "--release", "--target", HOST,
-            "-Ztrim-paths", "--config", "profile.release.trim-paths='all'",
+            # Cargo must pass both files to consumers when the rlib holds a metadata stub.
+            "-Ztrim-paths", "-Zembed-metadata=no", "--config", "profile.release.trim-paths='all'",
             "-p", "sysroot", "--features", "backtrace,panic-unwind,profiler", "-j", str(jobs),
             "--message-format=json-render-diagnostics",
         ],
@@ -334,8 +351,9 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
                     raise SystemExit(f"Local source path in {file.name}")
                 copy_library(file, lib)
     for name in ("core", "std", "test", "proc_macro", "panic_abort", "panic_unwind", "compiler_builtins", "profiler_builtins"):
-        if len(list(lib.glob(f"lib{name}-*.rlib"))) != 1:
-            raise SystemExit(f"Expected exactly one native lib{name} in {lib}")
+        archives = list(lib.glob(f"lib{name}-*.rlib"))
+        if len(archives) != 1 or not archives[0].with_suffix(".rmeta").is_file():
+            raise SystemExit(f"Expected one native lib{name} and its .rmeta in {lib}")
     if len(list(lib.glob("libstd-*.so"))) != 1:
         raise SystemExit("Expected a versioned shared standard library")
     probe = stage / "check.rs"
@@ -357,13 +375,17 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
         raise SystemExit("Missing standard library frames in panic backtrace")
 
 
-def train(rust, base, key, jobs, **options):
-    work = rust.parent
+def profile_tools():
     stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
-    cargo = stock / "bin/cargo"
     profdata = stock / "lib/rustlib" / HOST / "bin/llvm-profdata"
     if not profdata.is_file():
         raise SystemExit("Install llvm-tools for " + VERSION)
+    return stock / "bin/cargo", profdata
+
+
+def train(rust, base, key, jobs, **options):
+    work = rust.parent
+    cargo, profdata = profile_tools()
     for project, _, _ in workloads.projects(work / "training", TRAIN):
         if not (project / ".git").exists():
             raise SystemExit(f"Missing pinned training checkout at {project}")
@@ -389,7 +411,7 @@ def train(rust, base, key, jobs, **options):
         )
         os.environ["LLVM_PROFILE_FILE"] = str(tmp / "probe-%m.profraw")
         try:
-            install(build, base, tmp / "tools", docs=False)
+            install(build, base, tmp / "tools", docs=False, lld=options["lld"])
             if not any(p.stat().st_size for p in tmp.glob("probe-*.profraw")) or any(raw.iterdir()):
                 raise SystemExit("Invalid instrumented build")
             os.environ["LLVM_PROFILE_FILE"] = str(raw / "%8m.profraw")
@@ -418,18 +440,77 @@ def layout(work, dest, bolt, jobs):
         check_linkage(dest / "bin" / name)
 
 
+def install_cargo(rust, bin_dir, jobs, bootstrap, pgo):
+    work = rust.parent
+    target = work / "build-cargo"
+    cargo = bin_dir / "cargo"
+    compiler = bin_dir / "rustc"
+    env = dict(
+        os.environ,
+        SCINT_BUNDLED_RUSTC=str(compiler),
+        CARGO_TARGET_DIR=str(target),
+        CARGO_PROFILE_RELEASE_DEBUG="0",
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="10",
+    )
+    if bootstrap:
+        env.update(RUSTC=str(compiler), RUSTDOC=str(bin_dir / "rustdoc"))
+
+    def build(*flags):
+        # An explicit target keeps profile instrumentation out of host build scripts and macros.
+        run(
+            *cargo_cmd(bootstrap), "build", "--locked", "--release", "-j", str(jobs),
+            *(["--target", HOST] if flags else []),
+            "-p", "cargo", "--bin", "cargo", "--features", "ohm-defaults",
+            cwd=rust / "src/tools/cargo",
+            env=dict(env, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)) if flags else env,
+        )
+        shutil.copy2(target / (HOST if flags else "") / "release/cargo", cargo)
+
+    if pgo:
+        _, profdata = profile_tools()
+        with tempfile.TemporaryDirectory(dir=work) as scratch:
+            tmp = Path(scratch)
+            raw = tmp / "raw"
+            raw.mkdir()
+            build(f"-Cprofile-generate={raw}", "-Cllvm-args=-vp-counters-per-site=8")
+            if any(raw.iterdir()):
+                raise SystemExit("Cargo instrumentation ran before training")
+            os.environ["LLVM_PROFILE_FILE"] = str(raw / "%4m.profraw")
+            try:
+                workloads.train(compiler, cargo, work / "training", tmp, TRAIN, min(8, jobs),
+                                offline=True, cargo_host=HOST)
+            finally:
+                del os.environ["LLVM_PROFILE_FILE"]
+            if not any(p.stat().st_size for p in raw.glob("*.profraw")):
+                raise SystemExit("Training produced no Cargo profiles")
+            profile = work / "cargo.profdata"
+            run(profdata, "merge", "-o", profile, raw)
+            run(profdata, "show", profile)
+            build(f"-Cprofile-use={profile}")
+    else:
+        build()
+    check_linkage(cargo)
+    with tempfile.TemporaryDirectory(dir=work) as probe:
+        run(cargo, "-vV", env=dict(os.environ, LLVM_PROFILE_FILE=str(Path(probe) / "%m.profraw")))
+        if any(Path(probe).glob("*.profraw")):
+            raise SystemExit("The installed Cargo is still instrumented")
+    if compiler.read_bytes() not in cargo.read_bytes():
+        raise SystemExit("Cargo did not embed the installed launcher")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Disposable clean workspace from prepare-sources.sh")
     parser.add_argument(
         "base", type=Path, help="Scint Linux distribution with matching standard library and Wild"
     )
-    parser.add_argument("--pgo", action="store_true", help="Profile the driver on three pinned projects")
+    parser.add_argument("--pgo", action="store_true", help="Profile the driver and Cargo on three pinned projects")
     parser.add_argument("--native-std", action="store_true", help="Build the standard library with Scint")
     parser.add_argument("--tools", action="store_true", help="Build Clippy and rustfmt against this compiler")
     parser.add_argument("--build-wild", action="store_true", help="Rebuild Wild with the new Cargo and compiler")
     parser.add_argument("--self-host", action="store_true", help="Use a standalone Scint package to rebuild all Rust tools and std")
     parser.add_argument("--thin-lto", action="store_true", help="Optimize across compiler crates at link time")
+    parser.add_argument("--lld", type=Path, metavar="DIR", help="Include the fallback linker from build-lld.sh")
     parser.add_argument("--mimalloc", action="store_true", help="Build rustc with the bundled mimalloc allocator (requires CMake)")
     parser.add_argument("--bolt", type=Path, metavar="DIR", help="Profile and reorder the driver with a BOLT installation")
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
@@ -446,6 +527,13 @@ def main():
         for file in ("bin/llvm-bolt", "bin/merge-fdata", "lib/libbolt_rt_instr.a"):
             if not (args.bolt / file).is_file():
                 parser.error(f"Missing BOLT component {args.bolt / file}")
+    if args.lld:
+        args.lld = args.lld.resolve()
+        linker = args.lld / "rust-lld"
+        if not (linker.is_file() and (args.lld / "licenses").is_dir()):
+            parser.error("Use the output directory of build-lld.sh for --lld")
+        if "libLLVM" in output("readelf", "-d", linker):
+            parser.error("The standalone linker must run without libLLVM")
     work, base = args.work.resolve(), args.base.resolve()
     bootstrap = base if args.self_host else None
     rust, dest = work / "rust", work / "standalone"
@@ -475,7 +563,7 @@ def main():
     key = generator(rust)
     run("git", "-C", rust, "apply", PATCH)
     native_std = args.native_std or args.self_host
-    options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap, bolt=args.bolt, mimalloc=args.mimalloc)
+    options = dict(native_std=native_std, thin_lto=args.thin_lto, bootstrap=bootstrap, bolt=args.bolt, mimalloc=args.mimalloc, lld=args.lld)
     profile = train(rust, base, key, args.jobs, **options) if args.pgo else ""
     with tempfile.TemporaryDirectory(dir=work) as probe:
         sysroot = Path(probe) / "private"
@@ -488,12 +576,12 @@ def main():
         try:
             if native_std:
                 stage = Path(probe) / "stage"
-                install(build, base, stage, docs=False)
+                install(build, base, stage, docs=False, lld=args.lld)
                 base_std = Path(probe) / "sysroot"
                 standard_library(rust, stage / "bin/rustc", args.jobs, base_std, bootstrap)
             else:
                 base_std = base
-            install(build, base_std, dest)
+            install(build, base_std, dest, lld=args.lld)
         finally:
             del os.environ["LLVM_PROFILE_FILE"]
         if any(Path(probe).glob("*.profraw")):
@@ -505,39 +593,13 @@ def main():
     link = dest / "lib/rustlib" / HOST / "bin/wild-ld"
     link.mkdir(parents=True)
     shutil.copy2(bin_dir / "wild-ld", link / "ld.bfd")
+    helpers = link.with_name("collect-tools")
+    helpers.mkdir()
+    for name in ("gnm", "gstrip"):
+        shutil.copy2(HERE / "collect-tool.sh", helpers / name)
     if args.bolt:
         layout(work, dest, args.bolt, args.jobs)
-    target = work / "build-cargo"
-    env = dict(
-        os.environ,
-        SCINT_BUNDLED_RUSTC=str(bin_dir / "rustc"),
-        CARGO_TARGET_DIR=str(target),
-        CARGO_PROFILE_RELEASE_DEBUG="0",
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="10",
-    )
-    if bootstrap:
-        env.update(RUSTC=str(bin_dir / "rustc"), RUSTDOC=str(bin_dir / "rustdoc"))
-    run(
-        *cargo_cmd(bootstrap),
-        "build",
-        "--locked",
-        "--release",
-        "-j",
-        str(args.jobs),
-        "-p",
-        "cargo",
-        "--bin",
-        "cargo",
-        "--features",
-        "ohm-defaults",
-        cwd=rust / "src/tools/cargo",
-        env=env,
-    )
-    shutil.copy2(target / "release/cargo", bin_dir)
-    check_linkage(bin_dir / "cargo")
-    run(bin_dir / "cargo", "-vV")
-    if (bin_dir / "rustc").read_bytes() not in (bin_dir / "cargo").read_bytes():
-        raise SystemExit("Cargo did not embed the installed launcher")
+    install_cargo(rust, bin_dir, args.jobs, bootstrap, args.pgo)
     if args.build_wild:
         target = work / "build-wild"
         run(

@@ -514,7 +514,7 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
     }
     #[cfg(not(feature = "native-only"))]
     if let Some(d) = form::switch_os("FILL_KEEP").filter(|_| whole.name().as_str() != "trial") {
-        let form = keep::keep(&unit, 0, 0, optimize)?;
+        let form = keep::keep(&mut unit, 0, 0, optimize)?;
         std::fs::write(std::path::Path::new(&d).join(format!("{}.form", whole.name())), form).map_err(|e| e.to_string())?;
     }
     #[cfg(not(feature = "native-only"))]
@@ -530,7 +530,7 @@ pub fn unit_module<'tcx>(tcx: TyCtxt<'tcx>, whole: &'tcx CodegenUnit<'tcx>) -> R
         if let Some(why) = &unit.refused {
             return Err(why.clone());
         }
-        let form = quiet("the form for LTO", || keep::keep(&unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))??;
+        let form = quiet("the form for LTO", || keep::keep(&mut unit, lto::stamp(tcx.sess.cfg_version), 0, optimize))??;
         if !lto::embed(&tcx.sess.opts, tcx.crate_types()) {
             return Ok(Module::Form(form));
         }
@@ -605,7 +605,7 @@ fn finish_unit<'tcx>(cx: Cx<'tcx>) -> Unit {
         functions: cx.done.take(),
         symbols: cx.symbols.take(),
         places: cx.places.take(),
-        assembly: cx.assembly,
+        assembly: cx.assembly.into_inner(),
         scopes: cx.scopes.take(),
         variables,
         watched: cx.watched.take(),

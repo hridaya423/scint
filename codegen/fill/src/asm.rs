@@ -20,8 +20,8 @@ use crate::cx::{Kind, Raw};
 use crate::value::{T, Val};
 
 /// The function around the instructions: loads `ins`, runs `body`, stores `outs`. `used` are all registers that may change.
-/// Also says where the frame has which size.
-fn wrap(body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32) -> Option<Raw> {
+/// Also returns the body offset for assembly that must stay as text until the assembler runs.
+fn wrap(body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32) -> Option<(Raw, usize)> {
     const RDI: R = 7;
     let mut o = Vec::new();
     let mut frame = Vec::new();
@@ -48,6 +48,7 @@ fn wrap(body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32) -> Option<R
     for &(r, at) in ins.iter().filter(|x| x.0 != RDI).chain(ins.iter().filter(|x| x.0 == RDI)) {
         access(&mut o, r, RDI, at, false);
     }
+    let at = o.len();
     o.extend_from_slice(body);
     // The operands' address goes into a register that holds no result.
     let free = [11, 10, 9, 8, 7, 6, 2, 1, 0].into_iter().find(|r| outs.iter().all(|x| x.0 != *r))?;
@@ -74,13 +75,13 @@ fn wrap(body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32) -> Option<R
         frame.push((o.len() as u32, size));
     }
     o.push(0xc3);
-    Some(Raw { sym: 0, code: o, frame })
+    Some((Raw { sym: 0, code: o, frame }, at))
 }
 
 impl<'tcx> Bx<'_, 'tcx> {
     /// Calls the function for these instructions with the address of its operands.
     fn run(&mut self, body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32, operands: Val) -> bool {
-        let Some(mut raw) = wrap(body, ins, outs, used) else { return false };
+        let Some((mut raw, _)) = wrap(body, ins, outs, used) else { return false };
         let known = self.cx.raw.borrow().iter().find(|r| r.code == raw.code).map(|r| r.sym);
         let sym = known.unwrap_or_else(|| {
             let name = format!(".Lasm.{}", self.cx.raw.borrow().len());
@@ -147,7 +148,12 @@ impl<'tcx> Bx<'_, 'tcx> {
                 InlineAsmTemplatePiece::String(s) => text.push_str(s),
                 InlineAsmTemplatePiece::Placeholder { operand_idx, modifier, span } => match (&operands[*operand_idx], regs[*operand_idx]) {
                     (Op::Const { value: Scalar::Int(n), ty }, _) => text.push_str(&rustc_codegen_ssa::common::asm_const_to_str(self.tcx, *span, *n, self.layout_of(*ty))),
-                    (_, Some(r)) if r >= 16 && matches!(modifier, None | Some('x')) => text.push_str(&format!("xmm{}", r - 16)),
+                    (_, Some(r)) if r >= 16 && matches!(modifier, None | Some('x')) => {
+                        if att {
+                            text.push('%');
+                        }
+                        text.push_str(&format!("xmm{}", r - 16));
+                    }
                     (op, Some(r)) if r < 16 => {
                         if att {
                             text.push('%');
@@ -167,7 +173,10 @@ impl<'tcx> Bx<'_, 'tcx> {
             }
         }
         let code = if att { crate::assembler::assemble_att(&text) } else { assemble(&text) };
-        let Some(code) = code else { return false };
+        if code.is_none() && !cfg!(feature = "native-only") {
+            return false;
+        }
+        let empty = code.as_ref().is_some_and(Vec::is_empty);
         // Whole registers only: a value of up to 8 bytes, or of 16 in xmm.
         let fits = |repr: &BackendRepr, size: Size, r: R| matches!(repr, BackendRepr::Scalar(_) | BackendRepr::SimdVector { .. }) && size.bytes() <= if r < 16 { 8 } else { 16 };
         let (mut ins, mut outs) = (vec![], vec![]);
@@ -186,11 +195,11 @@ impl<'tcx> Bx<'_, 'tcx> {
                 return false;
             }
         }
-        if code.is_empty() && outs.is_empty() && self.plain() {
+        if empty && outs.is_empty() && self.plain() {
             // It only stands in the optimizer's way, and there is none.
             return true;
         }
-        if !cfg!(feature = "native-only") && !self.plain() && !code.is_empty() && !["syscall", "cpuid", "xgetbv", "lock ", "xchg qword ptr", "xchg dword ptr"].iter().any(|slow| text.contains(slow)) {
+        if !cfg!(feature = "native-only") && !self.plain() && !empty && !["syscall", "cpuid", "xgetbv", "lock ", "xchg qword ptr", "xchg dword ptr"].iter().any(|slow| text.contains(slow)) {
             return false;
         }
         let room = self.room(operands.len());
@@ -201,7 +210,7 @@ impl<'tcx> Bx<'_, 'tcx> {
                 self.store_with_flags(x, at, Align::from_bytes(16).unwrap(), MemFlags::VOLATILE);
             }
         }
-        if code.is_empty() {
+        if empty {
             // The instructions may have changed the operands and all memory that others reach. Nothing may be known across this.
             self.fence(form::order::SEQ_CST | form::Atomic::WEAK);
             for (k, op) in operands.iter().enumerate() {
@@ -211,7 +220,18 @@ impl<'tcx> Bx<'_, 'tcx> {
                     self.memcpy(at, Align::from_bytes(16).unwrap(), at, Align::from_bytes(16).unwrap(), n, MemFlags::VOLATILE, None);
                 }
             }
-        } else if !self.run(&code, &ins, &outs, taken, room) {
+        } else if let Some(code) = code {
+            if !self.run(&code, &ins, &outs, taken, room) {
+                return false;
+            }
+        } else {
+            #[cfg(feature = "native-only")]
+            {
+                let Some((wrapper, at)) = wrap(&[], &ins, &outs, taken) else { return false };
+                let name = self.cx.assembly.borrow_mut().inline(self.cx.unit.name().as_str(), &text, options, wrapper, at);
+                self.runtime(&name, &[room], T::Void);
+            }
+            #[cfg(not(feature = "native-only"))]
             return false;
         }
         for (k, op) in operands.iter().enumerate() {

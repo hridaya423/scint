@@ -9809,10 +9809,10 @@ index 77dd77c82ac60e353aad786afdecf61d3c734e33..b9ebfd6f5f552df9fe9737681d3b98a3
      // Disabling the owner validation in git can, in theory, lead to code execution
 diff --git a/src/compiler/action_cache.rs b/src/compiler/action_cache.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a31f8c22c958c7ca17f4b9d04f3512a9bf9ccffa
+index 0000000000000000000000000000000000000000..02754e959fbf1c4252d3e66e35fd7b2409b65ee2
 --- /dev/null
 +++ b/src/compiler/action_cache.rs
-@@ -0,0 +1,5542 @@
+@@ -0,0 +1,5556 @@
 +//! A machine-wide, content-addressed cache of completed compiler invocations.
 +//!
 +//! An entry is found through a key over everything known before the compiler
@@ -12038,7 +12038,7 @@ index 0000000000000000000000000000000000000000..a31f8c22c958c7ca17f4b9d04f3512a9
 +                }
 +            }));
 +        }
-+        if self.tree.links {
++        if self.tree.links && cache_system_links() {
 +            let store = store.clone();
 +            threads.push(std::thread::spawn(move || {
 +                store.system_linker();
@@ -12779,9 +12779,20 @@ index 0000000000000000000000000000000000000000..a31f8c22c958c7ca17f4b9d04f3512a9
 +/// for a while. It never ends, as the store is the same for all of a process.
 +static CREATED: OnceLock<Option<Mutex<Created>>> = OnceLock::new();
 +
++// On WSL a negative lookup on a Windows drive can cost a round trip per name
++// per directory. Recompiling a linked unit is cheaper than validating the
++// entire search. Never shorten PATH or hash only a subset of the candidates.
++fn cache_system_links() -> bool {
++    !super::ohm_linker::remote_search()
++        || std::env::var_os("SCINT_ACTION_CACHE").as_deref() == Some(OsStr::new("1"))
++}
++
 +/// Must come before the first compiler and the first look at the linker.
 +fn watch_for_libraries() {
 +    CREATED.get_or_init(|| {
++        if !cache_system_links() {
++            return None;
++        }
 +        let path = std::env::var_os("PATH").unwrap_or_default();
 +        let dirs = ["/"].into_iter().chain(SYSTEM_LIBRARY_DIRS);
 +        Created::new(dirs.map(PathBuf::from).chain(std::env::split_paths(&path)))
@@ -13777,6 +13788,9 @@ index 0000000000000000000000000000000000000000..a31f8c22c958c7ca17f4b9d04f3512a9
 +            }
 +        }
 +        if linker {
++            if !cache_system_links() {
++                return Err(unsupported());
++            }
 +            // The linker was looked up with Cargo's variables. `[env]` can set others.
 +            for (name, value) in rustc.get_envs() {
 +                let finds_programs = matches!(&**name, "PATH" | "LIBRARY_PATH" | "COMPILER_PATH")
@@ -13934,7 +13948,7 @@ index 0000000000000000000000000000000000000000..a31f8c22c958c7ca17f4b9d04f3512a9
 +            return Ok(None);
 +        };
 +        // The rest of this function keeps the next unit waiting.
-+        if !self.cache.is_eager && compiled < Keeper::cost(0) * Keeper::SHARE {
++        if !self.cache.is_eager && compiled < Duration::from_millis(8) {
 +            self.trace_too_cheap(compiled);
 +            return Ok(None);
 +        }
@@ -16442,7 +16456,7 @@ index 2a281de393a1ef94e28f874cce4005a9b874af36..a2497089e0ead95bf8b0cbec7bbe4b67
          }
          Ok(())
 diff --git a/src/compiler/build_runner/compilation_files.rs b/src/compiler/build_runner/compilation_files.rs
-index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44b8b30028 100644
+index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..e05830df26150dae16e0613c09878300d49a5e85 100644
 --- a/src/compiler/build_runner/compilation_files.rs
 +++ b/src/compiler/build_runner/compilation_files.rs
 @@ -1,18 +1,28 @@
@@ -16598,7 +16612,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
              metadata_of(unit, build_runner, &mut metas);
          }
          let outputs = metas
-@@ -177,15 +263,539 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -177,15 +263,550 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
              .cloned()
              .map(|unit| (unit, OnceCell::new()))
              .collect();
@@ -16695,19 +16709,6 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +                        (name, value)
 +                    })
 +                    .collect::<Vec<_>>();
-+                let opaque_native_selector = ["CROSS_COMPILE", "CMAKE_TOOLCHAIN_FILE"]
-+                    .into_iter()
-+                    .any(|selector| {
-+                        let mut names = Vec::new();
-+                        append_native_environment_names(&mut names, selector, build_runner);
-+                        names.into_iter().any(|name| {
-+                            effective_environment(&name).is_some_and(|value| !value.is_empty())
-+                        })
-+                    });
-+                let verified_environment_spelling =
-+                    configured_environment.as_ref().is_some_and(|configured| {
-+                        !configured_environment_has_sensitive_case_alias(configured, cfg!(windows))
-+                    });
 +                let compiler_identity = resolve_effective_executable(
 +                    &compiler.path,
 +                    effective_executable_path.as_deref(),
@@ -16739,33 +16740,6 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +                let compiler_driver_identity = compiler_driver_identity_for_sysroot(
 +                    &build_runner.bcx.target_data.info(CompileKind::Host).sysroot,
 +                );
-+                let verified_compiler_driver =
-+                    compiler_driver_identity.as_ref().is_some_and(|driver| {
-+                        super::OHM_COMPILER_LOADER_ENVIRONMENT
-+                            .iter()
-+                            .copied()
-+                            .filter(|name| {
-+                                !super::OHM_COMPILER_LOADER_INJECTION_ENVIRONMENT.contains(name)
-+                            })
-+                            .chain(["LIBPATH", "SHLIB_PATH", paths::dylib_path_envvar()])
-+                            .all(|name| {
-+                                effective_environment(name).is_none_or(|search_path| {
-+                                    std::env::split_paths(&search_path).all(|directory| {
-+                                        directory.is_absolute()
-+                                            && compiler_driver_search_directory_is_safe(
-+                                                &directory,
-+                                                &driver.path,
-+                                            )
-+                                    })
-+                                })
-+                            })
-+                    });
-+                let injected_loader = super::OHM_COMPILER_LOADER_INJECTION_ENVIRONMENT
-+                    .iter()
-+                    .any(|name| effective_environment(name).is_some_and(|value| !value.is_empty()));
-+                let configured_compiler_logger = OHM_SHARED_RUSTC_LOG_ENVIRONMENT
-+                    .iter()
-+                    .any(|name| effective_environment(name).is_some());
 +                let mut linkers = build_runner
 +                    .bcx
 +                    .all_kinds
@@ -16786,56 +16760,6 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +                    .compilation
 +                    .host_linker()
 +                    .map(Path::to_path_buf);
-+                let verified_linkers = linkers
-+                    .iter()
-+                    .filter_map(|(_, _, linker)| linker.as_deref())
-+                    .chain(host_linker.as_deref())
-+                    .all(|linker| {
-+                        linker_has_verified_toolchain_identity(
-+                            linker,
-+                            build_runner,
-+                            effective_executable_path.as_deref(),
-+                        )
-+                    });
-+                let universal_implicit_native_tools = [
-+                    "cc", "c++", "gcc", "g++", "clang", "clang++", "ar", "ranlib", "perl", "xcrun",
-+                ];
-+                let implicit_native_tool_is_verified =
-+                    |tool: &str| match resolve_effective_executable(
-+                        Path::new(tool),
-+                        effective_executable_path.as_deref(),
-+                    ) {
-+                        Ok(Some(executable)) => linker_has_verified_toolchain_identity(
-+                            &executable,
-+                            build_runner,
-+                            effective_executable_path.as_deref(),
-+                        ),
-+                        Ok(None) => true,
-+                        Err(_) => false,
-+                    };
-+                let verified_implicit_native_tools = universal_implicit_native_tools
-+                    .iter()
-+                    .all(|tool| implicit_native_tool_is_verified(tool));
-+                let verified_native_tools = native_tools.iter().all(|(_, value)| {
-+                    value.as_deref().is_none_or(|tool| {
-+                        tool.is_empty()
-+                            || linker_has_verified_toolchain_identity(
-+                                Path::new(tool),
-+                                build_runner,
-+                                effective_executable_path.as_deref(),
-+                            )
-+                    })
-+                }) && verified_implicit_native_tools
-+                    && effective_environment("CC_KNOWN_WRAPPER_CUSTOM")
-+                        .is_none_or(|wrapper| wrapper.is_empty())
-+                    && !opaque_native_selector;
-+                let verified_rustdoc = rustdoc.as_deref().is_some_and(|rustdoc| {
-+                    rustdoc_has_verified_toolchain_identity(
-+                        rustdoc,
-+                        build_runner,
-+                        effective_executable_path.as_deref(),
-+                    )
-+                });
 +                let effective_bootstrap = effective_environment("RUSTC_BOOTSTRAP");
 +                let effective_compiler_version =
 +                    effective_environment("RUSTC_OVERRIDE_VERSION_STRING");
@@ -16882,45 +16806,6 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +                } else {
 +                    None
 +                };
-+                let verified_compiler = compiler.wrapper.is_none()
-+                    && compiler_has_verified_toolchain_identity(
-+                        build_runner,
-+                        effective_executable_path.as_deref(),
-+                    )
-+                    && !injected_loader
-+                    && compiler_file_identity.is_some()
-+                    && verified_compiler_driver;
-+                let trusted_context = verified_compiler
-+                    && verified_linkers
-+                    && verified_native_tools
-+                    && verified_rustdoc
-+                    && effective_host_runner.is_none()
-+                    && !configured_compiler_logger
-+                    && cargo.is_some()
-+                    && verified_environment_spelling
-+                    && target_applies_to_host.is_some();
-+                // What Cargo itself would rebuild for. Everything else in the name below is
-+                // environment which stock Cargo does not track.
-+                let identity = util::short_hash(&(
-+                    (
-+                        &compiler.verbose_version,
-+                        &compiler.path,
-+                        &compiler_file_identity,
-+                        &compiler_driver_identity,
-+                    ),
-+                    (&rustdoc, &cargo, &linkers, &host_linker),
-+                    (
-+                        &effective_bootstrap,
-+                        &effective_compiler_version,
-+                        context.cli_unstable().host_config,
-+                        &target_applies_to_host,
-+                    ),
-+                    (
-+                        context.cli_unstable().ohm_defaults(),
-+                        context.cli_unstable().ohm_proc_macro_trust == OhmProcMacroTrust::All,
-+                        format!("{:?}", context.cli_unstable().ohm_native_tool_trust),
-+                    ),
-+                ));
 +                let rustc = util::short_hash(&(
 +                    // Older writers do not take the directory lock during publication.
 +                    "ohm-ordered-shared-unit-locks-v3",
@@ -16968,8 +16853,125 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +                // Older collectors must not mistake context-scoped artifacts for
 +                // legacy data protected by their root-wide lock.
 +                let rustc = format!("v2-{rustc}");
-+                let isolated_clippy = trusted_context
-+                    && context.cli_unstable().ohm_clippy_seed_isolation == Some(true)
++                // Only Clippy seed isolation needs to establish trust. A missing tool
++                // otherwise costs a filesystem probe in every directory on PATH.
++                let trusted_context = || {
++                    let opaque_native_selector = ["CROSS_COMPILE", "CMAKE_TOOLCHAIN_FILE"]
++                        .into_iter()
++                        .any(|selector| {
++                            let mut names = Vec::new();
++                            append_native_environment_names(&mut names, selector, build_runner);
++                            names.into_iter().any(|name| {
++                                effective_environment(&name).is_some_and(|value| !value.is_empty())
++                            })
++                        });
++                    let verified_environment_spelling =
++                        configured_environment.as_ref().is_some_and(|configured| {
++                            !configured_environment_has_sensitive_case_alias(
++                                configured,
++                                cfg!(windows),
++                            )
++                        });
++                    let verified_compiler_driver =
++                        compiler_driver_identity.as_ref().is_some_and(|driver| {
++                            super::OHM_COMPILER_LOADER_ENVIRONMENT
++                                .iter()
++                                .copied()
++                                .filter(|name| {
++                                    !super::OHM_COMPILER_LOADER_INJECTION_ENVIRONMENT.contains(name)
++                                })
++                                .chain(["LIBPATH", "SHLIB_PATH", paths::dylib_path_envvar()])
++                                .all(|name| {
++                                    effective_environment(name).is_none_or(|search_path| {
++                                        std::env::split_paths(&search_path).all(|directory| {
++                                            directory.is_absolute()
++                                                && compiler_driver_search_directory_is_safe(
++                                                    &directory,
++                                                    &driver.path,
++                                                )
++                                        })
++                                    })
++                                })
++                        });
++                    let injected_loader = super::OHM_COMPILER_LOADER_INJECTION_ENVIRONMENT
++                        .iter()
++                        .any(|name| {
++                            effective_environment(name).is_some_and(|value| !value.is_empty())
++                        });
++                    let configured_compiler_logger = OHM_SHARED_RUSTC_LOG_ENVIRONMENT
++                        .iter()
++                        .any(|name| effective_environment(name).is_some());
++                    let verified_linkers = linkers
++                        .iter()
++                        .filter_map(|(_, _, linker)| linker.as_deref())
++                        .chain(host_linker.as_deref())
++                        .all(|linker| {
++                            linker_has_verified_toolchain_identity(
++                                linker,
++                                build_runner,
++                                effective_executable_path.as_deref(),
++                            )
++                        });
++                    let universal_implicit_native_tools = [
++                        "cc", "c++", "gcc", "g++", "clang", "clang++", "ar", "ranlib", "perl",
++                        "xcrun",
++                    ];
++                    let implicit_native_tool_is_verified =
++                        |tool: &str| match resolve_effective_executable(
++                            Path::new(tool),
++                            effective_executable_path.as_deref(),
++                        ) {
++                            Ok(Some(executable)) => linker_has_verified_toolchain_identity(
++                                &executable,
++                                build_runner,
++                                effective_executable_path.as_deref(),
++                            ),
++                            Ok(None) => true,
++                            Err(_) => false,
++                        };
++                    let verified_implicit_native_tools = universal_implicit_native_tools
++                        .iter()
++                        .all(|tool| implicit_native_tool_is_verified(tool));
++                    let verified_native_tools = native_tools.iter().all(|(_, value)| {
++                        value.as_deref().is_none_or(|tool| {
++                            tool.is_empty()
++                                || linker_has_verified_toolchain_identity(
++                                    Path::new(tool),
++                                    build_runner,
++                                    effective_executable_path.as_deref(),
++                                )
++                        })
++                    }) && verified_implicit_native_tools
++                        && effective_environment("CC_KNOWN_WRAPPER_CUSTOM")
++                            .is_none_or(|wrapper| wrapper.is_empty())
++                        && !opaque_native_selector;
++                    let verified_rustdoc = rustdoc.as_deref().is_some_and(|rustdoc| {
++                        rustdoc_has_verified_toolchain_identity(
++                            rustdoc,
++                            build_runner,
++                            effective_executable_path.as_deref(),
++                        )
++                    });
++                    let verified_compiler = compiler.wrapper.is_none()
++                        && compiler_has_verified_toolchain_identity(
++                            build_runner,
++                            effective_executable_path.as_deref(),
++                        )
++                        && !injected_loader
++                        && compiler_file_identity.is_some()
++                        && verified_compiler_driver;
++                    verified_compiler
++                        && verified_linkers
++                        && verified_native_tools
++                        && verified_rustdoc
++                        && effective_host_runner.is_none()
++                        && !configured_compiler_logger
++                        && cargo.is_some()
++                        && verified_environment_spelling
++                        && target_applies_to_host.is_some()
++                };
++                let isolated_clippy = context.cli_unstable().ohm_clippy_seed_isolation
++                    == Some(true)
 +                    && matches!(
 +                        build_runner.bcx.build_config.intent,
 +                        UserIntent::Check { .. }
@@ -16980,9 +16982,32 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +                        || compiler.has_bundled_clippy_wrapper(
 +                            context,
 +                            &build_runner.bcx.target_data.info(CompileKind::Host).sysroot,
-+                        ));
++                        ))
++                    && trusted_context();
 +                // Other units are not named by the context.
 +                let rustc = if isolated_clippy {
++                    // What Cargo itself would rebuild for. Everything else in the name below is
++                    // environment which stock Cargo does not track.
++                    let identity = util::short_hash(&(
++                        (
++                            &compiler.verbose_version,
++                            &compiler.path,
++                            &compiler_file_identity,
++                            &compiler_driver_identity,
++                        ),
++                        (&rustdoc, &cargo, &linkers, &host_linker),
++                        (
++                            &effective_bootstrap,
++                            &effective_compiler_version,
++                            context.cli_unstable().host_config,
++                            &target_applies_to_host,
++                        ),
++                        (
++                            context.cli_unstable().ohm_defaults(),
++                            context.cli_unstable().ohm_proc_macro_trust == OhmProcMacroTrust::All,
++                            format!("{:?}", context.cli_unstable().ohm_native_tool_trust),
++                        ),
++                    ));
 +                    let build_root = build_runner.bcx.ws.build_dir();
 +                    remembered_context(build_root.as_path_unlocked(), &identity, &rustc)
 +                } else {
@@ -17139,7 +17164,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Returns the appropriate directory layout for either a plugin or not.
-@@ -245,28 +855,38 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -245,28 +866,38 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
      ///
      /// Note that some units may share the same directory, so care should be
      /// taken in those cases!
@@ -17197,7 +17222,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Returns the final artifact path for the host (`/…/target/debug`)
-@@ -274,22 +894,35 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -274,22 +905,35 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
          self.host.artifact_dir().map(|v| v.dest())
      }
  
@@ -17238,7 +17263,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Returns the directories where Rust crate dependencies are found for the
-@@ -298,15 +931,13 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -298,15 +942,13 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
      /// New features should consider using this so we can avoid their migrations.
      pub fn out_dir_new_layout(&self, unit: &Unit) -> PathBuf {
          let dir = self.pkg_dir(unit);
@@ -17256,7 +17281,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// The lock location for a given build unit.
-@@ -314,13 +945,70 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -314,13 +956,70 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
          let dir = self.pkg_dir(unit);
          self.layout(unit.kind)
              .build_dir()
@@ -17330,7 +17355,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Directory where timing output should go.
-@@ -360,9 +1048,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -360,9 +1059,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
          assert!(!unit.mode.is_run_custom_build());
          assert!(self.metas.contains_key(unit));
          let dir = self.pkg_dir(unit);
@@ -17341,7 +17366,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Returns the directory for compiled artifacts files.
-@@ -386,7 +1072,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -386,7 +1083,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
                  invalid
              ),
          };
@@ -17350,7 +17375,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Returns the directory where information about running a build script
-@@ -398,7 +1084,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -398,7 +1095,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
          let dir = self.pkg_dir(unit);
          self.layout(unit.kind)
              .build_dir()
@@ -17359,7 +17384,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      }
  
      /// Returns the "`OUT_DIR`" directory for running a build script.
-@@ -524,6 +1210,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -524,6 +1221,7 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
          bcx: &BuildContext<'a, 'gctx>,
      ) -> CargoResult<Arc<Vec<OutputFile>>> {
          let ret = match unit.mode {
@@ -17367,7 +17392,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
              _ if unit.skip_non_compile_time_dep => {
                  // This skips compilations so no outputs
                  vec![]
-@@ -580,6 +1267,20 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -580,6 +1278,20 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
                  // outputs.
                  vec![]
              }
@@ -17388,7 +17413,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
              CompileMode::Doctest => {
                  // Doctests are built in a temporary directory and then
                  // deleted. There is the `--persist-doctests` unstable flag,
-@@ -719,6 +1420,768 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+@@ -719,6 +1431,768 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
      }
  }
  
@@ -18157,7 +18182,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
  /// Gets the metadata hash for the given [`Unit`].
  ///
  /// When a metadata hash doesn't exist for the given unit,
-@@ -730,7 +2193,8 @@ fn metadata_of<'a>(
+@@ -730,7 +2204,8 @@ fn metadata_of<'a>(
      metas: &'a mut HashMap<Unit, Metadata>,
  ) -> &'a Metadata {
      if !metas.contains_key(unit) {
@@ -18167,7 +18192,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
          metas.insert(unit.clone(), meta);
          for dep in build_runner.unit_deps(unit) {
              metadata_of(&dep.unit, build_runner, metas);
-@@ -739,11 +2203,33 @@ fn metadata_of<'a>(
+@@ -739,11 +2214,33 @@ fn metadata_of<'a>(
      &metas[unit]
  }
  
@@ -18201,7 +18226,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
  ) -> Metadata {
      let bcx = &build_runner.bcx;
      let deps_metadata = build_runner
-@@ -774,6 +2260,21 @@ fn compute_metadata(
+@@ -774,6 +2271,21 @@ fn compute_metadata(
          .stable_hash(ws_root)
          .hash(&mut shared_hasher);
  
@@ -18223,7 +18248,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      // Also mix in enabled features to our metadata. This'll ensure that
      // when changing feature sets each lib is separately cached.
      unit.features.hash(&mut shared_hasher);
-@@ -781,8 +2282,51 @@ fn compute_metadata(
+@@ -781,8 +2293,51 @@ fn compute_metadata(
      // Throw in the profile we're compiling with. This helps caching
      // `panic=abort` and `panic=unwind` artifacts, additionally with various
      // settings like debuginfo and whatnot.
@@ -18277,7 +18302,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      build_runner.lto[unit].hash(&mut shared_hasher);
  
      // Artifacts compiled for the host should have a different
-@@ -837,6 +2381,7 @@ fn compute_metadata(
+@@ -837,6 +2392,7 @@ fn compute_metadata(
      if unit.kind.is_host() && !bcx.gctx.target_applies_to_host().unwrap_or_default() {
          let host_info = bcx.target_data.info(CompileKind::Host);
          let target_configs_are_different = unit.rustflags != host_info.rustflags
@@ -18285,7 +18310,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
              || unit.rustdocflags != host_info.rustdocflags
              || bcx
                  .target_data
-@@ -846,20 +2391,85 @@ fn compute_metadata(
+@@ -846,20 +2402,85 @@ fn compute_metadata(
          target_configs_are_different.hash(&mut shared_hasher);
      }
  
@@ -18381,7 +18406,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      // Avoid trashing the caches on RUSTFLAGS changing via `unit_id`
      //
      // Limited to `unit_id` to help with reproducible build / PGO issues.
-@@ -868,6 +2478,15 @@ fn compute_metadata(
+@@ -868,6 +2489,15 @@ fn compute_metadata(
      if !has_remap_path_prefix(&extra_args) {
          extra_args.hash(&mut unit_id_hasher);
      }
@@ -18397,7 +18422,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
      if unit.mode.is_doc() || unit.mode.is_doc_scrape() {
          if !has_remap_path_prefix(&unit.rustdocflags) {
              unit.rustdocflags.hash(&mut unit_id_hasher);
-@@ -877,32 +2496,44 @@ fn compute_metadata(
+@@ -877,32 +2507,44 @@ fn compute_metadata(
              unit.rustflags.hash(&mut unit_id_hasher);
          }
      }
@@ -18456,7 +18481,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
  /// Hash the version of rustc being used during the build process.
  fn hash_rustc_version(bcx: &BuildContext<'_, '_>, hasher: &mut StableHasher, unit: &Unit) {
      let vers = &bcx.rustc().version;
-@@ -1020,7 +2651,10 @@ fn use_extra_filename(bcx: &BuildContext<'_, '_>, unit: &Unit) -> bool {
+@@ -1020,7 +2662,10 @@ fn use_extra_filename(bcx: &BuildContext<'_, '_>, unit: &Unit) -> bool {
  
  /// Returns whether or not this unit should use a hash in the pkg_dir to make it unique.
  fn use_pkg_dir(bcx: &BuildContext<'_, '_>, unit: &Unit) -> bool {
@@ -18468,7 +18493,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
          // Doc tests do not have metadata.
          return false;
      }
-@@ -1065,3 +2699,693 @@ fn use_pkg_dir(bcx: &BuildContext<'_, '_>, unit: &Unit) -> bool {
+@@ -1065,3 +2710,693 @@ fn use_pkg_dir(bcx: &BuildContext<'_, '_>, unit: &Unit) -> bool {
      }
      true
  }
@@ -19163,7 +19188,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..aa8b11621e0dabc452309b55c8288c44
 +    }
 +}
 diff --git a/src/compiler/build_runner/mod.rs b/src/compiler/build_runner/mod.rs
-index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b39a68a49 100644
+index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..77ec6c4bfc8951f0afe03537962ccaeebd642daf 100644
 --- a/src/compiler/build_runner/mod.rs
 +++ b/src/compiler/build_runner/mod.rs
 @@ -1,36 +1,455 @@
@@ -19753,7 +19778,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          // Load up the jobserver that we'll use to manage our parallelism. This
          // is the same as the GNU make implementation of a jobserver, and
          // intentionally so! It's hoped that we can interact with GNU make and
-@@ -106,28 +609,146 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -106,28 +609,151 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          // Note that if we don't have a jobserver in our environment then we
          // create our own, and we create it with `n` tokens, but immediately
          // acquire one, because one token is ourself, a running process.
@@ -19827,7 +19852,12 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
 +                    if parent.mode.is_check() {
 +                        reused_registry_units.insert(dependency.unit.clone());
 +                    }
-+                    if !parent.mode.is_check() && parent.requires_upstream_objects() {
++                    // A promoted rlib with a cdylib sibling does not link again.
++                    // When a host tool really needs it we propagate that demand below.
++                    if !parent.mode.is_check()
++                        && parent.requires_upstream_objects()
++                        && !Self::is_promotable_registry_dependency(bcx, parent)
++                    {
 +                        object_required_registry_units.insert(dependency.unit.clone());
 +                    }
 +                }
@@ -19908,7 +19938,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
              files: None,
              rmeta_required: HashSet::default(),
              lto: HashMap::default(),
-@@ -159,26 +780,377 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -159,26 +785,377 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          Ok(self.compilation)
      }
  
@@ -20292,7 +20322,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          self.check_collisions()?;
          self.compute_metadata_for_doc_units();
  
-@@ -193,6 +1165,8 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -193,6 +1170,8 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
              let force_rebuild = self.bcx.build_config.force_rebuild;
              super::compile(&mut self, &mut queue, unit, exec, force_rebuild)?;
          }
@@ -20301,7 +20331,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
  
          // Now that we've got the full job queue and we've done all our
          // fingerprint analysis to determine what to run, bust all the memoized
-@@ -205,36 +1179,28 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -205,36 +1184,28 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          }
  
          // Now that we've figured out everything that we're going to do, do it!
@@ -20356,7 +20386,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          // Collect the result of the build into `self.compilation`.
          for unit in &self.bcx.roots {
              self.collect_tests_and_executables(unit)?;
-@@ -242,35 +1208,9 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -242,35 +1213,9 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
              // Collect information for `rustdoc --test`.
              if unit.mode.is_doc_test() {
                  let mut unstable_opts = false;
@@ -20394,7 +20424,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
                  args.extend(unit.rustdocflags.iter().map(Into::into));
  
                  use super::MessageFormat;
-@@ -282,7 +1222,21 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -282,7 +1227,21 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
                  args.push("--error-format".into());
                  args.push(format.into());
  
@@ -20417,7 +20447,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
                      unit: unit.clone(),
                      args,
                      unstable_opts,
-@@ -292,10 +1246,90 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -292,10 +1251,90 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
                          .map(|p| p.to_path_buf()),
                      script_metas,
                      env: artifact::get_env(&self, unit, self.unit_deps(unit))?,
@@ -20510,7 +20540,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          }
  
          for (script_meta, output) in self.build_script_outputs.lock().unwrap().iter() {
-@@ -311,7 +1345,73 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -311,7 +1350,73 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
                      .insert(dir.clone().into_path_buf());
              }
          }
@@ -20585,7 +20615,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
      }
  
      fn collect_tests_and_executables(&mut self, unit: &Unit) -> CargoResult<()> {
-@@ -325,193 +1425,1448 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -325,193 +1430,1445 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
              ) {
                  continue;
              }
@@ -21218,6 +21248,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
 +                // Stock compiles and reports a library shared with the host twice.
 +                if (self.object_required_registry_units.contains(unit)
 +                    && (!shared_host
++                        || unit.target.kind().requires_upstream_objects()
 +                        || std::fs::read(self.files().message_cache_path(unit)).is_ok_and(
 +                            |messages| {
 +                                !messages.is_empty() && !is_unused_extern_notification(&messages)
@@ -22085,11 +22116,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
 +            && !unit.target.for_host()
 +            && unit.target.is_lib()
 +            && !unit.artifact.is_true()
-+            && unit
-+                .target
-+                .rustc_crate_types()
-+                .iter()
-+                .all(|crate_type| matches!(crate_type, CrateType::Lib | CrateType::Rlib))
++            && super::emits_check_rlib(&unit.target, bcx.ws.is_member(&unit.pkg))
 +    }
  
 -        let files = CompilationFiles::new(self, host_layout, targets);
@@ -22191,7 +22218,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
      }
  
      /// Returns the filenames that the given unit will generate.
-@@ -519,8 +2874,14 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -519,8 +2876,14 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          self.files.as_ref().unwrap().outputs(unit, self.bcx)
      }
  
@@ -22207,7 +22234,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          &self.bcx.unit_graph[unit]
      }
  
-@@ -590,6 +2951,14 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -590,6 +2953,14 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          self.primary_packages.contains(&unit.pkg.package_id())
      }
  
@@ -22222,7 +22249,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
      /// Returns a [`UnitOutput`] which represents some information about the
      /// output of a unit.
      pub fn unit_output(&self, unit: &Unit, path: &Path) -> CargoResult<UnitOutput> {
-@@ -685,6 +3054,10 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -685,6 +3056,10 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
              .collect::<Vec<_>>();
          // Sort for consistent error messages.
          keys.sort_unstable();
@@ -22233,7 +22260,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          // These are kept separate to retain compatibility with older
          // versions, which generated an error when there was a duplicate lib
          // or bin (but the old code did not check bin<->lib collisions). To
-@@ -694,7 +3067,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -694,7 +3069,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          // yet, this retains the old behavior.
          let mut doc_libs = HashMap::default();
          let mut doc_bins = HashMap::default();
@@ -22242,7 +22269,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
              if unit.mode.is_doc() && self.is_primary_package(unit) {
                  // These situations have been an error since before 1.0, so it
                  // is not a warning like the other situations.
-@@ -709,8 +3082,9 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -709,8 +3084,9 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
                      doc_collision_error(unit, prev)?;
                  }
              }
@@ -22254,7 +22281,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
                      if unit.mode.is_doc() {
                          // See https://github.com/rust-lang/rust/issues/56169
                          // and https://github.com/rust-lang/rust/issues/61378
-@@ -720,12 +3094,12 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -720,12 +3096,12 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
                      }
                  }
                  if let Some(hardlink) = output.hardlink.as_ref() {
@@ -22269,7 +22296,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
                          self.bcx.gctx.shell().print_report(
                              &[Level::WARNING
                                  .secondary_title(format!(
-@@ -760,9 +3134,192 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -760,9 +3136,193 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          }
      }
  
@@ -22285,8 +22312,9 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
 +        self.may_start_early(unit)
 +            && unit.mode == CompileMode::Build
 +            && unit.target.is_lib()
-+            && (!unit.requires_upstream_objects()
-+                || unit.target.kind().is_linked_rlib() && self.early_link(unit))
++            // A sibling cdylib or staticlib can fail after rustc has written the
++            // rlib. Its existence alone cannot confirm that the unit succeeded.
++            && !unit.requires_upstream_objects()
 +    }
 +
 +    /// Whether `unit` is linked and can be compiled before its libraries are complete.
@@ -22462,7 +22490,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..d59f2e8745faecfdc1d0deb5415b6f9b
          // We're only a candidate for requiring an `rmeta` file if we
          // ourselves are building an rlib,
          !parent.requires_upstream_objects()
-@@ -816,3 +3373,132 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -816,3 +3376,132 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          }
      }
  }
@@ -35704,7 +35732,7 @@ index b4856240e76ec02ab9cfcce5389d76bb58d9752e..01bcaf1edeb0d971a871e098f2b4c137
          // Note that this ignores the `parent_lto` because this isn't a
          // linkable crate type; this unit is not being embedded in the parent.
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
-index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b4e202c40 100644
+index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..06a8199f7084dd5eba5fa66fba15940d3b1e6916 100644
 --- a/src/compiler/mod.rs
 +++ b/src/compiler/mod.rs
 @@ -28,10 +28,19 @@
@@ -35798,7 +35826,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  use crate::compiler::future_incompat::FutureIncompatReport;
  use crate::compiler::locking::LockKey;
  use crate::compiler::timings::SectionTiming;
-@@ -110,20 +149,804 @@ use crate::util::OnceExt;
+@@ -110,20 +149,822 @@ use crate::util::OnceExt;
  use crate::util::errors::{CargoResult, VerboseError};
  use crate::util::interning::InternedString;
  use crate::util::machine_message::{self, Message};
@@ -35954,6 +35982,11 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
 +    if fingerprint::unit_can_use_early_cutoff(build_runner, unit)
 +        || fingerprint::unit_tracks_relink_inputs(build_runner, unit)
 +        || unit_checks_lto_freshness(build_runner, unit)
++        // A mixed library links during build, but qualifies for early cutoff
++        // during check. The checksum flag is part of rustc's incremental key.
++        || (unit.profile.incremental
++            && unit.target.kind().is_linked_rlib()
++            && unit_uses_ohm_shared_stages(build_runner, unit))
 +    {
 +        Ok(FingerprintMethod::Content)
 +    } else if build_runner.bcx.gctx.cli_unstable().checksum_freshness {
@@ -35966,6 +35999,19 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
 +    } else {
 +        Ok(FingerprintMethod::Mtime)
 +    }
++}
++
++/// A cdylib alongside an rlib is a separate final output and cannot be chosen
++/// by rustc as an extern. A dylib can, so keep that combination on normal checks.
++fn emits_check_rlib(target: &Target, workspace_member: bool) -> bool {
++    let TargetKind::Lib(kinds) = target.kind() else {
++        return false;
++    };
++    kinds.iter().any(|k| matches!(k, CrateType::Lib | CrateType::Rlib))
++        && kinds.iter().all(|k| {
++            matches!(k, CrateType::Lib | CrateType::Rlib)
++                || (workspace_member && *k == CrateType::Cdylib)
++        })
 +}
 +
 +/// Whether rustc can report nonempty Rust library metadata for this target.
@@ -36605,7 +36651,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  
  /// A glorified callback for executing calls to rustc. Rather than calling rustc
  /// directly, we'll use an `Executor`, giving clients an opportunity to intercept
-@@ -151,6 +974,49 @@ pub trait Executor: Send + Sync + 'static {
+@@ -151,6 +992,49 @@ pub trait Executor: Send + Sync + 'static {
      fn force_rebuild(&self, _unit: &Unit) -> bool {
          false
      }
@@ -36655,7 +36701,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  }
  
  /// A `DefaultExecutor` calls rustc without doing anything else. It is Cargo's
-@@ -174,6 +1040,62 @@ impl Executor for DefaultExecutor {
+@@ -174,6 +1058,62 @@ impl Executor for DefaultExecutor {
      }
  }
  
@@ -36718,7 +36764,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  /// Builds up and enqueue a list of pending jobs onto the `job` queue.
  ///
  /// Starting from the `unit`, this function recursively calls itself to build
-@@ -195,7 +1117,7 @@ fn compile<'gctx>(
+@@ -195,7 +1135,7 @@ fn compile<'gctx>(
          return Ok(());
      }
  
@@ -36727,7 +36773,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          Some(build_runner.lock_manager.lock_shared(build_runner, unit)?)
      } else {
          None
-@@ -228,19 +1150,48 @@ fn compile<'gctx>(
+@@ -228,19 +1168,48 @@ fn compile<'gctx>(
  
          let job = if unit.mode.is_run_custom_build() {
              custom_build::prepare(build_runner, unit)?
@@ -36782,7 +36828,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              } else {
                  let output_options = OutputOptions::for_fresh(build_runner, unit);
                  let manifest = ManifestErrorContext::new(build_runner, unit);
-@@ -252,12 +1203,75 @@ fn compile<'gctx>(
+@@ -252,12 +1221,75 @@ fn compile<'gctx>(
                      output_options,
                  );
                  // Need to link targets on both the dirty and fresh.
@@ -36861,7 +36907,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              {
                  if let Some(lock) = lock {
                      // Here we unlock the current shared lock to avoid deadlocking with other cargo
-@@ -274,12 +1288,17 @@ fn compile<'gctx>(
+@@ -274,12 +1306,17 @@ fn compile<'gctx>(
  
              job
          };
@@ -36881,7 +36927,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          compile(build_runner, jobs, &dep.unit, exec, false)?;
      }
  
-@@ -307,38 +1326,996 @@ fn make_failed_scrape_diagnostic(
+@@ -307,38 +1344,996 @@ fn make_failed_scrape_diagnostic(
      )
  }
  
@@ -37887,7 +37933,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  
      let mut output_options = OutputOptions::for_dirty(build_runner, unit);
      let package_id = unit.pkg.package_id();
-@@ -346,18 +2323,68 @@ fn rustc(
+@@ -346,18 +2341,68 @@ fn rustc(
      let mode = unit.mode;
  
      exec.init(build_runner, unit);
@@ -37958,7 +38004,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      let artifact = unit.artifact;
      let sbom_files = build_runner.sbom_output_files(unit)?;
      let sbom = if !sbom_files.is_empty() {
-@@ -398,7 +2425,217 @@ fn rustc(
+@@ -398,7 +2443,217 @@ fn rustc(
          output_options.show_diagnostics = false;
      }
      let env_config = Arc::clone(build_runner.bcx.gctx.env_config()?);
@@ -38176,7 +38222,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          // Artifacts are in a different location than typical units,
          // hence we must assure the crate- and target-dependent
          // directory is present.
-@@ -406,6 +2643,74 @@ fn rustc(
+@@ -406,6 +2661,74 @@ fn rustc(
              paths::create_dir_all(&root)?;
          }
  
@@ -38251,7 +38297,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          // Only at runtime have we discovered what the extra -L and -l
          // arguments are for native libraries, so we process those here. We
          // also need to be sure to add any -L paths for our plugins to the
-@@ -413,8 +2718,35 @@ fn rustc(
+@@ -413,8 +2736,35 @@ fn rustc(
          // located somewhere in there.
          // Finally, if custom environment variables have been produced by
          // previous build scripts, we include them in the rustc invocation.
@@ -38287,7 +38333,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              add_native_deps(
                  &mut rustc,
                  &script_outputs,
-@@ -423,13 +2755,107 @@ fn rustc(
+@@ -423,13 +2773,107 @@ fn rustc(
                  &target,
                  current_id,
                  mode,
@@ -38396,7 +38442,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          for output in outputs.iter() {
              // If there is both an rmeta and rlib, rustc will prefer to use the
              // rlib, even if it is older. Therefore, we must delete the rlib to
-@@ -455,26 +2881,21 @@ fn rustc(
+@@ -455,26 +2899,21 @@ fn rustc(
              }
          }
  
@@ -38438,7 +38484,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  package_id,
                  &target,
                  mode,
-@@ -486,36 +2907,516 @@ fn rustc(
+@@ -486,36 +2925,516 @@ fn rustc(
                          package_id,
                          &manifest,
                          &target,
@@ -38979,7 +39025,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  
          if let Err(e) = result {
              if let Some(diagnostic) = failed_scrape_diagnostic {
-@@ -525,11 +3426,31 @@ fn rustc(
+@@ -525,11 +3444,31 @@ fn rustc(
              return Err(e);
          }
  
@@ -39012,7 +39058,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  &rustc_dep_info_loc,
                  &dep_info_loc,
                  &cwd,
-@@ -538,7 +3459,10 @@ fn rustc(
+@@ -538,7 +3477,10 @@ fn rustc(
                  &rustc,
                  // Do not track source files in the fingerprint for registry dependencies.
                  is_local,
@@ -39023,7 +39069,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              )
              .with_context(|| {
                  internal(format!(
-@@ -546,9 +3470,55 @@ fn rustc(
+@@ -546,9 +3488,55 @@ fn rustc(
                      rustc_dep_info_loc.display()
                  ))
              })?;
@@ -39080,7 +39126,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          }
  
          // This mtime shift for .rmeta is a workaround as rustc incremental build
-@@ -566,7 +3536,11 @@ fn rustc(
+@@ -566,7 +3554,11 @@ fn rustc(
          //    However the check is a no-op (input has no change), so stuck.
          if mode.is_check() {
              for output in outputs.iter() {
@@ -39093,7 +39139,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              }
          }
  
-@@ -583,6 +3557,7 @@ fn rustc(
+@@ -583,6 +3575,7 @@ fn rustc(
          target: &Target,
          current_id: PackageId,
          mode: CompileMode,
@@ -39101,7 +39147,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      ) -> CargoResult<()> {
          let mut library_paths = vec![];
  
-@@ -636,6 +3611,11 @@ fn rustc(
+@@ -636,6 +3629,11 @@ fn rustc(
                      && (key.0 == current_id || *lt == LinkArgTarget::Cdylib)
                  {
                      rustc.arg("-C").arg(format!("link-arg={}", arg));
@@ -39113,7 +39159,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  }
              }
          }
-@@ -643,6 +3623,17 @@ fn rustc(
+@@ -643,6 +3641,17 @@ fn rustc(
      }
  }
  
@@ -39131,7 +39177,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  fn verbose_if_simple_exit_code(err: Error) -> Error {
      // If a signal on unix (`code == None`) or an abnormal termination
      // on Windows (codes like `0xC0000409`), don't hide the error details.
-@@ -663,6 +3654,107 @@ fn prebuild_lock_exclusive(lock: LockKey) -> Work {
+@@ -663,6 +3672,107 @@ fn prebuild_lock_exclusive(lock: LockKey) -> Work {
      })
  }
  
@@ -39239,7 +39285,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  fn downgrade_lock_to_shared(lock: LockKey) -> Work {
      Work::new(move |state| {
          state.downgrade_to_shared(&lock)?;
-@@ -670,30 +3762,95 @@ fn downgrade_lock_to_shared(lock: LockKey) -> Work {
+@@ -670,30 +3780,95 @@ fn downgrade_lock_to_shared(lock: LockKey) -> Work {
      })
  }
  
@@ -39341,7 +39387,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          target.set_src_path(TargetSourcePath::Path(path));
      }
  
-@@ -719,7 +3876,6 @@ fn link_targets(
+@@ -719,7 +3894,6 @@ fn link_targets(
              if let Some(ref path) = output.export_path {
                  let export_dir = export_dir.as_ref().unwrap();
                  paths::create_dir_all(export_dir)?;
@@ -39349,7 +39395,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  paths::link_or_copy(src, path)?;
              }
          }
-@@ -736,7 +3892,7 @@ fn link_targets(
+@@ -736,7 +3910,7 @@ fn link_targets(
                      machine_message::ArtifactDebuginfo::Named("line-tables-only")
                  }
              };
@@ -39358,7 +39404,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  opt_level: profile.opt_level.as_str(),
                  debuginfo: Some(debuginfo),
                  debug_assertions: profile.debug_assertions,
-@@ -744,18 +3900,58 @@ fn link_targets(
+@@ -744,18 +3918,58 @@ fn link_targets(
                  test: unit_mode.is_any_test(),
              };
  
@@ -39422,7 +39468,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          }
          Ok(())
      }))
-@@ -788,9 +3984,15 @@ fn add_plugin_deps(
+@@ -788,9 +4002,15 @@ fn add_plugin_deps(
  }
  
  fn get_dynamic_search_path(path: &Path) -> &Path {
@@ -39440,7 +39486,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      }
  }
  
-@@ -799,7 +4001,10 @@ fn get_dynamic_search_path(path: &Path) -> &Path {
+@@ -799,7 +4019,10 @@ fn get_dynamic_search_path(path: &Path) -> &Path {
  // Strip off prefixes like "native=" or "framework=" and filter out directories
  // **not** inside our output directory since they are likely spurious and can cause
  // clashes with system shared libraries (issue #3366).
@@ -39452,7 +39498,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  where
      I: Iterator<Item = &'a PathBuf>,
  {
-@@ -820,6 +4025,31 @@ where
+@@ -820,6 +4043,31 @@ where
      search_path
  }
  
@@ -39484,7 +39530,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  /// Prepares flags and environments we can compute for a `rustc` invocation
  /// before the job queue starts compiling any unit.
  ///
-@@ -850,26 +4080,65 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -850,26 +4098,65 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      base.inherit_jobserver(&build_runner.jobserver);
      build_deps_args(&mut base, build_runner, unit)?;
      add_cap_lints(build_runner.bcx, unit, &mut base);
@@ -39566,7 +39612,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      }
  
      if is_primary {
-@@ -894,6 +4163,8 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -894,6 +4181,8 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      // `unused_dependencies` tracking
      base.arg("--force-warn=unused_crate_dependencies");
  
@@ -39575,7 +39621,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      Ok(base)
  }
  
-@@ -958,19 +4229,8 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -958,19 +4247,8 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
          arg.push(rustdoc_dep_info_loc(build_runner, unit));
          rustdoc.arg(arg);
  
@@ -39597,7 +39643,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          }
      } else if build_runner.bcx.gctx.cli_unstable().rustdoc_mergeable_info && !wants_json_output {
          // toolchain resources are written at the end, at the same time as merging
-@@ -1030,15 +4290,14 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -1030,15 +4308,14 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
  
      rustdoc::add_output_format(build_runner, &mut rustdoc)?;
  
@@ -39620,7 +39666,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      Ok(rustdoc)
  }
  
-@@ -1046,9 +4305,11 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -1046,9 +4323,11 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
  #[tracing::instrument(skip_all)]
  fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<Work> {
      let mut rustdoc = prepare_rustdoc(build_runner, unit)?;
@@ -39632,7 +39678,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      let doc_dir = build_runner.files().output_dir(unit);
      // Create the documentation directory ahead of time as rustdoc currently has
      // a bug where concurrent invocations will race to create this directory if
-@@ -1058,13 +4319,19 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1058,13 +4337,19 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      let target_desc = unit.target.description_named();
      let name = unit.pkg.name();
      let build_script_outputs = Arc::clone(&build_runner.build_script_outputs);
@@ -39653,7 +39699,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      let pkg_root = unit.pkg.root().to_path_buf();
      let cwd = rustdoc
          .get_cwd()
-@@ -1113,6 +4380,28 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1113,6 +4398,28 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      }
  
      Ok(Work::new(move |state| {
@@ -39682,7 +39728,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          add_custom_flags(
              &mut rustdoc,
              &build_script_outputs.lock().unwrap(),
-@@ -1132,6 +4421,22 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1132,6 +4439,22 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
              }
          }
  
@@ -39705,7 +39751,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          if !is_json_output {
              let crate_dir = doc_dir.join(&crate_name);
              if crate_dir.exists() {
-@@ -1144,21 +4449,33 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1144,21 +4467,33 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
          state.running(&rustdoc);
          let timestamp = paths::set_invocation_time(&fingerprint_dir)?;
  
@@ -39753,7 +39799,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              .map_err(verbose_if_simple_exit_code)
              .with_context(|| format!("could not document `{}`", name));
  
-@@ -1180,7 +4497,9 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1180,7 +4515,9 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
                  &rustdoc,
                  // Should we track source file for doc gen?
                  is_local,
@@ -39763,7 +39809,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              )
              .with_context(|| {
                  internal(format_args!(
-@@ -1193,23 +4512,74 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1193,23 +4530,74 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
              paths::set_file_time_no_err(dep_info_loc, timestamp);
          }
  
@@ -39851,7 +39897,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  }
  
  enum CapLints {
-@@ -1283,14 +4653,10 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
+@@ -1283,14 +4671,10 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
      let mut json = String::from(
          "--json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent",
      );
@@ -39870,7 +39916,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      }
      if enable_timings {
          json.push_str(",timings");
-@@ -1298,11 +4664,32 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
+@@ -1298,11 +4682,32 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
      cmd.arg(json);
  
      let gctx = build_runner.bcx.gctx;
@@ -39904,7 +39950,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  /// Adds essential rustc flags and environment variables to the command to execute.
  fn build_base_args(
      build_runner: &BuildRunner<'_, '_>,
-@@ -1350,7 +4737,16 @@ fn build_base_args(
+@@ -1350,7 +4755,16 @@ fn build_base_args(
      }
  
      if unit.mode.is_check() {
@@ -39922,7 +39968,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      } else if !build_runner
          .bcx
          .target_data
-@@ -1368,7 +4764,9 @@ fn build_base_args(
+@@ -1368,7 +4782,9 @@ fn build_base_args(
          // files on disk.
          if unit.benefits_from_no_embed_metadata() {
              cmd.arg("--emit=dep-info,metadata,link");
@@ -39933,7 +39979,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          } else {
              cmd.arg("--emit=dep-info,link");
          }
-@@ -1376,7 +4774,9 @@ fn build_base_args(
+@@ -1376,7 +4792,9 @@ fn build_base_args(
          // If we don't use -Zembed-metadata=no, we emit .rmeta files only for rlib outputs.
          // This metadata may be used in this session for a pipelined compilation, or it may
          // be used in a future Cargo session as part of a pipelined compile.
@@ -39944,7 +39990,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              cmd.arg("--emit=dep-info,metadata,link");
          } else {
              cmd.arg("--emit=dep-info,link");
-@@ -1442,6 +4842,9 @@ fn build_base_args(
+@@ -1442,6 +4860,9 @@ fn build_base_args(
          // potentially a lot of --warn lint flags.
          Some(CapLints::Allow) => {}
      }
@@ -39954,7 +40000,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      cmd.args(&profile_rustflags);
  
      // `-C overflow-checks` is implied by the setting of `-C debug-assertions`,
-@@ -1482,6 +4885,9 @@ fn build_base_args(
+@@ -1482,6 +4903,9 @@ fn build_base_args(
          cmd.arg("--cfg").arg("test");
      }
  
@@ -39964,7 +40010,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      cmd.args(&features_args(unit));
      cmd.args(&check_cfg_args(unit));
  
-@@ -1493,6 +4899,7 @@ fn build_base_args(
+@@ -1493,6 +4917,7 @@ fn build_base_args(
              .arg(&format!("extra-filename=-{c_extra_filename}"));
      }
  
@@ -39972,7 +40018,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      if rpath {
          cmd.arg("-C").arg("rpath");
      }
-@@ -1505,7 +4912,7 @@ fn build_base_args(
+@@ -1505,7 +4930,7 @@ fn build_base_args(
      add_codegen_linker(cmd, build_runner, unit, bcx.gctx.target_applies_to_host()?);
  
      if incremental {
@@ -39981,7 +40027,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      }
  
      let pkg_hint_mostly_unused = match hints.mostly_unused {
-@@ -1543,8 +4950,61 @@ fn build_base_args(
+@@ -1543,8 +4968,61 @@ fn build_base_args(
      {
          cmd.arg("-Z").arg(format!("hint-msrv={version}"));
      }
@@ -40045,7 +40091,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  }
  
  /// All active features for the unit passed as `--cfg features=<feature-name>`.
-@@ -1688,8 +5148,7 @@ fn build_deps_args(
+@@ -1688,8 +5166,7 @@ fn build_deps_args(
          .pkg
          .manifest()
          .unstable_features()
@@ -40055,7 +40101,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  
      if is_multiple_build_scripts_enabled {
          for dep in deps {
-@@ -1760,14 +5219,25 @@ pub fn lib_search_paths(
+@@ -1760,14 +5237,25 @@ pub fn lib_search_paths(
  ) -> CargoResult<Vec<OsString>> {
      let mut lib_search_paths = Vec::new();
      if build_runner.bcx.gctx.cli_unstable().build_dir_new_layout {
@@ -40089,7 +40135,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      } else {
          let mut deps = OsString::from("dependency=");
          deps.push(build_runner.files().deps_dir(unit));
-@@ -1846,14 +5316,19 @@ fn dep_paths_for_args(unit: &Unit, build_runner: &BuildRunner<'_, '_>) -> Vec<Pa
+@@ -1846,14 +5334,19 @@ fn dep_paths_for_args(unit: &Unit, build_runner: &BuildRunner<'_, '_>) -> Vec<Pa
          .map(|u| build_runner.files().deps_dir(&u))
          .collect();
  
@@ -40117,7 +40163,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      paths.sort_unstable_by(|a, b| match (a.to_str(), b.to_str()) {
          (Some(a), Some(b)) => a.cmp(b),
          (Some(_), None) => std::cmp::Ordering::Less,
-@@ -1869,8 +5344,7 @@ fn is_public_dependency_enabled(build_runner: &BuildRunner<'_, '_>, unit: &Unit)
+@@ -1869,8 +5362,7 @@ fn is_public_dependency_enabled(build_runner: &BuildRunner<'_, '_>, unit: &Unit)
      unit.pkg
          .manifest()
          .unstable_features()
@@ -40127,7 +40173,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          || build_runner.bcx.gctx.cli_unstable().public_dependency
  }
  
-@@ -1926,7 +5400,10 @@ pub fn extern_args(
+@@ -1926,7 +5418,10 @@ pub fn extern_args(
  
          let outputs = build_runner.outputs(&dep.unit)?;
  
@@ -40139,7 +40185,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              // Example: rlib dependency for an rlib, rmeta is all that is required.
              let output = outputs
                  .iter()
-@@ -1991,12 +5468,7 @@ fn add_codegen_linker(
+@@ -1991,12 +5486,7 @@ fn add_codegen_linker(
  }
  
  /// Adds `-C incremental=<path>`.
@@ -40153,7 +40199,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      let mut arg = OsString::from("incremental=");
      arg.push(dir.as_os_str());
      cmd.arg("-C").arg(arg);
-@@ -2009,6 +5481,321 @@ fn envify(s: &str) -> String {
+@@ -2009,6 +5499,321 @@ fn envify(s: &str) -> String {
          .collect()
  }
  
@@ -40475,7 +40521,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  /// Configuration of the display of messages emitted by the compiler,
  /// e.g. diagnostics, warnings, errors, and message caching.
  struct OutputOptions {
-@@ -2036,8 +5823,6 @@ struct OutputOptions {
+@@ -2036,8 +5841,6 @@ struct OutputOptions {
  impl OutputOptions {
      fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let path = build_runner.files().message_cache_path(unit);
@@ -40484,7 +40530,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          let cache_cell = Some((path, OnceCell::new()));
  
          let show_diagnostics = true;
-@@ -2053,6 +5838,17 @@ impl OutputOptions {
+@@ -2053,6 +5856,17 @@ impl OutputOptions {
          }
      }
  
@@ -40502,7 +40548,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let cache_cell = None;
  
-@@ -2078,12 +5874,18 @@ impl OutputOptions {
+@@ -2078,12 +5892,18 @@ impl OutputOptions {
  /// contains a `Send`-able copy of the manifest information that we need for the
  /// enriched errors.
  struct ManifestErrorContext {
@@ -40524,7 +40570,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      /// A lookup for all the unambiguous renamings, mapping from the original package
      /// name to the renamed one.
      rename_table: HashMap<InternedString, InternedString>,
-@@ -2131,6 +5933,19 @@ fn on_stderr_line(
+@@ -2131,6 +5951,19 @@ fn on_stderr_line(
      Ok(())
  }
  
@@ -40544,7 +40590,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  /// Returns true if the line should be cached.
  fn on_stderr_line_inner(
      state: &JobState<'_, '_>,
-@@ -2150,6 +5965,12 @@ fn on_stderr_line_inner(
+@@ -2150,6 +5983,12 @@ fn on_stderr_line_inner(
          return Ok(true);
      }
  
@@ -40557,7 +40603,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      let mut compiler_message: Box<serde_json::value::RawValue> = match serde_json::from_str(line) {
          Ok(msg) => msg,
  
-@@ -2187,6 +6008,9 @@ fn on_stderr_line_inner(
+@@ -2187,6 +6026,9 @@ fn on_stderr_line_inner(
  
      // Returns `true` if the diagnostic was modified.
      let add_pub_in_priv_diagnostic = |diag: &mut String| -> bool {
@@ -40567,7 +40613,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          // We are parsing the compiler diagnostic here, as this information isn't
          // currently exposed elsewhere.
          // At the time of writing this comment, rustc emits two different
-@@ -2198,10 +6022,9 @@ fn on_stderr_line_inner(
+@@ -2198,10 +6040,9 @@ fn on_stderr_line_inner(
          static PRIV_DEP_REGEX: LazyLock<Regex> =
              LazyLock::new(|| Regex::new("from private dependency '([A-Za-z0-9-_]+)'").unwrap());
          if let Some(crate_name) = PRIV_DEP_REGEX.captures(diag).and_then(|m| m.get(1))
@@ -40580,7 +40626,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  .unwrap_or_else(|| manifest.path.clone())
                  .display()
                  .to_string();
-@@ -2210,13 +6033,13 @@ fn on_stderr_line_inner(
+@@ -2210,13 +6051,13 @@ fn on_stderr_line_inner(
                  crate_name.as_str()
              )))
              .element(
@@ -40596,7 +40642,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
                  .render(&report);
              diag.push_str(&rendered);
              diag.push('\n');
-@@ -2371,27 +6194,70 @@ fn on_stderr_line_inner(
+@@ -2371,27 +6212,70 @@ fn on_stderr_line_inner(
      struct ArtifactNotification<'a> {
          #[serde(borrow)]
          artifact: Cow<'a, str>,
@@ -40674,7 +40720,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          return Ok(true);
      }
  
-@@ -2439,6 +6305,18 @@ fn on_stderr_line_inner(
+@@ -2439,6 +6323,18 @@ fn on_stderr_line_inner(
  
  impl ManifestErrorContext {
      fn new(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> ManifestErrorContext {
@@ -40693,7 +40739,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
          let mut duplicates = HashSet::default();
          let mut rename_table = HashMap::default();
  
-@@ -2459,10 +6337,9 @@ impl ManifestErrorContext {
+@@ -2459,10 +6355,9 @@ impl ManifestErrorContext {
          }
  
          let bcx = build_runner.bcx;
@@ -40707,7 +40753,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              requested_kinds: bcx.target_data.requested_kinds().to_owned(),
              host_name: bcx.rustc().host,
              rename_table,
-@@ -2479,7 +6356,7 @@ impl ManifestErrorContext {
+@@ -2479,7 +6374,7 @@ impl ManifestErrorContext {
                  .err_width()
                  .diagnostic_terminal_width()
                  .unwrap_or(cargo_util_terminal::report::renderer::DEFAULT_TERM_WIDTH),
@@ -40716,7 +40762,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
      }
  
      fn requested_target_names(&self) -> impl Iterator<Item = &str> {
-@@ -2503,11 +6380,8 @@ impl ManifestErrorContext {
+@@ -2503,11 +6398,8 @@ impl ManifestErrorContext {
      /// baz = { path = "../bar", package = "bar" }
      /// ```
      fn find_crate_span(&self, unrenamed: &str) -> Option<Range<usize>> {
@@ -40729,7 +40775,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  
          if let Some((k, v)) = get_key_value(&spans, &["dependencies", orig_name]) {
              // We make some effort to find the unrenamed text: in
-@@ -2530,7 +6404,6 @@ impl ManifestErrorContext {
+@@ -2530,7 +6422,6 @@ impl ManifestErrorContext {
          // [target.'cfg(something)'.dependencies]. We filter out target tables
          // that don't match a requested target or a requested cfg.
          if let Some(target) = spans
@@ -40737,7 +40783,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
              .as_ref()
              .get("target")
              .and_then(|t| t.as_ref().as_table())
-@@ -2585,36 +6458,47 @@ fn replay_output_cache(
+@@ -2585,36 +6476,47 @@ fn replay_output_cache(
  ) -> Work {
      let target = target.clone();
      Work::new(move |state| {
@@ -40812,7 +40858,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..4060deba9007e623a469cf93431e7f6b
  /// Provides a package name with descriptive target information,
  /// e.g., '`foo` (bin "bar" test)', '`foo` (lib doctest)'.
  fn descriptive_pkg_name(name: &str, target: &Target, mode: &CompileMode) -> String {
-@@ -2659,9 +6543,475 @@ fn scrape_output_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoR
+@@ -2659,9 +6561,475 @@ fn scrape_output_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoR
          .map(|outputs| outputs[0].path.clone())
  }
  
@@ -43079,10 +43125,10 @@ index 0000000000000000000000000000000000000000..95a0ac278d8964d60fed8c44c7ecfd5c
 +}
 diff --git a/src/compiler/ohm_linker.rs b/src/compiler/ohm_linker.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..63d7c8af662e0b7b9f2f95589f9b224e01233a63
+index 0000000000000000000000000000000000000000..61d8969e749da03b13e1f880a80c23c24b5ade61
 --- /dev/null
 +++ b/src/compiler/ohm_linker.rs
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,285 @@
 +//! Bundled linker defaults. Keep these in unit rustflags so they affect fingerprints.
 +
 +use std::path::Path;
@@ -43143,17 +43189,58 @@ index 0000000000000000000000000000000000000000..63d7c8af662e0b7b9f2f95589f9b224e
 +    }
 +
 +    Ok(match linker {
-+        OhmLinker::Wild => vec![
-+            "-Clinker-features=-lld".into(),
-+            "-Clink-self-contained=-linker".into(),
-+            format!("-Clink-arg=-B{}", wild_directory(sysroot).display()),
-+            // Older GCC releases do not recognize -fuse-ld=wild. Both GCC and
-+            // Clang resolve this private ld.bfd through the preceding -B path.
-+            "-Clink-arg=-fuse-ld=bfd".into(),
-+        ],
++        OhmLinker::Wild => {
++            let wild = wild_directory(sysroot);
++            let mut flags = vec![
++                "-Clinker-features=-lld".into(),
++                "-Clink-self-contained=-linker".into(),
++                format!("-Clink-arg=-B{}", wild.display()),
++                // Older GCC releases do not recognize -fuse-ld=wild. Both GCC and
++                // Clang resolve this private ld.bfd through the preceding -B path.
++                "-Clink-arg=-fuse-ld=bfd".into(),
++            ];
++            if remote_search() {
++                let helpers = wild.with_file_name("collect-tools");
++                if helpers.join("gnm").is_file() && helpers.join("gstrip").is_file() {
++                    flags.push(format!("-Clink-arg=-B{}", helpers.display()));
++                }
++            }
++            flags
++        }
 +        // Restore the native GNU target's bundled LLD default. Explicit +lld
 +        // flags need -Zunstable-options; the target default needs neither.
 +        OhmLinker::Lld => Vec::new(),
++    })
++}
++
++/// Detect expensive filesystem probes without statting each PATH directory.
++/// A false negative just leaves the ordinary linker and cache policy in place.
++#[cfg(target_os = "linux")]
++pub(super) fn remote_search() -> bool {
++    static REMOTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *REMOTE.get_or_init(|| {
++        std::env::var_os("PATH").is_some_and(|path| {
++            std::fs::read("/proc/self/mountinfo").is_ok_and(|mounts| searches_9p(&path, &mounts))
++        })
++    })
++}
++
++#[cfg(not(target_os = "linux"))]
++pub(super) fn remote_search() -> bool {
++    false
++}
++
++#[cfg(target_os = "linux")]
++fn searches_9p(path: &std::ffi::OsStr, mounts: &[u8]) -> bool {
++    use std::ffi::OsStr;
++    use std::os::unix::ffi::OsStrExt;
++    mounts.split(|&b| b == b'\n').any(|line| {
++        let mut fields = line.split(|&b| b == b' ');
++        let Some(root) = fields.nth(4) else {
++            return false;
++        };
++        fields.skip_while(|&field| field != b"-").nth(1) == Some(b"9p".as_slice())
++            && std::env::split_paths(path).any(|dir| dir.starts_with(OsStr::from_bytes(root)))
 +    })
 +}
 +
@@ -43227,6 +43314,22 @@ index 0000000000000000000000000000000000000000..63d7c8af662e0b7b9f2f95589f9b224e
 +
 +#[cfg(test)]
 +mod tests {
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn linker_cache_policy_only_changes_when_path_searches_the_mount() {
++        use super::searches_9p;
++        use std::ffi::OsStr;
++        let mounts =
++            b"10 1 8:1 / / rw - ext4 /dev/sda rw\n11 10 0:12 / /mnt/c rw shared:3 - 9p C rw";
++        assert!(searches_9p(
++            OsStr::new("/usr/bin:/mnt/c/Program Files/tools"),
++            mounts
++        ));
++        assert!(searches_9p(OsStr::new("/mnt/c"), mounts));
++        assert!(!searches_9p(OsStr::new("/usr/bin:/mnt/cache"), mounts));
++        assert!(!searches_9p(OsStr::new("/mnt/c"), b""));
++    }
++
 +    use super::{has_linker_flags, is_plain_link_argument};
 +    use crate::workspace::features::{CliUnstable, OhmLinker};
 +
@@ -47960,7 +48063,7 @@ index 7d242eb2950ae7b41d4ba86f31a07209013cbea7..19814d1a208d36094f4e7420db701fd8
          item
      }
 diff --git a/src/compiler/unit_dependencies.rs b/src/compiler/unit_dependencies.rs
-index ad442269734fd953dd11125f4920e28eb278a3dd..58b11320637eb65dce3ffa5b5f662e44ba9a6d08 100644
+index ad442269734fd953dd11125f4920e28eb278a3dd..a822392058df55665d5c3a2a4b84e7ec5cc08e68 100644
 --- a/src/compiler/unit_dependencies.rs
 +++ b/src/compiler/unit_dependencies.rs
 @@ -17,23 +17,32 @@
@@ -48239,7 +48342,7 @@ index ad442269734fd953dd11125f4920e28eb278a3dd..58b11320637eb65dce3ffa5b5f662e44
          artifact.map_or(IsArtifact::No, |_| IsArtifact::Yes),
          artifact_target,
          false,
-@@ -1088,6 +1201,443 @@ fn connect_run_custom_build_deps(state: &mut State<'_, '_>) {
+@@ -1088,6 +1201,436 @@ fn connect_run_custom_build_deps(state: &mut State<'_, '_>) {
  }
  
  impl<'a, 'gctx> State<'a, 'gctx> {
@@ -48260,12 +48363,7 @@ index ad442269734fd953dd11125f4920e28eb278a3dd..58b11320637eb65dce3ffa5b5f662e44
 +            CompileMode::Check { test: false }
 +                if unit.target.is_executable()
 +                    || unit.target.proc_macro()
-+                    || (unit.target.is_lib()
-+                        && unit
-+                            .target
-+                            .rustc_crate_types()
-+                            .iter()
-+                            .all(|kind| matches!(kind, CrateType::Lib | CrateType::Rlib))) =>
++                    || super::emits_check_rlib(&unit.target, true) =>
 +            {
 +                CompileMode::Build
 +            }
@@ -48345,10 +48443,7 @@ index ad442269734fd953dd11125f4920e28eb278a3dd..58b11320637eb65dce3ffa5b5f662e44
 +            || self.rejected_built_registry_packages.contains(&package_id)
 +            || target.for_host()
 +            || !target.is_lib()
-+            || (!target
-+                .rustc_crate_types()
-+                .iter()
-+                .all(|crate_type| matches!(crate_type, CrateType::Lib | CrateType::Rlib)))
++            || !super::emits_check_rlib(target, is_workspace_member)
 +            || self.gctx.cli_unstable().bindeps
 +            || self.target_data.rustc.wrapper.is_some()
 +            || !*self.trusted_registry_reuse_compiler.get_or_init(|| {
@@ -48462,6 +48557,7 @@ index ad442269734fd953dd11125f4920e28eb278a3dd..58b11320637eb65dce3ffa5b5f662e44
 +            && unit.target.is_lib()
 +            && !unit.target.for_host()
 +            && unit.target.kind().requires_upstream_objects()
++            && !super::emits_check_rlib(&unit.target, self.ws.is_member_id(package_id))
 +        {
 +            return false;
 +        }
@@ -48683,7 +48779,7 @@ index ad442269734fd953dd11125f4920e28eb278a3dd..58b11320637eb65dce3ffa5b5f662e44
      /// Gets `std_resolve` during building std, otherwise `usr_resolve`.
      fn resolve(&self) -> &'a Resolve {
          if self.is_std {
-@@ -1191,3 +1741,105 @@ impl<'a, 'gctx> State<'a, 'gctx> {
+@@ -1191,3 +1734,105 @@ impl<'a, 'gctx> State<'a, 'gctx> {
              .collect()
      }
  }
@@ -48999,7 +49095,7 @@ index 4dd0b28e4f7c0977be07d1105e4b802475d1ef4c..4227b710a073ee927b4ff1aada9c4d41
      }
  
 diff --git a/src/context/mod.rs b/src/context/mod.rs
-index 146bf1d52ebafbac477c71fab1c3dd641604cf7c..097dc187df2adbf17641bc159cb8059f11923fae 100644
+index 146bf1d52ebafbac477c71fab1c3dd641604cf7c..e0a456519460cc62419b33373853935aea456373 100644
 --- a/src/context/mod.rs
 +++ b/src/context/mod.rs
 @@ -206,6 +206,7 @@ pub struct CredentialCacheValue {
@@ -49412,7 +49508,24 @@ index 146bf1d52ebafbac477c71fab1c3dd641604cf7c..097dc187df2adbf17641bc159cb8059f
      pub fn invocation_instant(&self) -> Instant {
          self.invocation_instant
      }
-@@ -2513,6 +2752,26 @@ impl Tool {
+@@ -2134,8 +2373,15 @@ impl GlobalContext {
+     /// The package cache lock must be held to call this function (and to use
+     /// it in general).
+     pub fn global_cache_tracker(&self) -> CargoResult<MutexGuard<'_, GlobalCacheTracker>> {
++        self.global_cache_tracker_for_save(None)
++    }
++
++    pub(crate) fn global_cache_tracker_for_save(
++        &self,
++        pending: Option<&mut DeferredGlobalLastUse>,
++    ) -> CargoResult<MutexGuard<'_, GlobalCacheTracker>> {
+         let tracker = self.global_cache_tracker.try_borrow_with(|| {
+-            Ok::<_, anyhow::Error>(Mutex::new(GlobalCacheTracker::new(self)?))
++            GlobalCacheTracker::open(self, pending).map(Mutex::new)
+         })?;
+         Ok(tracker.lock().unwrap())
+     }
+@@ -2513,6 +2759,26 @@ impl Tool {
      }
  }
  
@@ -49439,7 +49552,7 @@ index 146bf1d52ebafbac477c71fab1c3dd641604cf7c..097dc187df2adbf17641bc159cb8059f
  /// Disable HTTP/2 multiplexing for some broken versions of libcurl.
  ///
  /// In certain versions of libcurl when proxy is in use with HTTP/2
-@@ -2529,11 +2788,12 @@ fn disables_multiplexing_for_bad_curl(
+@@ -2529,11 +2795,12 @@ fn disables_multiplexing_for_bad_curl(
  ) {
      use crate::util::network;
  
@@ -49453,7 +49566,7 @@ index 146bf1d52ebafbac477c71fab1c3dd641604cf7c..097dc187df2adbf17641bc159cb8059f
          {
              tracing::info!("disabling multiplexing with proxy, curl version is {curl_version}");
              http.multiplexing = Some(false);
-@@ -2548,6 +2808,18 @@ mod tests {
+@@ -2548,6 +2815,18 @@ mod tests {
      use super::Shell;
      use super::disables_multiplexing_for_bad_curl;
  
@@ -49472,7 +49585,7 @@ index 146bf1d52ebafbac477c71fab1c3dd641604cf7c..097dc187df2adbf17641bc159cb8059f
      #[test]
      fn disables_multiplexing() {
          let mut gctx = GlobalContext::new(Shell::new(), "".into(), "".into());
-@@ -2572,6 +2844,12 @@ mod tests {
+@@ -2572,6 +2851,12 @@ mod tests {
              (Some("".into()), Some(false), "7.88.0", Some(false)),
              (Some("".into()), Some(false), "7.88.1", Some(false)),
              (Some("".into()), Some(false), "8.0.0", Some(false)),
@@ -61346,6 +61459,58 @@ index 0000000000000000000000000000000000000000..88abaec52620624e40f95e4904660ee4
 +        assert_eq!(insert_ops(stock, ops.split('\x1f').skip(3)), args);
 +    }
 +}
+diff --git a/src/util/sqlite.rs b/src/util/sqlite.rs
+index d79a39d476cbd5cc600fc8d4518d48a3ff34bf72..57dc2614bd1c9fa538fdd7c5285160bac8bb7c71 100644
+--- a/src/util/sqlite.rs
++++ b/src/util/sqlite.rs
+@@ -81,6 +81,15 @@ pub fn basic_migration(stmt: &'static str) -> Migration {
+ ///
+ /// See [`Migration`] for more information.
+ pub fn migrate(conn: &mut Connection, migrations: &[Migration]) -> CargoResult<()> {
++    begin_migration(conn, migrations)?.commit()?;
++    Ok(())
++}
++
++/// Allow the first writes to commit atomically with a new schema.
++pub(crate) fn begin_migration<'a>(
++    conn: &'a mut Connection,
++    migrations: &[Migration],
++) -> CargoResult<rusqlite::Transaction<'a>> {
+     // EXCLUSIVE ensures that it starts with an exclusive write lock. No other
+     // readers will be allowed. This generally shouldn't be needed if there is
+     // a file lock, but might be helpful in cases where cargo's `FileLock`
+@@ -95,14 +104,29 @@ pub fn migrate(conn: &mut Connection, migrations: &[Migration]) -> CargoResult<(
+         }
+         tx.pragma_update(None, "user_version", &migrations.len())?;
+     }
+-    tx.commit()?;
+-    Ok(())
++    Ok(tx)
+ }
+
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn rollback_first_write_and_schema_together() -> CargoResult<()> {
++        let mut conn = Connection::open_in_memory()?;
++        let schema = [basic_migration("CREATE TABLE cached (name TEXT UNIQUE)")];
++        {
++            let tx = begin_migration(&mut conn, &schema)?;
++            tx.execute("INSERT INTO cached VALUES ('test')", [])?;
++            assert!(tx.execute("INSERT INTO cached VALUES ('test')", []).is_err());
++        }
++        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
++        assert_eq!(version, 0);
++        migrate(&mut conn, &schema)?;
++        conn.execute("INSERT INTO cached VALUES ('test')", [])?;
++        Ok(())
++    }
++
+     #[test]
+     fn migrate_twice() -> CargoResult<()> {
+         // Check that a second migration will apply.
 diff --git a/src/util/storage_path.rs b/src/util/storage_path.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..98a7590db750bc4f11b626a957364ccaca592aa6
@@ -62306,7 +62471,7 @@ index 108c05810e84f7e62cb5a2b6ff0d033d7ab3d404..5cef9ffc0150a6287fdc10329118bae2
          // As a conservative choice, auto-gc is disabled when offline. If the
          // user is indefinitely offline, we don't want to delete things they
 diff --git a/src/workspace/global_cache_tracker.rs b/src/workspace/global_cache_tracker.rs
-index 27adaa615eb51da1624aca4c1a6d78aa6e8de105..5fb69745adc1c228ea936805467bc39328278a4f 100644
+index 27adaa615eb51da1624aca4c1a6d78aa6e8de105..23174e0b7e407c6f099de681cf4310030c76b558 100644
 --- a/src/workspace/global_cache_tracker.rs
 +++ b/src/workspace/global_cache_tracker.rs
 @@ -145,7 +145,7 @@ const GIT_CO_TABLE: &str = "git_checkout";
@@ -62318,7 +62483,21 @@ index 27adaa615eb51da1624aca4c1a6d78aa6e8de105..5fb69745adc1c228ea936805467bc393
  
  /// Type for timestamps as stored in the database.
  ///
-@@ -355,7 +355,11 @@ impl GlobalCacheTracker {
+@@ -348,6 +348,13 @@ impl GlobalCacheTracker {
+     /// The caller is responsible for locking the package cache with
+     /// [`CacheLockMode::DownloadExclusive`] before calling this.
+     pub fn new(gctx: &GlobalContext) -> CargoResult<GlobalCacheTracker> {
++        Self::open(gctx, None)
++    }
++
++    pub(crate) fn open(
++        gctx: &GlobalContext,
++        pending: Option<&mut DeferredGlobalLastUse>,
++    ) -> CargoResult<GlobalCacheTracker> {
+         let db_path = Self::db_path(gctx);
+         // A package cache lock is required to ensure only one cargo is
+         // accessing at the same time. If there is concurrent access, we
+@@ -355,9 +362,20 @@ impl GlobalCacheTracker {
          // provide user feedback) rather than blocking inside sqlite
          // (which by default has a short timeout).
          let db_path = gctx.assert_package_cache_locked(CacheLockMode::DownloadExclusive, &db_path);
@@ -62329,9 +62508,30 @@ index 27adaa615eb51da1624aca4c1a6d78aa6e8de105..5fb69745adc1c228ea936805467bc393
 +            Connection::open(db_path)?
 +        };
          conn.pragma_update(None, "foreign_keys", true)?;
-         sqlite::migrate(&mut conn, &migrations())?;
+-        sqlite::migrate(&mut conn, &migrations())?;
++        // The schema and first batch share one durable commit. A separate
++        // journal flush here can take hundreds of milliseconds on WSL.
++        let tx = sqlite::begin_migration(&mut conn, &migrations())?;
++        if let Some(pending) = pending.filter(|p| !p.is_empty()) {
++            pending.save_in(tx)?;
++        } else {
++            tx.commit()?;
++        }
          Ok(GlobalCacheTracker {
-@@ -1588,6 +1592,22 @@ impl DeferredGlobalLastUse {
+             conn,
+             auto_gc_checked_this_session: false,
+@@ -1581,14 +1599,33 @@ impl DeferredGlobalLastUse {
+         if self.is_empty() {
+             return Ok(());
+         }
+-        let tx = tracker.conn.transaction()?;
++        self.save_in(tracker.conn.transaction()?)
++    }
++
++    fn save_in(&mut self, tx: rusqlite::Transaction<'_>) -> CargoResult<()> {
+         // These must run before the ones that refer to their IDs.
+         self.insert_registry_index_from_cache(&tx)?;
+         self.insert_git_db_from_cache(&tx)?;
          self.insert_registry_crate_from_cache(&tx)?;
          self.insert_registry_src_from_cache(&tx)?;
          self.insert_git_checkout_from_cache(&tx)?;
@@ -62348,12 +62548,31 @@ index 27adaa615eb51da1624aca4c1a6d78aa6e8de105..5fb69745adc1c228ea936805467bc393
 +            [self.now.saturating_sub(UPDATE_RESOLUTION)],
 +            |row| row.get(0),
 +        )?;
+         tx.commit()?;
 +        cargo_util::certificate::used_until(std::time::Duration::from_secs(
 +            oldest.unwrap_or(0) + UPDATE_RESOLUTION,
 +        ));
-         tx.commit()?;
          trace!(target: "gc", "last-use save complete");
          Ok(())
+     }
+@@ -1602,6 +1639,8 @@ impl DeferredGlobalLastUse {
+             // Because there is an assertion in auto-gc that checks if this is
+             // empty, be sure to clear it so that assertion doesn't fail.
+             self.clear();
++            self.registry_keys.clear();
++            self.git_keys.clear();
+             if !self.save_err_has_warned {
+                 if is_silent_error(&e) && gctx.shell().verbosity() != Verbosity::Verbose {
+                     tracing::warn!("failed to save last-use data: {e:?}");
+@@ -1621,7 +1660,7 @@ impl DeferredGlobalLastUse {
+     }
+
+     fn save_with_gctx(&mut self, gctx: &GlobalContext) -> CargoResult<()> {
+-        let mut tracker = gctx.global_cache_tracker()?;
++        let mut tracker = gctx.global_cache_tracker_for_save(Some(self))?;
+         self.save(&mut tracker)
+     }
+
 diff --git a/src/workspace/manifest.rs b/src/workspace/manifest.rs
 index 2b5838a25e4c64cc0f8a9d64f8d3bba96d81337e..460c25aa6e134b120fa2297b321a9c1f41789770 100644
 --- a/src/workspace/manifest.rs

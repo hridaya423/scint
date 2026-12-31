@@ -53,6 +53,11 @@ debug = false
     out = subprocess.check_output(command, env=env, text=True)
     if "5/5" not in out or original != source.read_bytes() or any(work.iterdir()):
         raise RuntimeError(out)
+    version = subprocess.check_output([rustc, "-vV"], text=True)
+    host = next(line.split()[1] for line in version.splitlines() if line.startswith("host: "))
+    profiled = subprocess.check_output([*command, "--offline", "--cargo-host", host], env=env, text=True)
+    if profiled.count("example check incremental") != 3 or original != source.read_bytes() or any(work.iterdir()):
+        raise RuntimeError(profiled)
     if sys.platform == "linux" and (stock / "bin/cargo-clippy").is_file():
         script = """
             set -euo pipefail

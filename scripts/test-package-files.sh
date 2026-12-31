@@ -16,7 +16,7 @@ done | norm >"$work/stock"
 for p in "$@"; do tar tzf "$p"; done | grep -v '/$' | sed 's|^[^/]*/toolchain/||' | norm >"$work/ours"
 # Extra: Wild and its linker names, our code generator's library, the launcher and package records, licences,
 # git dot files in rust-src.
-extra='^(bin/wild-ld|lib/rustlib/[^/]+/bin/wild-ld/ld\.(bfd|lld)|lib/rustlib/[^/]+/scint/libhostcodegen-[0-9a-f]{12}-HASH\.so|lib/rustlib/src/.*/\.git(ignore|attributes|modules)|scint-[^/]+/(bin/scint|BUILD-INFO|FILES(-docs)?\.sha256|licenses/.*))$'
+extra='^(share/doc/lld/(LLVM|LLD|libc6|libzstd-dev|zlib1g-dev)\.txt|bin/wild-ld|lib/rustlib/[^/]+/bin/collect-tools/g(nm|strip)|lib/rustlib/[^/]+/bin/wild-ld/ld\.(bfd|lld)|lib/rustlib/[^/]+/scint/libhostcodegen-[0-9a-f]{12}-HASH\.so|lib/rustlib/src/.*/\.git(ignore|attributes|modules)|scint-[^/]+/(bin/scint|BUILD-INFO|FILES(-docs)?\.sha256|licenses/.*))$'
 missing=${MISSING_ALLOWED:-'^$'}
 bad=$({ comm -23 "$work/stock" "$work/ours" | grep -Ev "$missing" | sed 's/^/missing /'; comm -13 "$work/stock" "$work/ours" | grep -Ev "$extra" | sed 's/^/extra /'; } || :)
 if [[ $bad ]]; then echo "$bad" | head -80; echo "FAIL package files: $(echo "$bad" | wc -l) unnamed differences"; exit 1; fi
