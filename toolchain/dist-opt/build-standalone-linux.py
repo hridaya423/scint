@@ -331,7 +331,8 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
     result = subprocess.run(
         [
             *cargo_cmd(bootstrap), "build", "--locked", "--release", "--target", HOST,
-            "-Ztrim-paths", "--config", "profile.release.trim-paths='all'",
+            # Cargo must pass both files to consumers when the rlib holds a metadata stub.
+            "-Ztrim-paths", "-Zembed-metadata=no", "--config", "profile.release.trim-paths='all'",
             "-p", "sysroot", "--features", "backtrace,panic-unwind,profiler", "-j", str(jobs),
             "--message-format=json-render-diagnostics",
         ],
@@ -350,8 +351,9 @@ def standard_library(rust, compiler, jobs, stage, bootstrap=None):
                     raise SystemExit(f"Local source path in {file.name}")
                 copy_library(file, lib)
     for name in ("core", "std", "test", "proc_macro", "panic_abort", "panic_unwind", "compiler_builtins", "profiler_builtins"):
-        if len(list(lib.glob(f"lib{name}-*.rlib"))) != 1:
-            raise SystemExit(f"Expected exactly one native lib{name} in {lib}")
+        archives = list(lib.glob(f"lib{name}-*.rlib"))
+        if len(archives) != 1 or not archives[0].with_suffix(".rmeta").is_file():
+            raise SystemExit(f"Expected one native lib{name} and its .rmeta in {lib}")
     if len(list(lib.glob("libstd-*.so"))) != 1:
         raise SystemExit("Expected a versioned shared standard library")
     probe = stage / "check.rs"
