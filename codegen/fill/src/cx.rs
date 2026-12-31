@@ -196,7 +196,7 @@ pub struct Cx<'tcx> {
     pub scripts: RefCell<Vec<u8>>,
     /// The file of the last position.
     pub last_file: RefCell<Option<std::sync::Arc<rustc_span::SourceFile>>>,
-    pub assembly: Assembly,
+    pub assembly: RefCell<Assembly>,
     /// Functions that the source wants at a multiple of more than 16 bytes.
     pub aligned: RefCell<FxHashMap<u32, u32>>,
     pub sections: FxHashMap<u32, Box<str>>,
@@ -288,7 +288,7 @@ impl<'tcx> Cx<'tcx> {
             scripts: Default::default(),
             last_file: Default::default(),
             variables: Default::default(),
-            assembly: Assembly::default(),
+            assembly: RefCell::default(),
             aligned: Default::default(),
             sections: Default::default(),
             wish: Vec::with_capacity(count),
@@ -1353,7 +1353,7 @@ impl<'tcx> DebugInfoCodegenMethods<'tcx> for Cx<'tcx> {
 
 impl<'tcx> AsmCodegenMethods<'tcx> for Cx<'tcx> {
     fn codegen_global_asm(&mut self, template: &[InlineAsmTemplatePiece], operands: &[GlobalAsmOperandRef<'tcx>], options: InlineAsmOptions, _: &[Span], _: &[String]) {
-        self.assembly.count += 1;
+        self.assembly.get_mut().count += 1;
         #[cfg(feature = "native-only")]
         self.append_assembly(template, operands, options);
         #[cfg(not(feature = "native-only"))]

@@ -1,6 +1,6 @@
-//! Linux global and naked assembly. Relocatable linking keeps both halves in one codegen unit,
+//! Linux global, naked and inline assembly. Relocatable linking keeps both halves in one codegen unit,
 //! including when rustc saves an object for incremental compilation or --emit=obj.
-use crate::cx::{Assembly, Cx};
+use crate::cx::{Assembly, Cx, Raw};
 use rustc_ast::{InlineAsmOptions, InlineAsmTemplatePiece};
 use rustc_codegen_ssa::back::symbol_export::escape_symbol_name;
 use rustc_codegen_ssa::common::asm_const_to_str;
@@ -51,7 +51,7 @@ impl<'tcx> Cx<'tcx> {
                 let symbol = &mut self.symbols.borrow_mut()[id as usize];
                 if matches!(symbol.linkage, Some((Linkage::Internal, _))) {
                     symbol.linkage = Some((Linkage::External, Visibility::Hidden));
-                    self.assembly.local.push(spelling.to_owned());
+                    self.assembly.get_mut().local.push(spelling.to_owned());
                 }
             }
             text.push_str(&escape_symbol_name(tcx, spelling, span));
@@ -59,7 +59,35 @@ impl<'tcx> Cx<'tcx> {
                 write!(text, "{add:+}").unwrap();
             }
         }
-        let source = &mut self.assembly.source;
+        self.assembly.get_mut().append_text(&text, options);
+    }
+}
+
+impl Assembly {
+    // Let as resolve labels, directives and relocations in one pass per codegen unit.
+    // ld -r joins the wrapper to its callers before its symbol becomes local.
+    pub fn inline(&mut self, unit: &str, text: &str, options: InlineAsmOptions, wrapper: Raw, at: usize) -> String {
+        let name = format!("__scint_inline.{unit}.{}", self.count);
+        self.count += 1;
+        self.local.push(name.clone());
+        writeln!(self.source, ".pushsection \".text.{name}\",\"ax\",@progbits\n.p2align 4").unwrap();
+        writeln!(self.source, ".globl \"{name}\"\n.hidden \"{name}\"\n.type \"{name}\",@function\n\"{name}\":\n.cfi_startproc").unwrap();
+        let mut frame = wrapper.frame.into_iter().peekable();
+        for (i, byte) in wrapper.code.into_iter().enumerate() {
+            if i == at {
+                self.append_text(text, options);
+            }
+            writeln!(self.source, ".byte {byte}").unwrap();
+            if let Some((_, size)) = frame.next_if(|&(end, _)| end as usize == i + 1) {
+                writeln!(self.source, ".cfi_def_cfa_offset {size}").unwrap();
+            }
+        }
+        writeln!(self.source, ".cfi_endproc\n.size \"{name}\",.-\"{name}\"\n.popsection").unwrap();
+        name
+    }
+
+    fn append_text(&mut self, text: &str, options: InlineAsmOptions) {
+        let source = &mut self.source;
         source.push_str(if options.contains(InlineAsmOptions::ATT_SYNTAX) { "\n.att_syntax\n" } else { "\n.intel_syntax noprefix\n" });
         // GNU as expects # comments. Keep literal slashes in quoted names, data and paths.
         for line in text.lines() {

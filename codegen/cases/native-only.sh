@@ -324,6 +324,33 @@ for mode in limited line-tables-only full; do
         exit 1
     fi
 done
+cp "$cases/asm/files.rs" files.rs
+printf 'AB' >'Data #1.Bin'
+truncate -s 257 'Data #1.Bin'
+rustc --edition 2024 files.rs -o reference
+./reference
+for units in 1 8; do
+    FILL_CHECK=1 native --edition 2024 -Ccodegen-units="$units" files.rs -o files
+    ./files
+done
+for mode in fat thin; do
+    FILL_CHECK=1 native --edition 2024 -O -Clto="$mode" -Ccodegen-units=8 files.rs -o files
+    ./files
+done
+native --edition 2024 --emit=obj -Ccodegen-units=1 files.rs -o files.o
+nm -g files.o >files.symbols
+if grep -q __scint_inline files.symbols; then
+    echo "Inline assembly helper leaked from codegen unit" >&2
+    exit 1
+fi
+rm 'Data #1.Bin'
+if native --edition 2024 --emit=obj files.rs -o absent.o 2>diagnostics; then
+    echo "Missing inline assembly input was ignored" >&2
+    exit 1
+fi
+grep -Fq 'Data #1.Bin' diagnostics
+if grep -Eq 'internal compiler error|panicked' diagnostics; then exit 1; fi
+echo "inline assembly with file inputs matched"
 cp "$cases/global/main.rs" global.rs
 rustc --edition 2024 global.rs -o reference
 ./reference >expected

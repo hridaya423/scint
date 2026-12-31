@@ -128,7 +128,10 @@ RS
             rm -rf target; touch "$root/begun"; sleep 0.02; put 65; want "$(run)" 65; sleep 1
             rm -rf target; touch "$root/begun"; sleep 0.02; put 66; want "$(run)" 66; sleep 1
             [[ $T != "$stock" ]] || continue
-            touch "$root/begun"; sleep 0.02; put 67; want "$(run)" 67; put 68; want "$(run)" 68; want "$(run)" 68
+            touch "$root/begun"; sleep 0.02; put 67; want "$(run)" 67
+            touch -r "$root/blob.bin" "$root/blob.stamp"
+            put 68; touch -r "$root/blob.stamp" "$root/blob.bin"
+            want "$(run)" 68; want "$(run)" 68
         done
     done
 }

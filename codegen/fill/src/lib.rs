@@ -605,7 +605,7 @@ fn finish_unit<'tcx>(cx: Cx<'tcx>) -> Unit {
         functions: cx.done.take(),
         symbols: cx.symbols.take(),
         places: cx.places.take(),
-        assembly: cx.assembly,
+        assembly: cx.assembly.into_inner(),
         scopes: cx.scopes.take(),
         variables,
         watched: cx.watched.take(),
