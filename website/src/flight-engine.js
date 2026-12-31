@@ -32,7 +32,10 @@ async function engine(model,vapour,lost) {
       vapour.width=pw
       vapour.height=ph
     }
-    fx.render(t,thrust,x*.08,shipPivot.rotation.y,(9/52)/4.2/.26)
+    // Match the last film frame before picking up the outward steam flow.
+    const age=Math.max(0,t-4.3)
+    const cloudTime=t+age+Math.exp(-age)-1
+    fx.render(t,thrust,x*.08,shipPivot.rotation.y,(9/52)/4.2/.26,1,cloudTime)
     return true
   }
   return {draw,device}

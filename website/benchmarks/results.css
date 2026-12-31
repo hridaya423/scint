@@ -75,24 +75,35 @@
 #results .results-note strong { color:#a4c1ff; font-weight:600 }
 
 #results .tracks { width:43%; padding:0 3% 0 2% }
-#results .ruler {position:relative;height:1.4em;font:400 13px/1.4 var(--mono);color:#98a9c3}
+#results .ruler {position:relative;height:2.2em;font:400 12px/1.4 var(--mono);color:#aebfdd}
 #results .ruler span {position:absolute;transform:translateX(-50%)}
-#results .ruler span:first-child {transform:none}
+#results .ruler::before,#results .ruler::after {content:"";position:absolute;inset:auto 0 0;height:5px;background:linear-gradient(90deg,#637697 1px,transparent 1px) 0 0 / calc(var(--step)/10) 100%}
+#results .ruler::after {height:9px;background:linear-gradient(90deg,#adc7f5 1px,transparent 1px) 0 0 / var(--step) 100%}
+#results td small {font-size:.82em;margin-left:.18em;color:#a4b5ce}
+#results td:not(.tracks) {white-space:nowrap}
+#results table {border-top:1px solid var(--rule)}
 #results .method{border-block:1px solid var(--rule);font:400 clamp(15px,1.24vw,18px)/1.5 Pixel,monospace;color:#c1cfe4}
 #results .method summary{padding:0 0 0 1.55em;min-height:54px;width:fit-content}
 #results .method summary::before,#results .method summary::after {right:auto;left:0}
 #results .method p {font:400 15px/1.56 Flight,sans-serif;max-width:80ch}
 #results .article-link {position:absolute;right:0;bottom:0;display:flex;align-items:center;height:54px;font:400 clamp(15px,1.24vw,18px)/1.5 Pixel,monospace}
 #results:has(.method[open]) .article-link {position:static;width:fit-content}
-#results .units {font:400 14px/1.35 var(--mono);color:var(--steel);padding:12px 0 0;border-top:1px solid var(--rule)}
 #results thead {border-bottom:1px solid #ffffff52}
 #results tbody tr:last-child > * {border:0}
 #results tbody .tracks span { display:flex; flex-direction:column; gap:5px;position:relative }
-#results tbody .tracks span::before {content:"";position:absolute;inset:-11px 0;pointer-events:none;background:linear-gradient(90deg,#899cc02b 1px,transparent 1px) 0 0/var(--step) 100%}
-#results .tracks i {height:8px;min-width:1px;color:var(--stock);background:currentColor;position:relative;mask-image:repeating-linear-gradient(90deg,black 0 5px,#000b 5px 6px)}
-#results .tracks i:last-child {background:linear-gradient(90deg,#2c5cee,#79aeff);box-shadow:inset -2px 0 #d9eaff}
-#results .tracks i:nth-child(2):not(:last-child) { color:var(--forge) }
-#results .tracks i:last-child { color:var(--scint) }
+#results tbody .tracks span::before {content:"";position:absolute;inset:-12px 0;pointer-events:none;background:linear-gradient(90deg,#879ccb35 1px,transparent 1px) 0 0/var(--step) 100%}
+#results .tracks i {
+  height:9px;min-width:1px;position:relative;color:var(--stock);
+  background:linear-gradient(90deg,#52627d,currentColor 80%);
+  mask-image:repeating-linear-gradient(90deg,#000 0 4px,#0008 4px 5px);
+  box-shadow:inset -2px 0 #c9d5ee
+}
+#results .tracks i:nth-child(2):not(:last-child) {color:var(--forge);background:linear-gradient(90deg,#71599d,currentColor)}
+#results .tracks i:last-child {color:var(--scint);background:linear-gradient(90deg,#214ad9 0%,currentColor 70%,#89beff);box-shadow:inset -2px 0 #edf6ff}
+@media (hover:hover) {
+  #results tr:hover .tracks i {filter:brightness(1.23)}
+  #results tr:hover .tracks i:last-child {box-shadow:inset -2px 0 white,0 0 10px #428aff66}
+}
 #results tbody th {padding:1em 0;font:400 clamp(16px,1.48vw,21px)/1.25 Pixel,monospace}
 #results th { font-weight:500; letter-spacing:-.02em }
 #results thead th { font:400 clamp(16px,1.38vw,20px)/1.25 Pixel,monospace; white-space:nowrap }
@@ -108,7 +119,8 @@
 #results td:nth-last-child(2) {color:#eef4ff}
 #results td:last-child {white-space:nowrap;font:400 1.29em/1 Pixel,monospace;letter-spacing:-.035em}
 @media (max-width:960px) {
-  #results .tracks { width:34%; padding:0 2% }
+  #results .tracks { width:34%; padding:0 3% }
+  #results .ruler {font-size:10px}
   #results table { font-size:14px }
 }
 @media (max-width:760px) {
@@ -119,7 +131,6 @@
   #results .tracks i {height:5px}
   #results .ruler,#results tbody .tracks span::before{display:none}
   #results tbody th{font-size:1.06em}
-  #results .units{border:0;padding-top:0}
 }
 @media (max-width:630px) {
   #result-select,#result-button {width:100%;font-size:17px;gap:9px;padding-inline:12px}
@@ -130,7 +141,6 @@
   #results table { font-size:clamp(12px,3.6vw,15px) }
   #results tr :is(th,td):nth-child(n+3) {padding-left:.32em}
   #results td:last-child{font-size:1.16em}
-  #results .units{font-size:12px}
   #results thead th { font-size:clamp(12px,3.75vw,16px) }
   #results th:first-child { width:24%; line-height:1.25; overflow-wrap:anywhere }
   #results thead th:nth-child(n+3):not(:last-child)::before { width:6px; height:6px; margin-right:.3em }

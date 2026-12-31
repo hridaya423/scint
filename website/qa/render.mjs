@@ -184,15 +184,22 @@ try {
       const {width:w,height:h}=canvas
       const pixels=canvas.getContext('2d').getImageData(0,0,w,h).data
       const unit=Math.min(h/180,w/237)
-      const start=49*unit, end=w-Math.round(8*unit)
+      const start=36*unit, end=w-start
       const painted=(x,y)=>pixels[4*(Math.round(y)*w+Math.round(x))+3]>40
       if(!painted(start+1,h*.68) || !painted(end-1,h*.68)) throw Error('Missing shared endpoint')
-      const color=lane ? [207,220,255] : [120,131,151]
-      let nose=-1
+      // The eye sits 17 pixels ahead of the contact point in the sprite.
+      // Undo its horizontal offset, including the slope of the flight path.
+      let eye=-1
       for(let k=0;k<pixels.length;k+=4){
-        if(pixels[k]===color[0]&&pixels[k+1]===color[1]&&pixels[k+2]===color[2]) nose=Math.max(nose,k/4%w)
+        if(pixels[k]===2 && pixels[k+1]===8 && pixels[k+2]===16 && pixels[k+3]===255) eye=Math.max(eye,k/4%w)
       }
-      return (nose-start)/(end-start)
+      const lift=h*(lane ? .035 : .353)
+      let reach=(eye-17*unit-start)/(end-start)
+      for(let i=0;i<3;i++){
+        const angle=Math.max(-.46,Math.min(.46,Math.atan(4*lift*(2*reach-1)/(end-start))))
+        reach=(eye-(17*Math.cos(angle)+19*Math.sin(angle))*unit-start)/(end-start)
+      }
+      return reach
     }))
     assert.ok(Math.abs(positions[0]-races[i].reach)<.016,'Cargo position at the finish for task '+i)
     assert.ok(Math.abs(positions[1]-1)<.016,'Scint must be at the finish')
@@ -240,7 +247,7 @@ try {
   assert.equal(await menu.locator('.selection').innerText(),'First check')
   assert.ok(await menu.evaluate(el=>el===document.activeElement))
   await choose(0)
-  const release=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(({scint})=>(median(scint)/1000).toFixed(2))
+  const release=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(({scint})=>(median(scint)/1000).toFixed(2)+'s')
   assert.deepEqual(await page.locator('#result-0 tbody td:nth-last-child(2)').allTextContents(),release)
   const factors=Object.values(commands.release).sort((a,b)=>median(b.stock)-median(a.stock)).map(s=>(median(s.stock)/median(s.scint)).toFixed(2)+'×')
   assert.deepEqual(await page.locator('#result-0 tbody td:last-child').allTextContents(),factors)
@@ -252,9 +259,13 @@ try {
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
     assert.equal(await page.locator('#result-'+i+' thead th').count(),i<16 ? 5 : 6)
     assert.equal(await page.locator('#result-'+i+' th:last-child').first().textContent(),[13,14,15].includes(i)?'vs Rust':'Speedup')
+    const unit=[13,14,15].includes(i)?'MiB':[2,3,6,7,8,12,16,17].includes(i)?'ms':'s'
+    const units=await page.locator('#result-'+i+' tbody small').allTextContents()
+    assert.equal(units.length,count*(i<16?2:3))
+    assert.ok(units.every(u=>u===unit))
     const bars=await page.locator('#result-'+i+' tbody i').evaluateAll(items=>items.map(bar=>({
       width:bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width,
-      value:Number(bar.closest('td').parentNode.cells[2+[...bar.parentElement.children].indexOf(bar)].textContent)
+      value:parseFloat(bar.closest('td').parentNode.cells[2+[...bar.parentElement.children].indexOf(bar)].textContent)
     })))
     const max=Math.max(...bars.map(bar=>bar.value))
     for(const bar of bars) assert.ok(Math.abs(bar.width - bar.value/max)<.005,'shared scale for result '+i)
@@ -275,7 +286,7 @@ try {
         return (median(sample.map(row=>row.group_kib))/1024).toFixed(2)
       })).sort((a,b)=>b[0]-a[0])
       const values=await view.locator('tbody tr').evaluateAll(rows=>
-        rows.map(r=>[r.cells[2].textContent,r.cells[3].textContent]))
+        rows.map(r=>[r.cells[2].firstChild.data,r.cells[3].firstChild.data]))
       assert.deepEqual(values,expected)
       const note=await view.locator('.results-note').innerText()
       const delta=comparison(traces,'group_kib','stock',arm)
@@ -371,6 +382,14 @@ try {
   assert.equal(await state(),'poster')
   assert.ok(await imagesReady())
   await checkPixels('still-wide')
+  const bank=page.locator('.exhaust .bank.left')
+  const transform=()=>bank.evaluate(el=>getComputedStyle(el).transform)
+  const start=await transform()
+  await page.waitForTimeout(350)
+  assert.notEqual(await transform(),start,'Fallback clouds are stationary')
+  await page.emulateMedia({reducedMotion:'reduce'})
+  assert.ok(await bank.isHidden())
+  await page.emulateMedia({reducedMotion:'no-preference'})
   await page.setViewportSize({width:375,height:812})
   await page.reload()
   await intro()

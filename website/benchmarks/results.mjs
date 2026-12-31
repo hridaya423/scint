@@ -12,7 +12,7 @@ function row({label, stock, scint, forge, interval}, unit, longest) {
     Math.abs(difference) < .05 ? '0.0%' : (difference > 0 ? '+' : '−') + Math.abs(difference).toFixed(1) + '%'
   const uncertain = interval && interval[1] <= 0 && interval[2] >= 0
   const tone = uncertain ? 'neutral' : difference > 0 ? 'cost' : 'saving'
-  const times = values.map(time => `<td>${format(time, unit)}</td>`).join('')
+  const times = values.map(time => `<td>${format(time, unit)}<small>${unit}</small></td>`).join('')
   return `<tr><th scope="row">${label}</th><td class="tracks" aria-hidden="true"><span>${track}</span></td>${times}<td class="${tone}">${delta}</td></tr>`
 }
 
@@ -32,11 +32,10 @@ export function results({ commands, programs, forge, resources, memory, median }
     const magnitude = 10**Math.floor(Math.log10(peak/4))
     const step = [1,2,2.5,5,10].find(n=>n*magnitude>=peak/4)*magnitude
     const ticks = Array.from({length:Math.floor(peak/step)+1}, (_,i) =>
-      `<span style="left:${100*i*step/peak}%">${Number((i*step).toPrecision(4))}</span>`
+      `<span style="left:${100*i*step/peak}%">${Number((i*step).toPrecision(4))}${unit}</span>`
     ).join('')
     tables.push(`<div id="${id}" class="result-panel"${tables.length ? ' hidden' : ''}>
       <p class="results-note">${summary}</p>
-      <p class="units">${units}</p>
       <table style="--step:${100*step/peak}%"><caption class="bm-sr">${name}. ${units}.</caption>
         <thead><tr><th scope="col">${label}</th><th class="tracks" aria-hidden="true"><div class="ruler">${ticks}</div></th><th scope="col">${baseline}</th>${withForge ? '<th scope="col">Forge</th>' : ''}<th scope="col">Scint</th><th scope="col">${unit==='MiB'?'vs '+baseline:'Speedup'}</th></tr></thead>
         <tbody>${rows.map(s => row(s,unit,scale)).join('')}</tbody>

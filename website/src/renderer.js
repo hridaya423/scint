@@ -9,8 +9,17 @@ const motion=matchMedia('(prefers-reduced-motion: reduce)')
 const launching=()=>document.documentElement.classList.contains('launching')
 const model=ship.querySelector('canvas'),vapour=jet.querySelector('canvas')
 
+function drift(){
+  if (jet.querySelector('.bank')) return
+  for (const side of ['left','right']) {
+    const bank=jet.querySelector('img').cloneNode()
+    bank.className='bank '+side
+    jet.append(bank)
+  }
+}
+
 function start(){
-  if(!navigator.gpu && !document.createElement('canvas').getContext('webgl2'))return
+  if(!navigator.gpu && !document.createElement('canvas').getContext('webgl2'))return drift()
   const source=document.querySelector('#flight-engine')
   const url=source.dataset.src || URL.createObjectURL(new Blob([source.textContent],{type:'text/javascript'}))
   const events=new AbortController(),{signal}=events
@@ -29,6 +38,7 @@ function start(){
     const live=hero.dataset.renderer!=='poster'
     ship.classList.toggle('live',live)
     jet.classList.toggle('live',live && hero.dataset.renderer==='webgpu')
+    if(!reduced && backend!=='webgpu')drift()
     if(!live)ship.style.transform=jet.style.transform=dot.style.transform=''
   }
   function lose(error){

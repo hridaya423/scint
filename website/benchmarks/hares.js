@@ -105,8 +105,8 @@ export function hares() {
     const scale = Math.min(h / 180, w / 237)
     const unit = Math.max(1, Math.round(scale))
     const ink = blue ? '#467cff' : '#929fbb'
-    const end = w - Math.round(8 * scale)
-    const start = 49 * scale
+    const start = 36 * scale
+    const end = w - start
     const distance = end - start
     const x = start + reach * distance
     const lift = h * (blue ? .035 : .353)
@@ -134,46 +134,57 @@ export function hares() {
     path(1,.65,Math.max(1,unit*.65))
     path(reach,.97,unit)
     c.shadowBlur = 0
-    const check = Math.max(2, Math.round(2.5*scale))
     if(blue){
-      c.globalAlpha = 1
-      c.beginPath()
-      c.arc(start, ground(0), 2.4*scale, 0, 2*Math.PI)
-      c.fillStyle=ICE
-      c.fill()
-      for(let i=0;i<16;i++){
-        for(let j=0;j<2;j++) pixel(end+j*check,ground(1)-check*i,check,check,(i+j)%2 ? ink : ICE)
+      for(const px of [start,end]){
+        c.globalAlpha = 1
+        c.beginPath()
+        c.arc(px, ground(0), 2.1*scale, 0, 2*Math.PI)
+        c.fillStyle=ICE
+        c.fill()
       }
     }
-    const trail = Math.min(w*.40,Math.max(0,x-start-32*scale))
-    const tail = x - (55-stride(frame)[0])*scale
-    const trailY = k => ground(reach-k/distance)
+
+    // Anchor each stride at the ground between the paws. The tail is part
+    // of the pose, so its trail needs the same rotation as the sprite.
+    const angle = Math.max(-.46, Math.min(.46, Math.atan(4*lift*(2*reach-1)/distance)))
+    const pose = new DOMMatrix().translate(x,y).rotate(angle*180/Math.PI).scale(scale).translate(-27,-33)
+    const [hx,hy] = stride(frame)
+    const tail = pose.transformPoint({x:hx-6,y:hy-2})
+    const trail = Math.min(w*.4,Math.max(0,tail.x-start))
+    // Let the footfall move the head of the streak without bouncing the
+    // entire wake. Farther back it follows the arc at a steady height.
+    const offset = tail.y - ground((tail.x-start)/distance) + 17*scale
+    const trailY = k => ground((tail.x-k-start)/distance) - 17*scale +
+      offset * Math.max(0,1-k/(32*scale))**2
     for(let j=-2;j<=2;j++){
       const span = trail * [.44,.76,1,.64,.33][j+2]
-      for(let k=0;k<span;k+=unit*2){
+      let last = tail.y
+      for(let k=0;k<span;k+=unit){
         const fade=1-k/span
-        const py=trailY(k)-(17+3*j)*scale
+        const py=trailY(k)+j*scale*(1+2*Math.min(1,k/(14*scale)))
+        const top=Math.min(last,py), height=Math.abs(py-last)+unit
+        last=py
         if(fade<.42 && (k/unit+3*j)%5===0)continue
-        pixel(tail-k,py,unit*2,unit,fade>.78+.04*Math.abs(j)? ICE:ink,fade)
-        pixel(tail-k,py+unit,unit*2,unit,ink,fade*.45)
+        pixel(tail.x-k,top,unit,height,fade>.78+.04*Math.abs(j)?ICE:ink,fade)
       }
     }
     for(let j=0;j<18 && trail>8*scale;j++){
       const k=trail*(j*.618%1)
-      pixel(tail-k,trailY(k)-(3+j*19%29)*scale,unit*(1+j%4),unit,ink,.75)
+      pixel(tail.x-k,trailY(k)+(j*19%29-14)*scale,unit*(1+j%4),unit,ink,.65)
     }
     c.globalAlpha=1
+    c.save()
+    c.setTransform(pose)
     c.shadowBlur=blue ? 7*scale : 0
-    c.drawImage(frames[blue?'scint':'stock'][frame],Math.round(x-start),Math.round(y-33*scale),Math.round(SW*scale),Math.round(SH*scale))
-    c.shadowBlur=0
-    if(blue && reach===1) {
+    c.drawImage(frames[blue?'scint':'stock'][frame],0,0)
+    c.restore()
+    if(blue && reach===1 && flash>0) {
       for(let i=0;i<12;i++){
-        const r=(i%4+1)*(6-3*flash)*scale
-        const px=end+r*Math.cos(i*2.4), py=y-(16*scale)+r*Math.sin(i*2.4)
-        pixel(px-unit,py,3*unit,unit,ICE,.75)
-        pixel(px,py-unit,unit,3*unit,ICE,.75)
+        const r=(i%4+1)*(8-5*flash)*scale
+        const px=end+r*Math.cos(i*2.4), py=y-14*scale+r*Math.sin(i*2.4)
+        pixel(px-unit,py,3*unit,unit,ICE,flash)
+        pixel(px,py-unit,unit,3*unit,ICE,flash)
       }
-      if(flash>0)pixel(end-2*unit,y-15*check,4*unit+2*check,16*check,ICE,.6*flash)
     }
   }
 }

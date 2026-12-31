@@ -1,4 +1,4 @@
-if (location.protocol === 'https:') {
+if (location.protocol === 'https:' || location.protocol === 'http:') {
   fetch('https://api.github.com/repos/hridaya423/scint', {referrerPolicy:'no-referrer', credentials:'omit'})
     .then(response => response.ok ? response.json() : null)
     .then(repo => {
@@ -8,7 +8,7 @@ if (location.protocol === 'https:') {
       for (const link of document.querySelectorAll('nav .star')) {
         link.querySelector('.star-count').textContent = count
         link.title = `Star Scint on GitHub, ${stars.toLocaleString('en-US')} ${stars === 1 ? 'star' : 'stars'}`
-        link.setAttribute('aria-label', `Star ${count} on GitHub`)
+        link.setAttribute('aria-label', link.title)
       }
     })
     .catch(() => {})

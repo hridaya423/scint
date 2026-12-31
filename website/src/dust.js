@@ -2,6 +2,8 @@ const dust = document.querySelector('.dust')
 const canvas = dust.querySelector('canvas')
 const ctx = canvas.getContext('2d')
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
+const glint = document.createElement('canvas')
+glint.className = 'glint'
 const dots = []
 let seed = 331
 function random() {
@@ -45,6 +47,17 @@ function paint() {
     ctx.globalAlpha = Math.min(1,a*1.15)
     ctx.fillRect(x,y,w+.6,w+.15)
   }
+  if (glint.isConnected) paintGlint()
+}
+
+function paintGlint() {
+  glint.width = canvas.width
+  glint.height = canvas.height
+  const light = glint.getContext('2d')
+  light.drawImage(canvas,0,0)
+  light.globalCompositeOperation = 'source-in'
+  light.fillStyle = '#ebfaff'
+  light.fillRect(0,0,glint.width,glint.height)
 }
 
 const observer = new IntersectionObserver(([entry]) => {
@@ -57,6 +70,10 @@ observer.observe(dust)
 
 dust.addEventListener('pointermove', event => {
   if (motion.matches || event.pointerType === 'touch') return
-  const {left,width} = dust.getBoundingClientRect()
-  dust.style.setProperty('--light', (event.clientX-left)/width*100+'%')
+  if (!glint.isConnected) {
+    paintGlint()
+    dust.append(glint)
+  }
+  const {left,top,width,height} = dust.getBoundingClientRect()
+  glint.style.maskPosition = `${event.clientX-left-width*.125}px ${event.clientY-top-height*.41}px`
 })

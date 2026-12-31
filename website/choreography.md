@@ -17,8 +17,8 @@ The opening follows the video clock. Both rabbits start together. When Scint fin
 | Header, [style.css](src/style.css#L96) | Support | 2.32 | 0.46 | Appear with the sky. | Links work as soon as they appear. |
 | Planet, [style.css](src/style.css#L98) | Decoration | 2.40 | 0.34 | Fade above the stationary nose. | Completes the i. |
 | [Rabbits](benchmarks/hares.js) | Lead | On entry or task change | 1.65 | Each bound follows distance along the track. | Cargo travels the fraction given by the Scint median divided by the Cargo median. |
-| Trails | Support | Together with rabbits | 1.65 | Light trails grow from the last stride. | Their length follows distance travelled. |
-| Finish line | Support | 1.65 | 0.34 | The blue gate flashes once. | Both rabbits freeze on contact. |
+| Trails | Support | Together with rabbits | 1.65 | The streaks follow the tail as the rabbit leans into the curve. | Their length follows distance travelled. |
+| Touchdown | Support | 1.65 | 0.34 | A few sparks fade over the endpoint. | Both rabbits freeze as Scint arrives. |
 | Fabric, [cloth.js](src/cloth.js#L60) | Lead | In view | Continuous | Folds and their shadows travel from pole to hem. | The printed mark follows the same surface. |
 
 ## What stays still

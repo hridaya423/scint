@@ -495,7 +495,7 @@ export async function createPlume(canvas, device, compressed, capture = false) {
   };
 
   return {
-    render(timeSeconds, throttle = 1, drift = 0, yaw = 0, unit = 0, spread = 1) {
+    render(timeSeconds, throttle = 1, drift = 0, yaw = 0, unit = 0, spread = 1, cloudTime = timeSeconds) {
       if (destroyed || !canvas.width || !canvas.height) return;
       const aspect = canvas.width / canvas.height;
       if (Math.abs(aspect / bakedAspect - 1) > 0.03) bake(aspect);
@@ -505,7 +505,7 @@ export async function createPlume(canvas, device, compressed, capture = false) {
       // outward motion separates the pixels of adjacent interleaved passes.
       const first=phase<0 || capture;
       const tile=first?1:w*h>190000?3:2;
-      if (phase<=0 || capture) epoch=timeSeconds % FLOW_PERIOD;
+      if (phase<=0 || capture) epoch=cloudTime % FLOW_PERIOD;
       const count=tile*tile;
       const index=Math.max(0,phase);
       const write=first?0:(head+1)%banks.length;

@@ -63,6 +63,21 @@ img { display: block; width: 100%; height: auto }
 .stage canvas { opacity:0 }
 .stage .live canvas { opacity:1 }
 .stage .live img { visibility:hidden }
+.exhaust .bank {display:none}
+@media (prefers-reduced-motion:no-preference) {
+  .exhaust:not(.live) .bank {
+    display:block;transform-origin:50% 95%;
+    mask-image:linear-gradient(to var(--side),transparent 54%,black 64%);
+    animation:billow 6s ease-in-out infinite alternate
+  }
+  .bank.left {--side:left}
+  .exhaust .bank.right {--side:right;animation-duration:7.5s;animation-delay:-2.4s}
+  @keyframes billow {
+    0% {transform:scale(1,1)}
+    55% {transform:scale(1.042,1.105)}
+    100% {transform:scale(1.08,1.055)}
+  }
+}
 .sun {
   z-index:4;
   bottom:calc(var(--bell) + var(--length) + .68 * var(--unit));
@@ -201,17 +216,18 @@ footer {overflow-anchor:none}
 .dust svg {mask-image:linear-gradient(black 50%,transparent)}
 .dust canvas {position:absolute;inset:0;height:100%;pointer-events:none}
 @media (hover:hover) and (prefers-reduced-motion:no-preference) {
-  .dust::after {
-    content:"";position:absolute;inset:0;pointer-events:none;mix-blend-mode:color-dodge;
-    background:radial-gradient(ellipse 14% 50% at var(--light,50%) 52%,#8aaeff,#457aff88 45%,transparent);
-    opacity:0;transition:opacity .22s ease-out
+  .dust .glint {
+    mask-image:radial-gradient(circle closest-side at center,black,transparent);
+    mask-size:25% 82%;mask-repeat:no-repeat;
+    opacity:0;transition:opacity .18s ease-out
   }
-  .dust:hover::after {opacity:1}
+  .dust:hover .glint {opacity:1}
 }
+@media (hover:none), (prefers-reduced-motion:reduce) { .dust .glint {display:none} }
 .dust:has(canvas[width]) svg {visibility:hidden}
 .foot-links {margin:0 var(--gutter);justify-content:space-between;font:400 clamp(15px,1.3cqw,21px)/1.35 Pixel,monospace;gap:1.4em}
 .foot-links .signature {margin-right:auto}
-nav .on-github,.star-count:empty,.foot-links .star-count {display:none}
+nav .star:has(.star-count:not(:empty)) span:first-of-type,nav .on-github,.star-count:empty,.foot-links .star-count {display:none}
 footer .signature { color: #b8b9bb }
 footer .signature svg { max-width: 86px }
 footer a { padding-block: .5em }
@@ -251,7 +267,7 @@ footer a { padding-block: .5em }
   #site-links[popover]{display:none;position:fixed;inset:max(74px,16cqw) 4cqw auto auto;width:210px;padding:10px 18px;border:1px solid var(--rule);border-radius:10px;margin:0;color:white;background:#0c111c;box-shadow:0 12px 40px #0009}
   #site-links[popover]:popover-open{display:grid}
   #site-links a{justify-content:flex-start;min-height:46px;font:400 17px Pixel,monospace}
-  #site-links .sponsor span,#site-links .star span:first-of-type{display:inline}
+  #site-links .sponsor span,#site-links .star:has(.star-count:empty) span:first-of-type{display:inline}
   .pitch{padding:5cqw 0}
   .hero h1{font-size:9.95cqw;line-height:1.04}
   h1 span{display:block}

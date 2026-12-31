@@ -15,6 +15,8 @@ npm run build:pages
 
 Open `qa/output/liftoff.html` for a self-contained local preview. The checks save screenshots in `qa/output`. The Pages build puts the public site in `dist`, with a separate 3D bundle and video.
 
+The hosted site fetches the star count from GitHub. To include a count in an offline preview, set `SCINT_STAR_COUNT` to the repository’s current star count before building.
+
 ## Work on the site
 
 - [Homepage](src/flight.html), [styles](src/style.css) and [flight controls](src/launch.js)
