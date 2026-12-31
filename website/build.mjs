@@ -22,8 +22,7 @@ for (let i = 0; i<395; i++) {
 }
 execFileSync(process.execPath,['art/planet.mjs'])
 const {commands,rounds} = linux
-const releaseCompiler = JSON.parse(text('../benchmarks/v0.1.0/linux.json')).compiler
-if (![releaseCompiler,linux.revision,linux.compiler].every(hash=>/^[0-9a-f]{40}$/.test(hash)))
+if (![linux.revision,linux.compiler].every(hash=>/^[0-9a-f]{40}$/.test(hash)))
   throw new Error('Missing or invalid compiler or source hash')
 const ms = value => value.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
 function median(samples, count=rounds){
@@ -61,7 +60,7 @@ const source = text('src/flight.html')
   .replaceAll('{{support}}',support)
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
-  .replace('{{releaseHash}}',releaseCompiler.slice(0,8))
+  .replace('{{releaseHash}}',linux.compiler.slice(0,8))
   .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
 const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
 const hare=mark.match(/<path [^>]+\/>/)[0]
@@ -112,7 +111,7 @@ const story=timings(text('src/article.html'),check)
   .replace('{{pairRatio}}',(paired('stock')/paired('scint')).toFixed(2))
   .replace('{{editStock}}',Math.round(median(commands['edit-check'].ripgrep.stock)))
   .replace('{{editScint}}',Math.round(median(commands['edit-check'].ripgrep.scint)))
-  .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint main',check.scint,'#407eff'))
+  .replace('{{checks}}',bar('Rust 1.100.0',check.stock,'#a2adc3')+bar('Scint',check.scint,'#407eff'))
   .replace('{{samples}}',samples.stock.map((t,i)=>row(i+1,t,samples.scint[i])).join(''))
   .replace('</tbody>','</tbody><tfoot>'+row('Median',check.stock,check.scint)+'</tfoot>')
   .replace('{{repeatRuns}}',repeat.n).replace('{{repeatStock}}',repeat.t[1]).replace('{{repeatScint}}',repeat.t[0])

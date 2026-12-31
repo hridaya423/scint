@@ -144,13 +144,13 @@ export function results(median) {
     const runs = wsl.filter(r => r.task === task)
     const rows = [...new Set(runs.map(r => r.project))].map(label => {
       const time = tool => median(runs.filter(r => r.project === label && r.tool === tool).map(r => r[field]))
-      return {label, stock:time('stock'), scint:time('scint'), preview:time('v0.1.0')}
+      return {label, stock:time('stock'), scint:time('scint'), previous:time('v0.1.0')}
     })
     const speed = key => (1 + change(rows.map(r => r[key] / r.scint))).toFixed(2)
     const note = field === 'repeat' ? 'We timed a second run with no edits.' : 'Each run started with empty build caches.'
     panel('WSL 2', 'WSL 2 · ' + name, field === 'repeat' ? 'ms' : 's',
       `Ubuntu on an Intel Core i9-13900K with eight Cargo jobs, files on the Linux filesystem and Windows directories on PATH. ${note} We used all six tool orders and weighted the three projects equally. The host was shared.`,
-      rows, `On WSL 2, Scint main ran this command <strong>${speed('stock')}× as fast</strong> as stock Cargo and ${speed('preview')}× as fast as Scint v0.1.0 across three projects.`)
+      rows, `On WSL 2, Scint ran this command <strong>${speed('stock')}× as fast</strong> as stock Cargo and ${speed('previous')}× as fast as the 30 December build across three projects.`)
   }
   const sections = [...groups.entries()]
   const labels = {Programs:'Output', 'Build memory':'RAM', 'Forge comparison':'Forge', 'WSL 2':'WSL'}

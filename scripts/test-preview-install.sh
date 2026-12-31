@@ -71,6 +71,9 @@ if [[ -n "$original" ]]; then
         766cb3934c4c93617e383eb35b7c36e35746554d25f996b10582e8737f74697b)
             old="$old-cd621c13"
             previous=cd621c132e2c6936d172bdeb8889aa5137befcf0 ;;
+        70c43ba320480c8998943ae85c98d393309c5ddd66c06d3aa6ad103659341049)
+            old="$old-37763b0b"
+            previous=37763b0bf28a53a74f4a8a9ee4faaacd9944cd1e ;;
         *) echo "Unknown previous Scint archive" >&2; exit 1 ;;
     esac
     mkdir -p "$old"
@@ -91,7 +94,8 @@ else
     test ! -L "$link"
 fi
 sh <"$installer"
-check_driver 37763b0bf28a53a74f4a8a9ee4faaacd9944cd1e
+check_driver 8202312f30b96f4b462d8eabd5316867782fe1ea
+cargo "+$name" -vV | grep -Fx 'commit-hash: d703c373f7d6f1f088593454d28ccb11fb12708d'
 options=$(MIMALLOC_VERBOSE=1 rustc "+$name" -vV 2>&1)
 grep -F "option 'arena_max_object_size': 2048 KiB" <<<"$options"
 grep -F "option 'allow_thp': 2 " <<<"$options"

@@ -32,10 +32,10 @@ cargo +scint-0.1.0 check</pre>
     <p>After a one-line edit to ripgrep, a check took {{editStock}} ms with stock Rust and {{editScint}} ms with Scint. That’s the comparison to use if you run a check every time you save. The much shorter time above applies only to a check immediately after a build with no edits.</p>
     <p>To test invalidation, introduce a type error in a file the check covers. Verify both toolchains reject it, undo the edit, then rerun the checks. Keep stock Rust for production while Scint is in preview.</p>
     <h2 id="method">What we measured</h2>
-    <p>On 31 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran stock Rust, Scint v0.1.0 and Scint main in all six orders. We kept downloaded sources and started each build with an empty target and fresh caches. The table compares stock and main. The clock starts when we run the check.</p>
+    <p>On 31 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran stock Rust and the 30 and 31 December builds of Scint in all six orders. We kept downloaded sources and started each build with an empty target and fresh caches. The table compares stock Rust with the 31 December download. The clock starts when we run the check.</p>
     <table>
       <caption>Time to check after a build, in milliseconds</caption>
-      <thead><tr><th scope="col">Run</th><th scope="col">Rust 1.100.0</th><th scope="col">Scint main</th></tr></thead>
+      <thead><tr><th scope="col">Run</th><th scope="col">Rust 1.100.0</th><th scope="col">Scint</th></tr></thead>
       <tbody>{{samples}}</tbody>
     </table>
     <p>The first check after a build is a special case. In a separate trial, we ran <code>cargo check</code> twice without editing a file. Both toolchains could reuse the first check. Across {{repeatRuns}} runs each, the second check took {{repeatStock}}&nbsp;ms for stock Rust and {{repeatScint}}&nbsp;ms for Scint.</p>

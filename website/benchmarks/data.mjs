@@ -14,4 +14,4 @@ export const report = repo + '/tree/main/' + directory
 export const raw = 'https://raw.githubusercontent.com/hridaya423/scint/main/' + directory
 export const source = repo + '/commit/' + linux.revision
 export const revision = linux.revision.slice(0,7)
-export const measured = `<a href="${source}">Scint main (${revision})</a>`
+export const measured = `<a href="${source}">Scint v0.1.0 (${revision})</a>`

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import {readFileSync, writeFileSync, copyFileSync} from 'node:fs'
 import {linux, forge, programs, measured, raw, report, revision} from './benchmarks/data.mjs'
 
@@ -129,11 +130,12 @@ export function publishSearch(median,ram,coldRatio,pages) {
 ## Guides
 
 `
-  const benchmark = `The download is v0.1.0. Benchmarks use main at ${revision}. Across nine Linux projects, clean release builds ran ${coldRatio}× as fast as stock Rust 1.100.0.`
+  const installerHash = createHash('sha256').update(readFileSync('../scripts/install-preview.sh')).digest('hex')
+  const benchmark = `Scint v0.1.0 ships the build we measured at ${revision}. Across nine Linux projects, clean release builds ran ${coldRatio}× as fast as stock Rust 1.100.0.`
   const full = ['# Scint Rust toolchain',benchmark,'Website: '+origin+'/\nSource: '+repo+'\nLicense and credits: '+repo+'/blob/main/NOTICE',
     ...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
-    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "ded84f702c66383a9a1f324b9337525c6589961aee20912de5237275ebff3f8a  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
-    'The compiler should report a commit-hash starting with 37763b0b. If rustup cannot find Scint, run rustup toolchain list and check that scint-0.1.0 appears. Use the same shell and user account you installed it with.',
+    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "'+installerHash+'  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
+    'To update an earlier v0.1.0 installation, rerun the installer. The compiler should report a commit-hash starting with '+linux.compiler.slice(0,8)+'. If rustup cannot find Scint, run rustup toolchain list and check that scint-0.1.0 appears. Use the same shell and user account you installed it with.',
     'The first check creates Cargo.lock. The sample library has one unit test. Look for “1 passed” and then a successful release build. This example builds a library, so there is no executable to launch.',
     'The installer verifies the archive and its files. To verify the archive yourself, download it and its .sha256 file from '+repo+'/releases/tag/v0.1.0 and run the following command in that directory.',
     '    sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256']
@@ -149,7 +151,7 @@ export function publishSearch(median,ram,coldRatio,pages) {
     if (path==='/cargo-build-memory') {
       const file = raw+'/memory.jsonl'
       graph.push({'@type':'Dataset',name:'Cargo build memory on nine Rust projects',url,
-        description:`Peak proportional set size for 288 cold release builds and 108 separate build timings on Debian 13. Rust 1.100.0, Scint v0.1.0 and Scint main at ${revision} with two allocator settings.`,
+        description:`Peak proportional set size for 288 cold release builds and 108 separate build timings on Debian 13. Rust 1.100.0, the 30 December Scint build and the 31 December build at ${revision} with two allocator settings.`,
         creator:publisher,isAccessibleForFree:true,variableMeasured:['Peak process group PSS (KiB)','Build time (ns)'],
         distribution:{'@type':'DataDownload',contentUrl:file,encodingFormat:'JSON Lines'}})
     }

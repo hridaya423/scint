@@ -1,11 +1,10 @@
 import { open } from './gpu.mjs'
 import { pathToFileURL } from 'node:url'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import {linux, programs, memory, wsl} from '../benchmarks/data.mjs'
 import assert from 'node:assert/strict'
 
 const {commands,compiler} = linux
-const download = JSON.parse(await readFile('../benchmarks/v0.1.0/linux.json','utf8'))
 const traces=memory.filter(sample=>sample.group_kib!=null)
 const timings=memory.filter(sample=>sample.group_kib==null)
 const median=(times,n=6)=>{
@@ -224,7 +223,7 @@ try {
     assert.equal(await menu.getAttribute('aria-expanded'),'false')
   }
   assert.ok((await page.locator('#result-0 .method').textContent()).includes(compiler.slice(0,8)))
-  assert.equal(await page.locator('.instructions').getByText(download.compiler.slice(0,8),{exact:true}).count(),1)
+  assert.equal(await page.locator('.instructions').getByText(compiler.slice(0,8),{exact:true}).count(),1)
   const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3,3,3,3,3,3]
   assert.equal(await picker.locator('[value]').count(),rowCounts.length)
   await menu.click()

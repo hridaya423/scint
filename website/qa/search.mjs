@@ -46,7 +46,9 @@ assert.equal(titles.size,urls.length)
 const folder = '../benchmarks/2026-12-31/'
 const forge = JSON.parse(readFileSync(folder+'forge.json','utf8'))
 const source = JSON.parse(readFileSync(folder+'linux.json','utf8'))
-const download = JSON.parse(readFileSync('../benchmarks/v0.1.0/linux.json','utf8'))
+const script = readFileSync('../scripts/install-preview.sh','utf8')
+assert.ok(script.includes(`digest='${source.archive_sha256}'`))
+assert.ok(script.includes('build='+source.compiler.slice(0,8)))
 const comparison = read('scint-vs-forge.html')
 for (const tool of ['stock','scint','forge']) {
   assert.ok(comparison.includes((middle(forge.builds.clean[tool])/1000).toFixed(3)))
@@ -63,9 +65,10 @@ for (const file of ['index.html','how-it-works.html','faster-rust-builds.html','
 const home = read('index.html')
 assert.ok(home.includes('/commit/'+source.revision))
 assert.ok(home.includes('/tree/main/benchmarks/2026-12-31'))
-assert.ok(home.includes('download starts with <code>'+download.compiler.slice(0,8)+'</code>'))
+assert.ok(home.includes('download starts with <code>'+source.compiler.slice(0,8)+'</code>'))
 assert.ok(home.includes('uses compiler '+source.compiler.slice(0,8)))
-assert.notEqual(source.compiler,download.compiler)
+assert.ok(guide.includes('commit-hash starting with '+source.compiler.slice(0,8)))
+assert.ok(home.includes('Rerun the installer to update'))
 assert.ok(home.includes('data-mobile-src="launch/intro.mp4"'))
 assert.ok(home.includes('data-desktop-src="launch/liftoff.mp4"'))
 for(const file of ['vehicle/rocket.webp','art/planet.webp','art/vapor-wide.webp']) {

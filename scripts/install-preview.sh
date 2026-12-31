@@ -11,11 +11,12 @@ set -eu
     name=scint-$version
     package="scint-$version-x86_64-unknown-linux-gnu.tar.gz"
     url="https://github.com/hridaya423/scint/releases/download/v$version/$package"
-    digest='70c43ba320480c8998943ae85c98d393309c5ddd66c06d3aa6ad103659341049'
-    manifest='e749706b7c765a473c30909c2a3d4c68c11b7382cecb1f549b6554560a7f9ff5'
+    digest='4cce6cad50c397696a2d8d9e25c13cc738edd1ffee399292c77f25b1ef0357fe'
+    manifest='06e3d2586677e7ce95c1bd09a58ca0fda68f49ee9bfded9e23da7d0897007c9d'
+    build=8202312f
     root="${XDG_DATA_HOME:-"$HOME/.local/share"}/scint"
     old="$root/$version-x86_64-unknown-linux-gnu"
-    dest="$old-37763b0b"
+    dest="$old-$build"
     rustup_home=$(rustup show home)
     link="$rustup_home/toolchains/$name"
 
@@ -28,6 +29,7 @@ set -eu
         if [ -e "$link" ] || [ -L "$link" ]; then
             if [ -L "$link" ]; then
                 [ "$link" -ef "$dest/toolchain" ] && return
+                matches_install "$old-37763b0b" 'e749706b7c765a473c30909c2a3d4c68c11b7382cecb1f549b6554560a7f9ff5' && return
                 matches_install "$old-cd621c13" '00d16166d0babb098a0d6ea3e93ad1bdee560b8fd1900e19484f844602384a24' && return
                 matches_install "$old" '6647eee764a2360448aae98c3453aeae7f79bac3c3ebd26b102ce793117cc6b3' && return
             fi
@@ -65,5 +67,5 @@ set -eu
     if [ ! "$link" -ef "$dest/toolchain" ]; then
         rustup toolchain link "$name" "$dest/toolchain"
     fi
-    printf 'Scint v%s (37763b0b) is ready. Try cargo +%s check in a Rust project.\n' "$version" "$name"
+    printf 'Scint v%s (%s) is ready. Try cargo +%s check in a Rust project.\n' "$version" "$build" "$name"
 )

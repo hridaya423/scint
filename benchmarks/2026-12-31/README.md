@@ -1,6 +1,6 @@
 # Scint benchmarks, 31 December 2026
 
-On nine Linux projects, a clean release build took **17.99 seconds with stock Rust and 6.69 seconds with [Scint main](https://github.com/hridaya423/scint/commit/93dfcfe616d129b0f137fa79da1f52ed69f875a8)**. On the same machines, the [v0.1.0 download](https://github.com/hridaya423/scint/releases/tag/v0.1.0) took 6.67 seconds. On [WSL 2](#wsl-2), main ran clean release builds 2.62× as fast as v0.1.0 across three projects.
+On nine Linux projects, a clean release build took **17.99 seconds with stock Rust and 6.69 seconds with the [31 December download](https://github.com/hridaya423/scint/releases/tag/v0.1.0)**. The [30 December build](../v0.1.0) took 6.67 seconds on the same machines. On [WSL 2](#wsl-2), the 31 December build ran clean release builds 2.62× as fast as its predecessor across three projects.
 
 We timed the whole toolchain. This revision includes changes to Cargo, the compiler and the linker. The build numbers cannot tell us how much time any one change saved. The [interactive charts](https://tryscint.dev/#results) let you pick a project and task.
 
@@ -16,15 +16,23 @@ From the repository root, run `python3 benchmarks/2026-12-31/verify.py` with Pyt
 | Programs | [programs.csv](programs.csv) · [programs.json](programs.json) | Launch order, CPU, timings, output hashes and intervals. |
 | Forge | [forge.json](forge.json) | Separate ripgrep experiment, including both builds and searches. |
 
-In these files, `stock` is Rust 1.100.0, `v0.1.0` is the published preview and `scint` is the build from `93dfcfe`. The latter reports `8202312f` for rustc and `d703c373` for Cargo. Tool revisions and the Scint repository revision are different identifiers.
+Both downloads used the name v0.1.0. We kept the labels from the experiment in the raw files.
+
+| Raw label | Build |
+|:--|:--|
+| `stock` | Rust 1.100.0 |
+| `v0.1.0` | 30 December preview, rustc `37763b0b` |
+| `scint` | [31 December preview](https://github.com/hridaya423/scint/commit/93dfcfe616d129b0f137fa79da1f52ed69f875a8), rustc `8202312f` and Cargo `d703c373` |
+
+The current archive has SHA-256 `4cce6cad50c397696a2d8d9e25c13cc738edd1ffee399292c77f25b1ef0357fe`.
 
 ## Linux
 
 We ran `cargo +<toolchain> … --frozen -j8` on x86-64 Debian 13 VMs with eight AMD EPYC vCPUs each. The timer includes the rustup proxy and ends when Cargo exits. We used [pinned commits and lockfiles](../v0.1.0/projects.json) with sources already downloaded. Clean runs got fresh targets, homes and build caches. Repeat commands and edits reused their own preceding build.
 
-For each task we ran all six orders of the three toolchains. We took each project's median time for each tool, then the geometric mean across projects. The last column divides the stock time by the main time. All times in the table are milliseconds.
+For each task we ran all six orders of the three toolchains. We took each project's median time for each tool, then the geometric mean across projects. The last column divides the stock time by the 31 December time. All times in the table are milliseconds.
 
-| Task | Projects | Rust 1.100.0 | v0.1.0 | Main | vs stock |
+| Task | Projects | Rust 1.100.0 | 30 Dec | 31 Dec | vs stock |
 |:--|--:|--:|--:|--:|--:|
 | Clean release | 9 | 17,993.43 | 6,665.80 | 6,689.74 | 2.69× |
 | Release before warmup | 9 | 18,917.18 | 7,525.42 | 7,461.36 | 2.54× |
@@ -41,18 +49,18 @@ For each task we ran all six orders of the three toolchains. We took each projec
 
 The release series started with six rounds before warmup. We then ran one warmup per project and tool (`turn = -1`), discarded those 27 warmup times and measured six more rounds with fresh targets. The CSV includes all 1,152 timed commands plus those warmups. We kept slow runs. Linux recorded no swap activity during timed commands.
 
-- **Release builds.** Main beat stock in all 54 measured comparisons after warmup. Main and v0.1.0 differed by 0.36% in aggregate here. Host load varied. Median CPU steal during release runs was 17.3% for main and 16.8% for v0.1.0. The [original preview measurements](../v0.1.0) ran on different VMs, so use the v0.1.0 column above for comparisons.
+- **Release builds.** The 31 December build beat stock in all 54 measured comparisons after warmup. The two Scint builds differed by 0.36% in aggregate here. Host load varied. Median CPU steal during release runs was 17.3% for the 31 December build and 16.8% for the 30 December build. The [original preview measurements](../v0.1.0) ran on different VMs, so use the 30 Dec column above for comparisons.
 - **Edits and reuse.** We inserted `std::hint::black_box(283usize);` in ripgrep’s `main` for the two edit measurements. In a separate sequence we timed a dev build (`before-check`), then ran `cargo check` with no edits. Scint reused work from the build. A clean check measures a different workload.
 - **Tests.** We used ripgrep (504 tests) and hyperfine (132). The six first and six repeat runs gave 7,632 passes per toolchain. The compile-only row uses `cargo test --no-run`.
-- **Outputs.** We checked for the expected libraries in bstr and pest, ran a search in ripgrep and compared help output for the other binaries. The seven release executables were 18.0% larger overall with main. File size includes more than executable code.
+- **Outputs.** We checked for the expected libraries in bstr and pest, ran a search in ripgrep and compared help output for the other binaries. The seven release executables were 18.0% larger overall with the 31 December build. File size includes more than executable code.
 
 ## WSL 2
 
 We ran 468 Cargo commands on Ubuntu under WSL 2 on an Intel Core i9-13900K. We used eight jobs, kept the projects on the Linux filesystem and left Windows directories on `PATH`. We used the same ripgrep and Just revisions as on Linux. For [hexyl](https://github.com/sharkdp/hexyl/tree/abc20a380c8c2d9d76c1976222725d3211cef809) we used line tables for dev builds and disabled dependency debug information. Only hexyl ran tests here.
 
-Times are in milliseconds, with the same six tool orders and equal project weighting as above. Clean release builds ran **2.62× as fast as v0.1.0** on this host. The host and project mix differ from the Linux VM experiment.
+Times are in milliseconds, with the same six tool orders and equal project weighting as above. Clean release builds ran **2.62× as fast as the 30 December build** on this host. The host and project mix differ from the Linux VM experiment.
 
-| Task | Rust 1.100.0 | v0.1.0 | Main | vs stock |
+| Task | Rust 1.100.0 | 30 Dec | 31 Dec | vs stock |
 |:--|--:|--:|--:|--:|
 | Clean release | 18,939.31 | 13,805.59 | 5,276.41 | 3.59× |
 | Clean dev | 7,913.17 | 13,472.91 | 4,027.63 | 1.96× |
@@ -71,7 +79,7 @@ All 54 deliberate type errors produced `E0308`. Every check after restoring the 
 
 During each release build we summed the proportional set size (PSS) of Cargo and its process group, then kept the highest sum. PSS divides shared pages among processes. We read `/proc/*/smaps_rollup`, waited 30 ms and sampled again. Brief peaks can fall between scans. Each entry is a median of eight peaks in MiB. We balanced the order so each configuration ran twice in each position.
 
-| Project | Rust 1.100.0 | v0.1.0 | Main | Main with THP off |
+| Project | Rust 1.100.0 | 30 Dec | 31 Dec | 31 Dec with THP off |
 |:--|--:|--:|--:|--:|
 | bstr | 333.6 | 344.5 | 364.0 | 274.1 |
 | dufs | 1,467.0 | 1,162.8 | 1,051.6 | 975.9 |
@@ -83,7 +91,7 @@ During each release build we summed the proportional set size (PSS) of Cargo and
 | StyLua | 1,193.7 | 1,109.6 | 1,019.3 | 855.0 |
 | tokei | 1,048.5 | 1,104.4 | 1,033.8 | 950.7 |
 
-Main used **3.4% less peak memory** than stock across the whole build. Linux also reports the largest resident set of any one process (`peak_kib` in the command CSV). That rose 15.9%. A single process can use more memory even when fewer processes overlap.
+The 31 December build used **3.4% less peak memory** than stock across the whole build. Linux also reports the largest resident set of any one process (`peak_kib` in the command CSV). That rose 15.9%. A single process can use more memory even when fewer processes overlap.
 
 The default keeps transparent huge pages (THP) enabled and bypasses mimalloc’s arenas for allocations larger than 2 MiB. With `MIMALLOC_ALLOW_THP=0`, peak PSS fell to 15.1% below stock. We timed the two settings separately without memory sampling. Disabling THP added 7.2% to build time. The `.text` hashes matched across settings for all seven executables.
 
@@ -93,7 +101,7 @@ We built four applications and timed ten tasks, including process startup. Each 
 
 The table shows geometric means in milliseconds. A positive change means the program took longer. Overall time changed by **−0.39%** against stock, with a 95% interval from **−0.97% to +0.18%**. Five tasks ran measurably slower, two faster and three had intervals spanning zero.
 
-| Task | Rust 1.100.0 | Main | Time change | 95% interval |
+| Task | Rust 1.100.0 | 31 Dec | Time change | 95% interval |
 |:--|--:|--:|--:|--:|
 | ripgrep · literal | 29.17 | 32.29 | +10.69% | +8.75% to +12.60% |
 | ripgrep · alternation | 41.82 | 38.48 | −7.97% | −8.88% to −7.09% |
@@ -106,13 +114,13 @@ The table shows geometric means in milliseconds. A positive change means the pro
 | StyLua · format | 22.36 | 22.76 | +1.79% | −0.04% to +3.76% |
 | Tokei · count | 4.91 | 5.15 | +4.92% | +1.38% to +8.54% |
 
-We used the [same tasks and inputs as the preview](../v0.1.0#running-the-programs). We resampled paired log ratios 5,000 times, keeping both copies and tasks from the same application together within each CPU. Each interval describes repeated launches on this host. We made no adjustment for multiple comparisons.
+We used the [same tasks and inputs as on 30 December](../v0.1.0#running-the-programs). We resampled paired log ratios 5,000 times, keeping both copies and tasks from the same application together within each CPU. Each interval describes repeated launches on this host. We made no adjustment for multiple comparisons.
 
 ## Forge
 
 This separate comparison used [ripgrep 15.1.0](https://github.com/BurntSushi/ripgrep/tree/af60c2de9d85e7f3d81c78601669468cf02dabab) in Debian 13 on WSL 2 with a RAM filesystem and eight pinned logical CPUs. We built [Forge 0.3.0](https://github.com/0xtlt/forge/tree/8c138bdd015732478a8384ad46eb0735d962d50d) locally and disabled LLVM fallback. `forge doctor` reported a missing build marker but loaded the plugin. Every clean Forge build compiled 41 units and restored zero.
 
-| Median time, ms | Rust 1.100.0 | Forge | Main |
+| Median time, ms | Rust 1.100.0 | Forge | 31 Dec |
 |:--|--:|--:|--:|
 | Clean release | 7,198.13 | 4,578.77 | 2,659.54 |
 | Unchanged | 23.34 | 23.53 | 16.24 |
@@ -126,16 +134,35 @@ We ran 72 build commands, six per tool and scenario. We ran the binaries from al
 
 ## Repeat the Linux builds
 
-Install Rust 1.100.0 and Scint v0.1.0, then link a [standalone compiler](../../codegen/README.md#standalone-linux-compiler) from the measured source as `scint-new` in rustup. Use [the same fixture setup](../v0.1.0#try-it-locally) for ripgrep and run the following from the repository root with the fixture in `fixtures/ripgrep`. The patch adjusts the preview runner to include the third toolchain in the memory experiment. It writes the runner to a temporary directory and leaves the original files alone.
+Install Rust 1.100.0 and the current v0.1.0 download. Follow [the fixture setup](../v0.1.0#try-it-locally) for ripgrep. From the repository root with the fixture in `fixtures/ripgrep`, run a two-way comparison against stock Rust.
+
+```sh
+python3 benchmarks/v0.1.0/builds.py release.jsonl --projects ripgrep --tasks release --warmup
+```
+
+To reproduce the three-way run, you also need the earlier compiler. The installer preserves it under the old data directory on upgrade. If you still have that directory, the following commands give the two builds separate names in an isolated rustup home. They leave your normal links alone. The [patch](builds.patch) recreates the runner used for the memory measurements.
 
 ```sh
 bench=$(mktemp -d)
-cp benchmarks/v0.1.0/projects.json "$bench/"
-patch -o "$bench/builds.py" benchmarks/v0.1.0/builds.py < benchmarks/2026-12-31/builds.patch
-python3 "$bench/builds.py" "$bench/release.jsonl" --projects ripgrep --tasks release --warmup \
-  --tools 1.100.0 scint-0.1.0 scint-new --rounds 6 -j8
-python3 "$bench/builds.py" "$bench/memory.jsonl" --projects ripgrep --memory sample --rounds 8 -j8
-python3 "$bench/builds.py" "$bench/time.jsonl" --projects ripgrep --memory time --rounds 6 -j8
+old="${XDG_DATA_HOME:-$HOME/.local/share}/scint/0.1.0-x86_64-unknown-linux-gnu-37763b0b/toolchain"
+stock=$(rustc +1.100.0 --print sysroot)
+current=$(rustc +scint-0.1.0 --print sysroot)
+(
+  set -e
+  export RUSTUP_HOME="$bench/rustup"
+  mkdir -p "$RUSTUP_HOME/toolchains"
+  ln -s "$stock" "$RUSTUP_HOME/toolchains/1.100.0-x86_64-unknown-linux-gnu"
+  rustup toolchain link scint-0.1.0 "$old"
+  rustup toolchain link scint-new "$current"
+  rustc +scint-0.1.0 -vV | grep '^commit-hash: 37763b0b'
+  rustc +scint-new -vV | grep '^commit-hash: 8202312f'
+  cp benchmarks/v0.1.0/projects.json "$bench/"
+  patch -o "$bench/builds.py" benchmarks/v0.1.0/builds.py < benchmarks/2026-12-31/builds.patch
+  python3 "$bench/builds.py" "$bench/release.jsonl" --projects ripgrep --tasks release --warmup \
+    --tools 1.100.0 scint-0.1.0 scint-new --rounds 6 -j8
+  python3 "$bench/builds.py" "$bench/memory.jsonl" --projects ripgrep --memory sample --rounds 8 -j8
+  python3 "$bench/builds.py" "$bench/time.jsonl" --projects ripgrep --memory time --rounds 6 -j8
+)
 ```
 
 For the other command series, use separate output files with `--tasks dev check` or `--tasks test-build test` and drop `--warmup`. The runner checks the Git revision and lockfile and times commands on a temporary copy. The memory runs use GNU `objcopy`. Machine load, filesystem and compiler build options all affect wall time.

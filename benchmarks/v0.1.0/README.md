@@ -1,12 +1,12 @@
-# Scint v0.1.0 benchmarks
+# Scint v0.1.0 benchmarks, 30 December 2026
 
-On 30 December 2026 we timed [Scint v0.1.0](https://github.com/hridaya423/scint/releases/tag/v0.1.0) and Rust 1.100.0 on x86-64 Linux. The [interactive tables](https://tryscint.dev/#results) cover builds, checks, tests, the size of the binaries and how they ran. The [Forge experiment](#forge) used a different host and a different ripgrep revision.
+These are the results for the 30 December preview. The [v0.1.0 download](https://github.com/hridaya423/scint/releases/tag/v0.1.0) now ships the [31 December build](../2026-12-31). The [interactive tables](https://tryscint.dev/#results) show the newer build.
 
-We used the [Linux archive](https://github.com/hridaya423/scint/releases/download/v0.1.0/scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz) with SHA-256 `70c43ba320480c8998943ae85c98d393309c5ddd66c06d3aa6ad103659341049`. On this build, `rustc +scint-0.1.0 -vV` reports `37763b0bf28a53a74f4a8a9ee4faaacd9944cd1e` on its `commit-hash` line.
+The 30 December archive had SHA-256 `70c43ba320480c8998943ae85c98d393309c5ddd66c06d3aa6ad103659341049`. Its `rustc +scint-0.1.0 -vV` reported `37763b0bf28a53a74f4a8a9ee4faaacd9944cd1e` on the `commit-hash` line. The [Forge experiment](#forge) used a different host and a different ripgrep revision.
 
 ## Check the numbers
 
-From this directory, run `python3 verify.py`. It checks the recorded times, test counts, build order, output hashes from the build probes and the figures used by the site. You only need the Python standard library.
+From this directory, run `python3 verify.py`. It checks the recorded times, test counts, build order, output hashes from the build probes and the figures in this report. You only need the Python standard library.
 
 | Files | Contents |
 |:--|:--|
@@ -66,7 +66,7 @@ We timed both Scint configurations on a second VM of the same size with the samp
 
 ## Try it locally
 
-Install both toolchains first. From this directory, use a fresh scratch directory for the source checkout. The [runner](builds.py) checks the commit and lockfile, works on a temporary copy, and refuses to overwrite an output file.
+The commands below use whichever build is linked as `scint-0.1.0`. To repeat the original comparison, check that the compiler hash matches the 30 December build above. From this directory, use a fresh scratch directory for the source checkout. The [runner](builds.py) checks the commit and lockfile, works on a temporary copy, and refuses to overwrite an output file.
 
 ```sh
 mkdir -p fixtures

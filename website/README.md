@@ -1,6 +1,6 @@
 # The Scint website
 
-[tryscint.dev](https://tryscint.dev/) runs from this directory. The race, tables and guides use the [31 December measurements](../benchmarks/2026-12-31) of Scint main. The installer still points to [v0.1.0](../benchmarks/v0.1.0) and uses that release’s compiler hash.
+[tryscint.dev](https://tryscint.dev/) runs from this directory. The race, tables and guides use the [31 December measurements](../benchmarks/2026-12-31) of the v0.1.0 download. The Pages checks compare the installer’s archive digest and compiler ID with those measurements.
 
 ## Build and check it
 
