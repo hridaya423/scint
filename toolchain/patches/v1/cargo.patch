@@ -19188,7 +19188,7 @@ index ee2b6601d3bcbcf4adc21aff99e603efe8717be9..e05830df26150dae16e0613c09878300
 +    }
 +}
 diff --git a/src/compiler/build_runner/mod.rs b/src/compiler/build_runner/mod.rs
-index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..26d03f0da82c713bbed43a47b26ecb8fab825937 100644
+index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..77ec6c4bfc8951f0afe03537962ccaeebd642daf 100644
 --- a/src/compiler/build_runner/mod.rs
 +++ b/src/compiler/build_runner/mod.rs
 @@ -1,36 +1,455 @@
@@ -22296,7 +22296,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..26d03f0da82c713bbed43a47b26ecb8f
                          self.bcx.gctx.shell().print_report(
                              &[Level::WARNING
                                  .secondary_title(format!(
-@@ -760,9 +3136,192 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -760,9 +3136,193 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          }
      }
  
@@ -22312,8 +22312,9 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..26d03f0da82c713bbed43a47b26ecb8f
 +        self.may_start_early(unit)
 +            && unit.mode == CompileMode::Build
 +            && unit.target.is_lib()
-+            && (!unit.requires_upstream_objects()
-+                || unit.target.kind().is_linked_rlib() && self.early_link(unit))
++            // A sibling cdylib or staticlib can fail after rustc has written the
++            // rlib. Its existence alone cannot confirm that the unit succeeded.
++            && !unit.requires_upstream_objects()
 +    }
 +
 +    /// Whether `unit` is linked and can be compiled before its libraries are complete.
@@ -22489,7 +22490,7 @@ index 4bf69f6585ea8d1f8e5cfdfb627076dd4b6a4454..26d03f0da82c713bbed43a47b26ecb8f
          // We're only a candidate for requiring an `rmeta` file if we
          // ourselves are building an rlib,
          !parent.requires_upstream_objects()
-@@ -816,3 +3375,132 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -816,3 +3376,132 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
          }
      }
  }
@@ -35731,7 +35732,7 @@ index b4856240e76ec02ab9cfcce5389d76bb58d9752e..01bcaf1edeb0d971a871e098f2b4c137
          // Note that this ignores the `parent_lto` because this isn't a
          // linkable crate type; this unit is not being embedded in the parent.
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
-index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227a41c622f 100644
+index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..06a8199f7084dd5eba5fa66fba15940d3b1e6916 100644
 --- a/src/compiler/mod.rs
 +++ b/src/compiler/mod.rs
 @@ -28,10 +28,19 @@
@@ -35825,7 +35826,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  use crate::compiler::future_incompat::FutureIncompatReport;
  use crate::compiler::locking::LockKey;
  use crate::compiler::timings::SectionTiming;
-@@ -110,20 +149,817 @@ use crate::util::OnceExt;
+@@ -110,20 +149,822 @@ use crate::util::OnceExt;
  use crate::util::errors::{CargoResult, VerboseError};
  use crate::util::interning::InternedString;
  use crate::util::machine_message::{self, Message};
@@ -35981,6 +35982,11 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
 +    if fingerprint::unit_can_use_early_cutoff(build_runner, unit)
 +        || fingerprint::unit_tracks_relink_inputs(build_runner, unit)
 +        || unit_checks_lto_freshness(build_runner, unit)
++        // A mixed library links during build, but qualifies for early cutoff
++        // during check. The checksum flag is part of rustc's incremental key.
++        || (unit.profile.incremental
++            && unit.target.kind().is_linked_rlib()
++            && unit_uses_ohm_shared_stages(build_runner, unit))
 +    {
 +        Ok(FingerprintMethod::Content)
 +    } else if build_runner.bcx.gctx.cli_unstable().checksum_freshness {
@@ -36645,7 +36651,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  
  /// A glorified callback for executing calls to rustc. Rather than calling rustc
  /// directly, we'll use an `Executor`, giving clients an opportunity to intercept
-@@ -151,6 +987,49 @@ pub trait Executor: Send + Sync + 'static {
+@@ -151,6 +992,49 @@ pub trait Executor: Send + Sync + 'static {
      fn force_rebuild(&self, _unit: &Unit) -> bool {
          false
      }
@@ -36695,7 +36701,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  }
  
  /// A `DefaultExecutor` calls rustc without doing anything else. It is Cargo's
-@@ -174,6 +1053,62 @@ impl Executor for DefaultExecutor {
+@@ -174,6 +1058,62 @@ impl Executor for DefaultExecutor {
      }
  }
  
@@ -36758,7 +36764,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  /// Builds up and enqueue a list of pending jobs onto the `job` queue.
  ///
  /// Starting from the `unit`, this function recursively calls itself to build
-@@ -195,7 +1130,7 @@ fn compile<'gctx>(
+@@ -195,7 +1135,7 @@ fn compile<'gctx>(
          return Ok(());
      }
  
@@ -36767,7 +36773,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          Some(build_runner.lock_manager.lock_shared(build_runner, unit)?)
      } else {
          None
-@@ -228,19 +1163,48 @@ fn compile<'gctx>(
+@@ -228,19 +1168,48 @@ fn compile<'gctx>(
  
          let job = if unit.mode.is_run_custom_build() {
              custom_build::prepare(build_runner, unit)?
@@ -36822,7 +36828,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              } else {
                  let output_options = OutputOptions::for_fresh(build_runner, unit);
                  let manifest = ManifestErrorContext::new(build_runner, unit);
-@@ -252,12 +1216,75 @@ fn compile<'gctx>(
+@@ -252,12 +1221,75 @@ fn compile<'gctx>(
                      output_options,
                  );
                  // Need to link targets on both the dirty and fresh.
@@ -36901,7 +36907,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              {
                  if let Some(lock) = lock {
                      // Here we unlock the current shared lock to avoid deadlocking with other cargo
-@@ -274,12 +1301,17 @@ fn compile<'gctx>(
+@@ -274,12 +1306,17 @@ fn compile<'gctx>(
  
              job
          };
@@ -36921,7 +36927,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          compile(build_runner, jobs, &dep.unit, exec, false)?;
      }
  
-@@ -307,38 +1339,996 @@ fn make_failed_scrape_diagnostic(
+@@ -307,38 +1344,996 @@ fn make_failed_scrape_diagnostic(
      )
  }
  
@@ -37927,7 +37933,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  
      let mut output_options = OutputOptions::for_dirty(build_runner, unit);
      let package_id = unit.pkg.package_id();
-@@ -346,18 +2336,68 @@ fn rustc(
+@@ -346,18 +2341,68 @@ fn rustc(
      let mode = unit.mode;
  
      exec.init(build_runner, unit);
@@ -37998,7 +38004,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      let artifact = unit.artifact;
      let sbom_files = build_runner.sbom_output_files(unit)?;
      let sbom = if !sbom_files.is_empty() {
-@@ -398,7 +2438,217 @@ fn rustc(
+@@ -398,7 +2443,217 @@ fn rustc(
          output_options.show_diagnostics = false;
      }
      let env_config = Arc::clone(build_runner.bcx.gctx.env_config()?);
@@ -38216,7 +38222,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          // Artifacts are in a different location than typical units,
          // hence we must assure the crate- and target-dependent
          // directory is present.
-@@ -406,6 +2656,74 @@ fn rustc(
+@@ -406,6 +2661,74 @@ fn rustc(
              paths::create_dir_all(&root)?;
          }
  
@@ -38291,7 +38297,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          // Only at runtime have we discovered what the extra -L and -l
          // arguments are for native libraries, so we process those here. We
          // also need to be sure to add any -L paths for our plugins to the
-@@ -413,8 +2731,35 @@ fn rustc(
+@@ -413,8 +2736,35 @@ fn rustc(
          // located somewhere in there.
          // Finally, if custom environment variables have been produced by
          // previous build scripts, we include them in the rustc invocation.
@@ -38327,7 +38333,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              add_native_deps(
                  &mut rustc,
                  &script_outputs,
-@@ -423,13 +2768,107 @@ fn rustc(
+@@ -423,13 +2773,107 @@ fn rustc(
                  &target,
                  current_id,
                  mode,
@@ -38436,7 +38442,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          for output in outputs.iter() {
              // If there is both an rmeta and rlib, rustc will prefer to use the
              // rlib, even if it is older. Therefore, we must delete the rlib to
-@@ -455,26 +2894,21 @@ fn rustc(
+@@ -455,26 +2899,21 @@ fn rustc(
              }
          }
  
@@ -38478,7 +38484,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  package_id,
                  &target,
                  mode,
-@@ -486,36 +2920,516 @@ fn rustc(
+@@ -486,36 +2925,516 @@ fn rustc(
                          package_id,
                          &manifest,
                          &target,
@@ -39019,7 +39025,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  
          if let Err(e) = result {
              if let Some(diagnostic) = failed_scrape_diagnostic {
-@@ -525,11 +3439,31 @@ fn rustc(
+@@ -525,11 +3444,31 @@ fn rustc(
              return Err(e);
          }
  
@@ -39052,7 +39058,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  &rustc_dep_info_loc,
                  &dep_info_loc,
                  &cwd,
-@@ -538,7 +3472,10 @@ fn rustc(
+@@ -538,7 +3477,10 @@ fn rustc(
                  &rustc,
                  // Do not track source files in the fingerprint for registry dependencies.
                  is_local,
@@ -39063,7 +39069,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              )
              .with_context(|| {
                  internal(format!(
-@@ -546,9 +3483,55 @@ fn rustc(
+@@ -546,9 +3488,55 @@ fn rustc(
                      rustc_dep_info_loc.display()
                  ))
              })?;
@@ -39120,7 +39126,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          }
  
          // This mtime shift for .rmeta is a workaround as rustc incremental build
-@@ -566,7 +3549,11 @@ fn rustc(
+@@ -566,7 +3554,11 @@ fn rustc(
          //    However the check is a no-op (input has no change), so stuck.
          if mode.is_check() {
              for output in outputs.iter() {
@@ -39133,7 +39139,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              }
          }
  
-@@ -583,6 +3570,7 @@ fn rustc(
+@@ -583,6 +3575,7 @@ fn rustc(
          target: &Target,
          current_id: PackageId,
          mode: CompileMode,
@@ -39141,7 +39147,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      ) -> CargoResult<()> {
          let mut library_paths = vec![];
  
-@@ -636,6 +3624,11 @@ fn rustc(
+@@ -636,6 +3629,11 @@ fn rustc(
                      && (key.0 == current_id || *lt == LinkArgTarget::Cdylib)
                  {
                      rustc.arg("-C").arg(format!("link-arg={}", arg));
@@ -39153,7 +39159,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  }
              }
          }
-@@ -643,6 +3636,17 @@ fn rustc(
+@@ -643,6 +3641,17 @@ fn rustc(
      }
  }
  
@@ -39171,7 +39177,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  fn verbose_if_simple_exit_code(err: Error) -> Error {
      // If a signal on unix (`code == None`) or an abnormal termination
      // on Windows (codes like `0xC0000409`), don't hide the error details.
-@@ -663,6 +3667,107 @@ fn prebuild_lock_exclusive(lock: LockKey) -> Work {
+@@ -663,6 +3672,107 @@ fn prebuild_lock_exclusive(lock: LockKey) -> Work {
      })
  }
  
@@ -39279,7 +39285,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  fn downgrade_lock_to_shared(lock: LockKey) -> Work {
      Work::new(move |state| {
          state.downgrade_to_shared(&lock)?;
-@@ -670,30 +3775,95 @@ fn downgrade_lock_to_shared(lock: LockKey) -> Work {
+@@ -670,30 +3780,95 @@ fn downgrade_lock_to_shared(lock: LockKey) -> Work {
      })
  }
  
@@ -39381,7 +39387,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          target.set_src_path(TargetSourcePath::Path(path));
      }
  
-@@ -719,7 +3889,6 @@ fn link_targets(
+@@ -719,7 +3894,6 @@ fn link_targets(
              if let Some(ref path) = output.export_path {
                  let export_dir = export_dir.as_ref().unwrap();
                  paths::create_dir_all(export_dir)?;
@@ -39389,7 +39395,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  paths::link_or_copy(src, path)?;
              }
          }
-@@ -736,7 +3905,7 @@ fn link_targets(
+@@ -736,7 +3910,7 @@ fn link_targets(
                      machine_message::ArtifactDebuginfo::Named("line-tables-only")
                  }
              };
@@ -39398,7 +39404,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  opt_level: profile.opt_level.as_str(),
                  debuginfo: Some(debuginfo),
                  debug_assertions: profile.debug_assertions,
-@@ -744,18 +3913,58 @@ fn link_targets(
+@@ -744,18 +3918,58 @@ fn link_targets(
                  test: unit_mode.is_any_test(),
              };
  
@@ -39462,7 +39468,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          }
          Ok(())
      }))
-@@ -788,9 +3997,15 @@ fn add_plugin_deps(
+@@ -788,9 +4002,15 @@ fn add_plugin_deps(
  }
  
  fn get_dynamic_search_path(path: &Path) -> &Path {
@@ -39480,7 +39486,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      }
  }
  
-@@ -799,7 +4014,10 @@ fn get_dynamic_search_path(path: &Path) -> &Path {
+@@ -799,7 +4019,10 @@ fn get_dynamic_search_path(path: &Path) -> &Path {
  // Strip off prefixes like "native=" or "framework=" and filter out directories
  // **not** inside our output directory since they are likely spurious and can cause
  // clashes with system shared libraries (issue #3366).
@@ -39492,7 +39498,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  where
      I: Iterator<Item = &'a PathBuf>,
  {
-@@ -820,6 +4038,31 @@ where
+@@ -820,6 +4043,31 @@ where
      search_path
  }
  
@@ -39524,7 +39530,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  /// Prepares flags and environments we can compute for a `rustc` invocation
  /// before the job queue starts compiling any unit.
  ///
-@@ -850,26 +4093,65 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -850,26 +4098,65 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      base.inherit_jobserver(&build_runner.jobserver);
      build_deps_args(&mut base, build_runner, unit)?;
      add_cap_lints(build_runner.bcx, unit, &mut base);
@@ -39606,7 +39612,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      }
  
      if is_primary {
-@@ -894,6 +4176,8 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -894,6 +4181,8 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      // `unused_dependencies` tracking
      base.arg("--force-warn=unused_crate_dependencies");
  
@@ -39615,7 +39621,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      Ok(base)
  }
  
-@@ -958,19 +4242,8 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -958,19 +4247,8 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
          arg.push(rustdoc_dep_info_loc(build_runner, unit));
          rustdoc.arg(arg);
  
@@ -39637,7 +39643,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          }
      } else if build_runner.bcx.gctx.cli_unstable().rustdoc_mergeable_info && !wants_json_output {
          // toolchain resources are written at the end, at the same time as merging
-@@ -1030,15 +4303,14 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -1030,15 +4308,14 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
  
      rustdoc::add_output_format(build_runner, &mut rustdoc)?;
  
@@ -39660,7 +39666,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      Ok(rustdoc)
  }
  
-@@ -1046,9 +4318,11 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
+@@ -1046,9 +4323,11 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
  #[tracing::instrument(skip_all)]
  fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<Work> {
      let mut rustdoc = prepare_rustdoc(build_runner, unit)?;
@@ -39672,7 +39678,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      let doc_dir = build_runner.files().output_dir(unit);
      // Create the documentation directory ahead of time as rustdoc currently has
      // a bug where concurrent invocations will race to create this directory if
-@@ -1058,13 +4332,19 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1058,13 +4337,19 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      let target_desc = unit.target.description_named();
      let name = unit.pkg.name();
      let build_script_outputs = Arc::clone(&build_runner.build_script_outputs);
@@ -39693,7 +39699,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      let pkg_root = unit.pkg.root().to_path_buf();
      let cwd = rustdoc
          .get_cwd()
-@@ -1113,6 +4393,28 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1113,6 +4398,28 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      }
  
      Ok(Work::new(move |state| {
@@ -39722,7 +39728,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          add_custom_flags(
              &mut rustdoc,
              &build_script_outputs.lock().unwrap(),
-@@ -1132,6 +4434,22 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1132,6 +4439,22 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
              }
          }
  
@@ -39745,7 +39751,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          if !is_json_output {
              let crate_dir = doc_dir.join(&crate_name);
              if crate_dir.exists() {
-@@ -1144,21 +4462,33 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1144,21 +4467,33 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
          state.running(&rustdoc);
          let timestamp = paths::set_invocation_time(&fingerprint_dir)?;
  
@@ -39793,7 +39799,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              .map_err(verbose_if_simple_exit_code)
              .with_context(|| format!("could not document `{}`", name));
  
-@@ -1180,7 +4510,9 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1180,7 +4515,9 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
                  &rustdoc,
                  // Should we track source file for doc gen?
                  is_local,
@@ -39803,7 +39809,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              )
              .with_context(|| {
                  internal(format_args!(
-@@ -1193,23 +4525,74 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1193,23 +4530,74 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
              paths::set_file_time_no_err(dep_info_loc, timestamp);
          }
  
@@ -39891,7 +39897,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  }
  
  enum CapLints {
-@@ -1283,14 +4666,10 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
+@@ -1283,14 +4671,10 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
      let mut json = String::from(
          "--json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent",
      );
@@ -39910,7 +39916,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      }
      if enable_timings {
          json.push_str(",timings");
-@@ -1298,11 +4677,32 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
+@@ -1298,11 +4682,32 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
      cmd.arg(json);
  
      let gctx = build_runner.bcx.gctx;
@@ -39944,7 +39950,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  /// Adds essential rustc flags and environment variables to the command to execute.
  fn build_base_args(
      build_runner: &BuildRunner<'_, '_>,
-@@ -1350,7 +4750,16 @@ fn build_base_args(
+@@ -1350,7 +4755,16 @@ fn build_base_args(
      }
  
      if unit.mode.is_check() {
@@ -39962,7 +39968,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      } else if !build_runner
          .bcx
          .target_data
-@@ -1368,7 +4777,9 @@ fn build_base_args(
+@@ -1368,7 +4782,9 @@ fn build_base_args(
          // files on disk.
          if unit.benefits_from_no_embed_metadata() {
              cmd.arg("--emit=dep-info,metadata,link");
@@ -39973,7 +39979,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          } else {
              cmd.arg("--emit=dep-info,link");
          }
-@@ -1376,7 +4787,9 @@ fn build_base_args(
+@@ -1376,7 +4792,9 @@ fn build_base_args(
          // If we don't use -Zembed-metadata=no, we emit .rmeta files only for rlib outputs.
          // This metadata may be used in this session for a pipelined compilation, or it may
          // be used in a future Cargo session as part of a pipelined compile.
@@ -39984,7 +39990,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              cmd.arg("--emit=dep-info,metadata,link");
          } else {
              cmd.arg("--emit=dep-info,link");
-@@ -1442,6 +4855,9 @@ fn build_base_args(
+@@ -1442,6 +4860,9 @@ fn build_base_args(
          // potentially a lot of --warn lint flags.
          Some(CapLints::Allow) => {}
      }
@@ -39994,7 +40000,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      cmd.args(&profile_rustflags);
  
      // `-C overflow-checks` is implied by the setting of `-C debug-assertions`,
-@@ -1482,6 +4898,9 @@ fn build_base_args(
+@@ -1482,6 +4903,9 @@ fn build_base_args(
          cmd.arg("--cfg").arg("test");
      }
  
@@ -40004,7 +40010,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      cmd.args(&features_args(unit));
      cmd.args(&check_cfg_args(unit));
  
-@@ -1493,6 +4912,7 @@ fn build_base_args(
+@@ -1493,6 +4917,7 @@ fn build_base_args(
              .arg(&format!("extra-filename=-{c_extra_filename}"));
      }
  
@@ -40012,7 +40018,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      if rpath {
          cmd.arg("-C").arg("rpath");
      }
-@@ -1505,7 +4925,7 @@ fn build_base_args(
+@@ -1505,7 +4930,7 @@ fn build_base_args(
      add_codegen_linker(cmd, build_runner, unit, bcx.gctx.target_applies_to_host()?);
  
      if incremental {
@@ -40021,7 +40027,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      }
  
      let pkg_hint_mostly_unused = match hints.mostly_unused {
-@@ -1543,8 +4963,61 @@ fn build_base_args(
+@@ -1543,8 +4968,61 @@ fn build_base_args(
      {
          cmd.arg("-Z").arg(format!("hint-msrv={version}"));
      }
@@ -40085,7 +40091,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  }
  
  /// All active features for the unit passed as `--cfg features=<feature-name>`.
-@@ -1688,8 +5161,7 @@ fn build_deps_args(
+@@ -1688,8 +5166,7 @@ fn build_deps_args(
          .pkg
          .manifest()
          .unstable_features()
@@ -40095,7 +40101,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  
      if is_multiple_build_scripts_enabled {
          for dep in deps {
-@@ -1760,14 +5232,25 @@ pub fn lib_search_paths(
+@@ -1760,14 +5237,25 @@ pub fn lib_search_paths(
  ) -> CargoResult<Vec<OsString>> {
      let mut lib_search_paths = Vec::new();
      if build_runner.bcx.gctx.cli_unstable().build_dir_new_layout {
@@ -40129,7 +40135,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      } else {
          let mut deps = OsString::from("dependency=");
          deps.push(build_runner.files().deps_dir(unit));
-@@ -1846,14 +5329,19 @@ fn dep_paths_for_args(unit: &Unit, build_runner: &BuildRunner<'_, '_>) -> Vec<Pa
+@@ -1846,14 +5334,19 @@ fn dep_paths_for_args(unit: &Unit, build_runner: &BuildRunner<'_, '_>) -> Vec<Pa
          .map(|u| build_runner.files().deps_dir(&u))
          .collect();
  
@@ -40157,7 +40163,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      paths.sort_unstable_by(|a, b| match (a.to_str(), b.to_str()) {
          (Some(a), Some(b)) => a.cmp(b),
          (Some(_), None) => std::cmp::Ordering::Less,
-@@ -1869,8 +5357,7 @@ fn is_public_dependency_enabled(build_runner: &BuildRunner<'_, '_>, unit: &Unit)
+@@ -1869,8 +5362,7 @@ fn is_public_dependency_enabled(build_runner: &BuildRunner<'_, '_>, unit: &Unit)
      unit.pkg
          .manifest()
          .unstable_features()
@@ -40167,7 +40173,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          || build_runner.bcx.gctx.cli_unstable().public_dependency
  }
  
-@@ -1926,7 +5413,10 @@ pub fn extern_args(
+@@ -1926,7 +5418,10 @@ pub fn extern_args(
  
          let outputs = build_runner.outputs(&dep.unit)?;
  
@@ -40179,7 +40185,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              // Example: rlib dependency for an rlib, rmeta is all that is required.
              let output = outputs
                  .iter()
-@@ -1991,12 +5481,7 @@ fn add_codegen_linker(
+@@ -1991,12 +5486,7 @@ fn add_codegen_linker(
  }
  
  /// Adds `-C incremental=<path>`.
@@ -40193,7 +40199,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      let mut arg = OsString::from("incremental=");
      arg.push(dir.as_os_str());
      cmd.arg("-C").arg(arg);
-@@ -2009,6 +5494,321 @@ fn envify(s: &str) -> String {
+@@ -2009,6 +5499,321 @@ fn envify(s: &str) -> String {
          .collect()
  }
  
@@ -40515,7 +40521,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  /// Configuration of the display of messages emitted by the compiler,
  /// e.g. diagnostics, warnings, errors, and message caching.
  struct OutputOptions {
-@@ -2036,8 +5836,6 @@ struct OutputOptions {
+@@ -2036,8 +5841,6 @@ struct OutputOptions {
  impl OutputOptions {
      fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let path = build_runner.files().message_cache_path(unit);
@@ -40524,7 +40530,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          let cache_cell = Some((path, OnceCell::new()));
  
          let show_diagnostics = true;
-@@ -2053,6 +5851,17 @@ impl OutputOptions {
+@@ -2053,6 +5856,17 @@ impl OutputOptions {
          }
      }
  
@@ -40542,7 +40548,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let cache_cell = None;
  
-@@ -2078,12 +5887,18 @@ impl OutputOptions {
+@@ -2078,12 +5892,18 @@ impl OutputOptions {
  /// contains a `Send`-able copy of the manifest information that we need for the
  /// enriched errors.
  struct ManifestErrorContext {
@@ -40564,7 +40570,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      /// A lookup for all the unambiguous renamings, mapping from the original package
      /// name to the renamed one.
      rename_table: HashMap<InternedString, InternedString>,
-@@ -2131,6 +5946,19 @@ fn on_stderr_line(
+@@ -2131,6 +5951,19 @@ fn on_stderr_line(
      Ok(())
  }
  
@@ -40584,7 +40590,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  /// Returns true if the line should be cached.
  fn on_stderr_line_inner(
      state: &JobState<'_, '_>,
-@@ -2150,6 +5978,12 @@ fn on_stderr_line_inner(
+@@ -2150,6 +5983,12 @@ fn on_stderr_line_inner(
          return Ok(true);
      }
  
@@ -40597,7 +40603,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      let mut compiler_message: Box<serde_json::value::RawValue> = match serde_json::from_str(line) {
          Ok(msg) => msg,
  
-@@ -2187,6 +6021,9 @@ fn on_stderr_line_inner(
+@@ -2187,6 +6026,9 @@ fn on_stderr_line_inner(
  
      // Returns `true` if the diagnostic was modified.
      let add_pub_in_priv_diagnostic = |diag: &mut String| -> bool {
@@ -40607,7 +40613,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          // We are parsing the compiler diagnostic here, as this information isn't
          // currently exposed elsewhere.
          // At the time of writing this comment, rustc emits two different
-@@ -2198,10 +6035,9 @@ fn on_stderr_line_inner(
+@@ -2198,10 +6040,9 @@ fn on_stderr_line_inner(
          static PRIV_DEP_REGEX: LazyLock<Regex> =
              LazyLock::new(|| Regex::new("from private dependency '([A-Za-z0-9-_]+)'").unwrap());
          if let Some(crate_name) = PRIV_DEP_REGEX.captures(diag).and_then(|m| m.get(1))
@@ -40620,7 +40626,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  .unwrap_or_else(|| manifest.path.clone())
                  .display()
                  .to_string();
-@@ -2210,13 +6046,13 @@ fn on_stderr_line_inner(
+@@ -2210,13 +6051,13 @@ fn on_stderr_line_inner(
                  crate_name.as_str()
              )))
              .element(
@@ -40636,7 +40642,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
                  .render(&report);
              diag.push_str(&rendered);
              diag.push('\n');
-@@ -2371,27 +6207,70 @@ fn on_stderr_line_inner(
+@@ -2371,27 +6212,70 @@ fn on_stderr_line_inner(
      struct ArtifactNotification<'a> {
          #[serde(borrow)]
          artifact: Cow<'a, str>,
@@ -40714,7 +40720,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          return Ok(true);
      }
  
-@@ -2439,6 +6318,18 @@ fn on_stderr_line_inner(
+@@ -2439,6 +6323,18 @@ fn on_stderr_line_inner(
  
  impl ManifestErrorContext {
      fn new(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> ManifestErrorContext {
@@ -40733,7 +40739,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
          let mut duplicates = HashSet::default();
          let mut rename_table = HashMap::default();
  
-@@ -2459,10 +6350,9 @@ impl ManifestErrorContext {
+@@ -2459,10 +6355,9 @@ impl ManifestErrorContext {
          }
  
          let bcx = build_runner.bcx;
@@ -40747,7 +40753,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              requested_kinds: bcx.target_data.requested_kinds().to_owned(),
              host_name: bcx.rustc().host,
              rename_table,
-@@ -2479,7 +6369,7 @@ impl ManifestErrorContext {
+@@ -2479,7 +6374,7 @@ impl ManifestErrorContext {
                  .err_width()
                  .diagnostic_terminal_width()
                  .unwrap_or(cargo_util_terminal::report::renderer::DEFAULT_TERM_WIDTH),
@@ -40756,7 +40762,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
      }
  
      fn requested_target_names(&self) -> impl Iterator<Item = &str> {
-@@ -2503,11 +6393,8 @@ impl ManifestErrorContext {
+@@ -2503,11 +6398,8 @@ impl ManifestErrorContext {
      /// baz = { path = "../bar", package = "bar" }
      /// ```
      fn find_crate_span(&self, unrenamed: &str) -> Option<Range<usize>> {
@@ -40769,7 +40775,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  
          if let Some((k, v)) = get_key_value(&spans, &["dependencies", orig_name]) {
              // We make some effort to find the unrenamed text: in
-@@ -2530,7 +6417,6 @@ impl ManifestErrorContext {
+@@ -2530,7 +6422,6 @@ impl ManifestErrorContext {
          // [target.'cfg(something)'.dependencies]. We filter out target tables
          // that don't match a requested target or a requested cfg.
          if let Some(target) = spans
@@ -40777,7 +40783,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
              .as_ref()
              .get("target")
              .and_then(|t| t.as_ref().as_table())
-@@ -2585,36 +6471,47 @@ fn replay_output_cache(
+@@ -2585,36 +6476,47 @@ fn replay_output_cache(
  ) -> Work {
      let target = target.clone();
      Work::new(move |state| {
@@ -40852,7 +40858,7 @@ index a2e6f37862bae8a7e966a7ce895b5e9c3e0cbbc7..60f11ec76726f6a1a989e8ca3872f227
  /// Provides a package name with descriptive target information,
  /// e.g., '`foo` (bin "bar" test)', '`foo` (lib doctest)'.
  fn descriptive_pkg_name(name: &str, target: &Target, mode: &CompileMode) -> String {
-@@ -2659,9 +6556,475 @@ fn scrape_output_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoR
+@@ -2659,9 +6561,475 @@ fn scrape_output_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoR
          .map(|outputs| outputs[0].path.clone())
  }
  

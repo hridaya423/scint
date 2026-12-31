@@ -56,6 +56,17 @@ def exercise(root, tc, kind, host, candidate):
     if candidate and not host:
         assert all(e["fresh"] for e in checked if e["reason"] == "compiler-artifact"), (tc, kind, shape)
     assert artifacts(run("check")) == shape
+    if not host:
+        write("dep/src/lib.rs", "pub fn value() -> u8 { leaf::VALUE + 1 }")
+        run("check")
+        if candidate:
+            # Looking in a single session avoids counting an abandoned build.
+            checkpoints = (root / "target/debug/incremental").glob("**/dep-*/s-*/ohm-check-query-cache.bin")
+            assert any(p.with_name("ohm-build-query-cache.bin").exists() for p in checkpoints), (tc, kind)
+        write("src/main.rs", "fn main(){ assert_eq!(dep::value(), 14); }")
+        run("run")
+        write("dep/src/lib.rs", "pub fn value() -> u8 { leaf::VALUE }")
+        write("src/main.rs", "fn main(){ assert_eq!(dep::value(), 13); }")
     write("leaf/src/lib.rs", 'pub const VALUE: &str = "broken";')
     failed = run("check", error=True)
     errors = [m["message"]["code"]["code"] for m in failed
