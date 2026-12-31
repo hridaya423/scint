@@ -3,12 +3,20 @@
 # usage: test-metadata-start.sh TOOLCHAIN   (Linux; about half a minute)
 set -euo pipefail
 export RUSTUP_TOOLCHAIN=${1:?rustup toolchain} SCINT_SHARED_CACHE=0 SCINT_TARGET_SEED=0 CARGO_TERM_COLOR=never
+# Enable the interface pipeline even on runners with fewer than 16 cores.
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-16}
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT; cd "$root"
 mkdir -p src m/src slow/src mid/src
 for p in m slow mid; do printf '[package]\nname="%s"\nversion="0.1.0"\nedition="2024"\n' "$p" >"$p/Cargo.toml"; done
 printf '[lib]\nproc-macro=true\n' >>m/Cargo.toml
 printf '[dependencies]\nslow={path="../slow"}\n' >>mid/Cargo.toml
 printf '[package]\nname="user"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nm={path="m"}\nmid={path="mid"}\n' >Cargo.toml
+cat >>Cargo.toml <<'TOML'
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+TOML
 cat >m/src/lib.rs <<'RS'
 #[proc_macro]
 pub fn read(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -19,7 +27,7 @@ RS
 echo 'pub const SEEN: usize = m::read!();' >src/lib.rs
 echo 'pub fn mid() -> usize { slow::f1(String::new()) }' >mid/src/lib.rs
 # Code generation continues long after the metadata.
-awk 'BEGIN { for (i=0; i<9000; i++) print "pub fn f" i "(s: String) -> usize { s.len() + " i " }" }' >slow/src/lib.rs
+awk 'BEGIN { for (i=0; i<18500; i++) print "pub fn f" i "(s: String) -> usize { s.len() + " i " }" }' >slow/src/lib.rs
 cat >slow/build.rs <<'RS'
 fn main() {
     println!("cargo:rerun-if-changed=input");

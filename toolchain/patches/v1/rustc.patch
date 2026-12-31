@@ -50143,7 +50143,7 @@ index 4a6c23a10c3af3203f5158e38e7c3394a4990d1b..86e09952b3ff2b02598889d4fbe95301
      }
  
 diff --git a/compiler/rustc_metadata/src/fs.rs b/compiler/rustc_metadata/src/fs.rs
-index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770d640306c 100644
+index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..e8c7f3d158a0fa9e32c103a77d2ff748849b3c7a 100644
 --- a/compiler/rustc_metadata/src/fs.rs
 +++ b/compiler/rustc_metadata/src/fs.rs
 @@ -1,6 +1,10 @@
@@ -50157,7 +50157,7 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
  use rustc_data_structures::temp_dir::MaybeTempDir;
  use rustc_fs_util::TempDirBuilder;
  use rustc_middle::ty::TyCtxt;
-@@ -14,11 +18,76 @@
+@@ -14,11 +18,79 @@
      BinaryOutputToTty, FailedCopyToStdout, FailedCreateEncodedMetadata, FailedCreateFile,
      FailedCreateTempdir, FailedWriteError,
  };
@@ -50226,6 +50226,9 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
 +    if lock.lock().is_err() || non_durable_rename(&file, path).is_err() {
 +        return false;
 +    }
++    if let Ok(mtime) = lock.metadata().and_then(|meta| meta.modified()) {
++        let _ = tcx.sess.interface_mtime.set(mtime);
++    }
 +    // Held until this process ends.
 +    std::mem::forget(lock);
 +    tcx.dcx().emit_artifact_notification(path, "interface");
@@ -50235,7 +50238,7 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
  /// We use a temp directory here to avoid races between concurrent rustc processes,
  /// such as builds in the same directory using the same filename for metadata while
  /// building an `.rlib` (stomping over one another), or writing an `.rmeta` into a
-@@ -36,6 +105,9 @@ pub fn emit_wrapper_file(sess: &Session, data: &[u8], tmpdir: &Path, name: &str)
+@@ -36,6 +108,9 @@ pub fn emit_wrapper_file(sess: &Session, data: &[u8], tmpdir: &Path, name: &str)
  }
  
  pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, ErrorGuaranteed> {
@@ -50245,7 +50248,7 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
      let out_filename = filename_for_metadata(tcx.sess, tcx.output_filenames(()));
      // To avoid races with another rustc process scanning the output directory,
      // we need to write the file somewhere else and atomically move it to its
-@@ -84,7 +156,20 @@ pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, Err
+@@ -84,7 +159,26 @@ pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, Err
      let (metadata_filename, metadata_tmpdir) = if need_metadata_file {
          let filename = match out_filename {
              OutFileName::Real(ref path) => {
@@ -50254,6 +50257,12 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
 +                    && let Ok(lock) = fs::File::open(&metadata_filename)
 +                    && lock.lock().is_ok()
 +                {
++                    // This is the same generation as the interface we published.
++                    // A dependent that only needed that interface can already
++                    // have finished. A later mtime would force a spurious rebuild.
++                    if let Some(&mtime) = tcx.sess.interface_mtime.get() {
++                        let _ = lock.set_modified(mtime);
++                    }
 +                    // Tells crates that link this one when its code is complete, even if this
 +                    // compiler published no interface.
 +                    std::mem::forget(lock);
@@ -50267,7 +50276,7 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
                      tcx.dcx().emit_fatal(FailedWriteError { filename: path.to_path_buf(), err });
                  }
                  path.clone()
-@@ -99,14 +184,14 @@ pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, Err
+@@ -99,14 +193,14 @@ pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, Err
                  metadata_filename
              }
          };
@@ -50285,7 +50294,7 @@ index ed177708facc0a9b5be1347ed1ec2155bb7ccdc8..866f9503f5a1f48de2c9708d72dab770
      // Load metadata back to memory: codegen may need to include it in object files.
      let metadata =
          EncodedMetadata::from_path(metadata_filename, metadata_stub_filename, metadata_tmpdir)
-@@ -114,9 +199,63 @@ pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, Err
+@@ -114,9 +208,63 @@ pub fn encode_and_write_metadata(tcx: TyCtxt<'_>) -> Result<EncodedMetadata, Err
                  tcx.dcx().emit_fatal(FailedCreateEncodedMetadata { err });
              });
  
@@ -85910,7 +85919,7 @@ index 0000000000000000000000000000000000000000..8f83dfd0d20ba28e313d52fd8090948a
 +    }
 +}
 diff --git a/compiler/rustc_session/src/session.rs b/compiler/rustc_session/src/session.rs
-index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3d552418c 100644
+index 060e614e821804ce573dbed1afb4c2276101b6e5..75a53130a312607502bffa3edec6a63bffb3703b 100644
 --- a/compiler/rustc_session/src/session.rs
 +++ b/compiler/rustc_session/src/session.rs
 @@ -3,12 +3,12 @@
@@ -85988,7 +85997,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
  /// Partial session built before the full session. More specifically, `EarlySession` is used to
  /// init the codegen backend, and then both pieces are used to build the full `Session`.
  pub struct EarlySession {
-@@ -522,7 +566,16 @@ pub struct Session {
+@@ -522,7 +566,19 @@ pub struct Session {
      pub env_depinfo: Lock<FxIndexSet<(Symbol, Option<Symbol>)>>,
  
      /// File paths accessed during the build.
@@ -85998,6 +86007,9 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
 +    /// Bytes used both for checked dep-info and for the members copied into the local rlib.
 +    pub checked_bundled_archives: OnceLock<FxIndexMap<PathBuf, Vec<u8>>>,
 +
++    /// Timestamp of this compilation's published interface, if it had one.
++    pub interface_mtime: OnceLock<std::time::SystemTime>,
++
 +    /// A procedural macro read byte positions affected by external crate metadata.
 +    pub proc_macro_observed_foreign_bytes: AtomicBool,
 +
@@ -86006,7 +86018,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
  
      target_filesearch: Arc<FileSearch>,
      host_filesearch: Arc<FileSearch>,
-@@ -851,6 +904,20 @@ pub fn at_least_rust_2024(&self) -> bool {
+@@ -851,6 +907,20 @@ pub fn at_least_rust_2024(&self) -> bool {
          self.edition().at_least_rust_2024()
      }
  
@@ -86027,7 +86039,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
      /// Returns `true` if we should use the PLT for shared library calls.
      pub fn needs_plt(&self) -> bool {
          // Check if the current target usually wants PLT to be enabled.
-@@ -1170,6 +1237,24 @@ pub fn must_emit_unwind_tables(&self) -> bool {
+@@ -1170,6 +1240,24 @@ pub fn must_emit_unwind_tables(&self) -> bool {
                  .unwrap_or(self.panic_strategy().unwinds() || self.target.default_uwtable)
      }
  
@@ -86052,7 +86064,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
      /// Returns the number of codegen units that should be used for this
      /// compilation
      pub fn codegen_units(&self) -> CodegenUnits {
-@@ -1183,6 +1268,17 @@ pub fn codegen_units(&self) -> CodegenUnits {
+@@ -1183,6 +1271,17 @@ pub fn codegen_units(&self) -> CodegenUnits {
          // If incremental compilation is turned on, we default to a high number
          // codegen units in order to reduce the "collateral damage" small
          // changes cause.
@@ -86070,7 +86082,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
          if self.opts.incremental.is_some() {
              return CodegenUnits::Default(256);
          }
-@@ -1445,6 +1541,7 @@ pub fn build_session(
+@@ -1445,6 +1544,7 @@ pub fn build_session(
          &target_tlib_path,
          &target,
          sopts.unstable_opts.implicit_sysroot_deps,
@@ -86078,7 +86090,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
      ));
      let host_filesearch = if target == host {
          Arc::clone(&target_filesearch)
-@@ -1454,6 +1551,7 @@ pub fn build_session(
+@@ -1454,6 +1554,7 @@ pub fn build_session(
              &host_tlib_path,
              &host,
              sopts.unstable_opts.implicit_sysroot_deps,
@@ -86086,7 +86098,7 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
          ))
      };
      let wasm_proc_macro_filesearch = if sopts.unstable_opts.wasm_proc_macros {
-@@ -1462,6 +1560,7 @@ pub fn build_session(
+@@ -1462,6 +1563,7 @@ pub fn build_session(
              &wasm_proc_macro_tlib_path,
              &wasm_proc_macro_target,
              sopts.unstable_opts.implicit_sysroot_deps,
@@ -86094,17 +86106,18 @@ index 060e614e821804ce573dbed1afb4c2276101b6e5..d0809ae98bdb469bf957fe70606a2bb3
          )))
      } else {
          None
-@@ -1507,6 +1606,9 @@ pub fn build_session(
+@@ -1507,6 +1609,10 @@ pub fn build_session(
          using_internal_features,
          env_depinfo: Default::default(),
          file_depinfo: Default::default(),
 +        checked_bundled_archives: Default::default(),
++        interface_mtime: OnceLock::new(),
 +        proc_macro_observed_foreign_bytes: AtomicBool::new(false),
 +        untrackable_proc_macro_source: AtomicBool::new(false),
          target_filesearch,
          host_filesearch,
          wasm_proc_macro_filesearch,
-@@ -1842,8 +1944,13 @@ fn validate_commandline_args_with_session_available(sess: &Session) {
+@@ -1842,8 +1948,13 @@ fn validate_commandline_args_with_session_available(sess: &Session) {
      }
  }
  
