@@ -120,7 +120,16 @@ fn run(command: &mut Command) -> io::Result<()> {
 }
 
 impl Assembly {
-    pub fn object(&self) -> io::Result<Vec<u8>> {
+    // An rlib can need both a linkable object and a copy in its LTO form. The two
+    // must see the same file contents even if an input changes during compilation.
+    pub fn object(&mut self) -> io::Result<&[u8]> {
+        if self.assembled.is_none() {
+            self.assembled = Some(self.assemble()?);
+        }
+        Ok(self.assembled.as_deref().unwrap())
+    }
+
+    fn assemble(&self) -> io::Result<Vec<u8>> {
         let scratch = TempDirBuilder::new().prefix("scint-asm-").tempdir_in(std::env::temp_dir())?;
         let dir = scratch.path();
         let (source, asm) = (dir.join("global.s"), dir.join("global.o"));
@@ -129,9 +138,9 @@ impl Assembly {
         fs::read(asm)
     }
 
-    pub fn combine(self, code: &[u8]) -> io::Result<Vec<u8>> {
-        let object = self.object()?;
-        combine(code, &[&object], self.local.iter().map(String::as_str))
+    pub fn combine(mut self, code: &[u8]) -> io::Result<Vec<u8>> {
+        let local = std::mem::take(&mut self.local);
+        combine(code, &[self.object()?], local.iter().map(String::as_str))
     }
 }
 

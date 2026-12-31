@@ -337,7 +337,16 @@ for mode in fat thin; do
     FILL_CHECK=1 native --edition 2024 -O -Clto="$mode" -Ccodegen-units=8 files.rs -o files
     ./files
 done
-native --edition 2024 --emit=obj -Ccodegen-units=1 files.rs -o files.o
+mkdir asm-tools
+cat >asm-tools/as <<'SH'
+#!/bin/sh
+echo called >>as.calls
+exec "$REAL_AS" "$@"
+SH
+chmod +x asm-tools/as
+REAL_AS=$(command -v as) PATH="$PWD/asm-tools:$PATH" native --edition 2024 --crate-type=rlib \
+    -Cembed-bitcode=yes --emit=obj -Ccodegen-units=1 files.rs -o files.o
+test "$(cat as.calls)" = called
 nm -g files.o >files.symbols
 if grep -q __scint_inline files.symbols; then
     echo "Inline assembly helper leaked from codegen unit" >&2

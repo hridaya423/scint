@@ -33,7 +33,7 @@ mod other {
     }
 }
 
-fn main() {
+pub fn main() {
     assert_eq!(read(1_u64), 66);
     assert_eq!(read(2_u16), 66);
     assert_eq!(other::add(7), 0x4248);

@@ -148,6 +148,8 @@ pub struct Assembly {
     pub source: String,
     #[cfg(feature = "native-only")]
     pub local: Vec<String>,
+    #[cfg(feature = "native-only")]
+    pub assembled: Option<Vec<u8>>,
 }
 
 pub struct Cx<'tcx> {
