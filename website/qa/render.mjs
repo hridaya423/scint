@@ -314,8 +314,8 @@ try {
   await page.evaluate(()=>document.querySelector('a[href="#get-started"]').click())
   await page.waitForTimeout(900)
   await shot('landing','#get-started')
-  await page.evaluate(()=>document.querySelector('footer a[href="#top"]').click())
-  await page.waitForTimeout(1350)
+  assert.equal(await page.locator('footer a[href="#top"]').count(),0)
+  await page.evaluate(()=>scrollTo({top:0,behavior:'instant'}))
   await page.setViewportSize({width:390,height:844})
   await page.waitForTimeout(850)
   await checkPixels('phone')
@@ -345,7 +345,7 @@ try {
       const list=[]
       if (b('.signature').right+2>b('nav').left) list.push('header')
       if (b('.pitch').bottom+1>=b('.sun').top || b('.pitch').top<b('header').bottom) list.push('headline')
-      for (const el of document.querySelectorAll('.page,nav,#faq,.bm-wrap,.instructions,.pitch,pre')) if(el.scrollWidth-el.clientWidth>1)list.push(el.className||el.nodeName)
+      for (const el of document.querySelectorAll('.page,nav,#faq,.bm-wrap,.instructions,.pitch,pre,.foot-links')) if(el.scrollWidth-el.clientWidth>1)list.push(el.className||el.nodeName)
       return list
     })
     if(warnings.length)errors.push([width,warnings])
