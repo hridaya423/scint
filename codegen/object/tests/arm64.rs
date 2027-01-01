@@ -115,7 +115,11 @@ fn compile_object(b: &Body, local: &dyn Fn(u64) -> bool, key: u32, name: &str, m
         },
     }).collect();
     m.function(key, name, Reach::Global, 16, &c.asm.code, &rels, &rows_to_calls(&c.rows))?;
-    m.saved_integers(key, c.frame.len())
+    if c.frameless {
+        m.frameless(key, c.frame_size)
+    } else {
+        m.saved_integers(key, c.frame.len())
+    }
 }
 
 fn tmpdir(tag: &str) -> PathBuf {
@@ -2239,10 +2243,34 @@ int main(void) { int r = test_add(20, 22); printf("res=%d\n", r); return r == 42
 }
 
 #[test]
+fn only_leaf_functions_without_stack_arguments_can_omit_the_frame_pointer() {
+    let u = Unit { is_local: &|_| false };
+    let mut c = Compiler::default();
+    let mut b = binary_body(Ty::I64, Op::Add, 0);
+    b.sigs[0].flags = form::FRAME_POINTER;
+    c.compile(&b, &u).unwrap();
+    let framed = c.asm.code.len();
+    b.sigs[0].flags = form::NON_LEAF_FRAME_POINTER;
+    c.compile(&b, &u).unwrap();
+    assert!(c.frameless);
+    assert_eq!(c.prologue, 0);
+    assert_eq!(c.asm.code.len() + 12, framed);
+    let (mut b, args) = start(&[arg(Ty::I64); 9], &[arg(Ty::I64)]);
+    b.sigs[0].flags = form::NON_LEAF_FRAME_POINTER;
+    ret_one(&mut b, args[8]);
+    c.compile(&b, &u).unwrap();
+    assert!(!c.frameless);
+    assert!(c.prologue >= 8);
+}
+
+#[test]
 fn compact_unwind_without_exception_table() {
     let b = binary_body(Ty::I32, Op::Add, 0);
     let mut m = MachO::new();
     export(&mut m, 1, "t_compact_only", &b);
+    let mut leaf = b;
+    leaf.sigs[0].flags |= form::NON_LEAF_FRAME_POINTER;
+    export(&mut m, 2, "t_frameless", &leaf);
     let obj = m.finish().unwrap();
     let d = tmpdir("compact_only");
     let p = d.join("c.o");
@@ -2254,7 +2282,7 @@ fn compact_unwind_without_exception_table() {
     assert!(out.status.success(), "llvm-objdump failed: {}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("__compact_unwind") && text.contains("0x04000000"),
+        text.contains("__compact_unwind") && text.contains("0x04000000") && text.contains("0x02000000"),
         "object without exception table has no compact unwind row:\n{text}"
     );
     let _ = std::fs::remove_dir_all(&d);

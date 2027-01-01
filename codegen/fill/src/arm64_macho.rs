@@ -33,7 +33,7 @@ impl Backend for Arm64 {
             lines: self.compiler.lines[..].into(),
             registers: Box::default(),
             slots: self.compiler.slot_at[..].into(),
-            debug_size: Some(16u32.checked_add(self.compiler.frame_size).ok_or("a frame of more than 4 GB")?),
+            debug_size: Some(self.compiler.frame_size + if self.compiler.frameless { 0 } else { 16 }),
             prologue: Some(self.compiler.prologue),
         })
     }
@@ -161,14 +161,18 @@ impl Writer for MachWriter {
         if section.is_some() {
             return Err("a function in a section of its own on arm64-darwin".into());
         }
-        for (k, &(_, change)) in frame.iter().enumerate() {
-            if !matches!(change, Change::Saved(r, n) if r as usize == k + 19 && n as usize == 24 + 8 * k) {
-                return Err("unsupported frame on arm64-darwin".into());
-            }
-        }
         let reach = self.reach(sym)?;
         self.o.function(sym, name, reach, align, code, rels, calls)?;
-        self.o.saved_integers(sym, frame.len())?;
+        if let [(_, Change::Size(size))] = frame {
+            self.o.frameless(sym, *size)?;
+        } else {
+            for (k, &(_, change)) in frame.iter().enumerate() {
+                if !matches!(change, Change::Saved(r, n) if r as usize == k + 19 && n as usize == 24 + 8 * k) {
+                    return Err("unsupported frame on arm64-darwin".into());
+                }
+            }
+            self.o.saved_integers(sym, frame.len())?;
+        }
         if let Some(d) = debug {
             self.o.set_function_debug(sym, FunctionDebug {
                 routine: d.routine,

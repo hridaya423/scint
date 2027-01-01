@@ -249,6 +249,7 @@ pub struct Compiler {
     pub slot_at: Vec<u32>,
     /// Bytes reserved below x29 (excluding the 16-byte fp/lr save area).
     pub frame_size: u32,
+    pub frameless: bool,
     /// Offset from function start to the end of the prologue.
     pub prologue: u32,
     transfers: Vec<(u32, u32)>,
@@ -496,11 +497,18 @@ impl Compiler {
         let n = b.insts.len();
         self.lifetimes(b);
         let mut out = 0u32;
+        let mut leaf = b.sigs[0].flags & (form::NON_LEAF_FRAME_POINTER | form::FRAME_POINTER | VARIADIC)
+            == form::NON_LEAF_FRAME_POINTER;
         for i in &b.insts {
             if matches!(i.op, Op::Call | Op::Invoke) {
+                leaf = false;
                 let s = *b.sig(i);
                 let stack = places(b, &s, |_, _| {})?;
                 out = out.max(stack);
+            } else if matches!(i.op, Op::ThreadAddr | Op::Resume | Op::VaList)
+                || (matches!(i.op, Op::Copy | Op::Set) && !small_memory(i))
+            {
+                leaf = false;
             }
         }
         let mut top = out.next_multiple_of(16);
@@ -540,13 +548,17 @@ impl Compiler {
             return Err("a frame of more than 1 GB");
         }
         self.frame_size = top.next_multiple_of(16) + self.saved as u32 * 8;
+        // Stack arguments use x29, as do saved registers and stack probes.
+        self.frameless = leaf && self.saved == 0 && self.frame_size <= 4095
+            && !self.args.iter().any(|(_, arg)| matches!(arg, Where::Stack(_) | Where::Bytes(..)));
         Ok(())
     }
 
     fn begin(&mut self, b: &Body, _u: &Unit) -> Result<(), Refusal> {
-        // Standard frame: FP/LR are saved immediately, x29 points at them.
-        self.asm.word(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
-        self.asm.add_imm(29, SP, 0, true); // mov x29, sp
+        if !self.frameless {
+            self.asm.word(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+            self.asm.add_imm(29, SP, 0, true); // mov x29, sp
+        }
         let fs = self.frame_size;
         if fs <= 4095 {
             if fs != 0 {
@@ -571,6 +583,9 @@ impl Compiler {
             self.asm.add_imm(SP, X10, 0, true);
         }
         self.frame.clear();
+        if self.frameless {
+            self.frame.push((self.asm.len(), Frame::Size(fs)));
+        }
         for pair in (0..self.saved as u8).step_by(2) {
             self.asm.frame_pair(pair, false);
             let at = self.asm.len();
@@ -634,10 +649,16 @@ impl Compiler {
         for pair in (0..self.saved as u8).step_by(2) {
             self.asm.frame_pair(pair, true);
         }
-        if self.frame_size != 0 {
-            self.asm.add_imm(SP, 29, 0, true);
+        if self.frameless {
+            if self.frame_size != 0 {
+                self.asm.add_imm(SP, SP, self.frame_size, true);
+            }
+        } else {
+            if self.frame_size != 0 {
+                self.asm.add_imm(SP, 29, 0, true);
+            }
+            self.asm.word(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
         }
-        self.asm.word(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
         self.asm.ret();
     }
 

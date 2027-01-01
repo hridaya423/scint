@@ -60,6 +60,19 @@ RS
 cd "$scratch"
 "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Ctarget-cpu=native -O -Cembed-bitcode=no first.rs
 ./first
+cat > leaf.rs <<'RS'
+#[no_mangle]
+pub extern "C" fn add(x: u64, y: u64) -> u64 { x.wrapping_add(y) }
+RS
+for force in no yes; do
+    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Cforce-frame-pointers="$force" -O -Cembed-bitcode=no --crate-type=lib --emit=obj leaf.rs
+    xcrun llvm-objdump --macho --unwind-info leaf.o > unwind
+    if [[ $force == no ]]; then
+        grep -q '0x02000000' unwind
+    else
+        grep -q '0x04000000' unwind
+    fi
+done
 cc -Wall -Werror -O2 -c "$here/aggregates.c" -o aggregates.o
 for level in 0 3; do
     FILL_LOG="$scratch/log" "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no first.rs
