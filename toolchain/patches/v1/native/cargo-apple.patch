@@ -214,10 +214,27 @@ index 9dbef06..d543417 100644
              && unit.target.src_path().path().is_some_and(|source| {
                  let limit = bcx
 diff --git a/src/compiler/thread_budget.rs b/src/compiler/thread_budget.rs
-index 3529da7..779ebdf 100644
+index 3529da7..7a4b671 100644
 --- a/src/compiler/thread_budget.rs
 +++ b/src/compiler/thread_budget.rs
-@@ -135,6 +135,10 @@ fn others_leave_room(cores: usize, needs_free_core: bool) -> bool {
+@@ -122,11 +122,13 @@ impl Budget {
+         if !others_leave_room(cores, needs_free_core) {
+             return 1;
+         }
+-        match self {
+-            Self::Critical if chain_threads => planned.max(jobs.min(8)),
++        // A jobserver with -j8 can be running on a three-core VM.
++        let threads = match self {
++            Self::Critical if chain_threads => planned.max(cores.min(8)),
+             Self::Sparse(demand) if chain_threads => planned.max((cores / demand).min(4)),
+             _ => planned,
+-        }
++        };
++        threads.min(cores)
+     }
+ }
+
+@@ -135,6 +137,10 @@ fn others_leave_room(cores: usize, needs_free_core: bool) -> bool {
      if cores <= 2 || needs_free_core && compiling >= cores {
          return false;
      }
