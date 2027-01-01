@@ -1517,6 +1517,27 @@ fn control_flow_and_symbols() {
     let mut decls = String::new();
     let mut checks = String::new();
 
+    for (name, cond, zero) in [
+        ("t_signed_min", form::Cond::SLt, false),
+        ("t_nonzero", form::Cond::Ne, true),
+    ] {
+        let (mut b, ps) = start(&[arg(Ty::I64), arg(Ty::I64)], &[arg(Ty::I64)]);
+        let rhs = if zero { Ref::int(0).unwrap() } else { ps[1] };
+        let test = inst(&mut b, Op::Cmp, Ty::I64, cond as u16, ps[0], rhs, 0);
+        let r = inst(&mut b, Op::Select, Ty::I64, 0, test, ps[0], ps[1].0);
+        ret_one(&mut b, r);
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+        let materialized = c.asm.code.chunks_exact(4).any(|ins| {
+            u32::from_le_bytes(ins.try_into().unwrap()) & 0x7fff_0fe0 == 0x1a9f_07e0
+        });
+        assert!(!materialized, "redundant CSET in {name}");
+        add_fn(&mut m, &mut key, name, &b);
+        decls.push_str(&format!("extern int64_t {name}(int64_t, int64_t);\n"));
+    }
+    checks.push_str("if (t_signed_min(-9,3) != -9 || t_signed_min(7,-4) != -4 || t_nonzero(0,9) != 9 || t_nonzero(-6,4) != -6) return 1;\n");
+
     // Simple Branch with arguments swapped through two parameterized blocks.
     {
         let name = "t_branch";

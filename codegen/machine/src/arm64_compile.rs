@@ -1134,10 +1134,12 @@ impl Compiler {
     }
 
     // ---- One instruction ----
-    fn branch_uses_flags(&self, b: &Body, n: u32) -> bool {
+    fn uses_flags(&self, b: &Body, n: u32) -> bool {
         let i = &b.insts[n as usize];
         i.op == Op::Cmp && !i.ty.is_float() && self.uses[n as usize] == 1
-            && b.insts.get(n as usize + 1).is_some_and(|j| j.op == Op::Branch && j.a == Ref::value(n))
+            && b.insts.get(n as usize + 1).is_some_and(|j| {
+                j.a == Ref::value(n) && (j.op == Op::Branch || j.op == Op::Select && j.ty != Ty::V128)
+            })
     }
 
     fn direct_edge(&self, b: &Body, k: usize) -> bool {
@@ -1223,7 +1225,7 @@ impl Compiler {
     }
 
     fn test_jump(&mut self, b: &Body, u: &Unit, n: u32, target: Label, yes: bool) {
-        let (src, t, nonzero) = if n > 0 && self.branch_uses_flags(b, n - 1) {
+        let (src, t, nonzero) = if n > 0 && self.uses_flags(b, n - 1) {
             let i = &b.insts[n as usize - 1];
             let cond = Cond::ALL[i.aux as usize];
             if !Self::zero_test(i) {
@@ -1668,7 +1670,8 @@ impl Compiler {
             }
             Op::Cmp => {
                 let cond = Cond::ALL[i.aux as usize];
-                if Self::zero_test(&i) && self.branch_uses_flags(b, n) {
+                let flags = self.uses_flags(b, n);
+                if flags && b.insts[n as usize + 1].op == Op::Branch && Self::zero_test(&i) {
                     return Ok(());
                 }
                 let narrow = matches!(t, Ty::I8 | Ty::I16);
@@ -1693,7 +1696,7 @@ impl Compiler {
                         self.asm.cmp_reg(lhs, rhs, w64);
                     }
                 }
-                if !self.branch_uses_flags(b, n) {
+                if !flags {
                     let dst = self.destination(n, X9);
                     self.asm.cset(dst, int_cond(cond), false);
                     self.put_raw(n, dst);
@@ -1715,12 +1718,18 @@ impl Compiler {
                 self.store_at(Asz::X, X13, SP, no + 8);
             }
             Op::Select => {
-                let x = self.source(b, u, i.b, X9);
-                let y = self.source(b, u, c, X10);
-                let condition = self.unsigned(b, u, i.a, Ty::I8, X11);
-                self.asm.subs_imm(31, condition, 0, false);
+                // Loading either arm preserves NZCV from an adjacent comparison.
+                let x = if matches!(i.b.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, i.b, X9) };
+                let y = if matches!(c.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, c, X10) };
+                let cond = if n > 0 && self.uses_flags(b, n - 1) {
+                    int_cond(Cond::ALL[b.insts[n as usize - 1].aux as usize])
+                } else {
+                    let condition = self.unsigned(b, u, i.a, Ty::I8, X11);
+                    self.asm.subs_imm(31, condition, 0, false);
+                    Ac::Ne
+                };
                 let dst = self.destination(n, X9);
-                self.asm.csel(dst, x, y, Ac::Ne, matches!(t, Ty::I64 | Ty::Ptr | Ty::F64));
+                self.asm.csel(dst, x, y, cond, matches!(t, Ty::I64 | Ty::Ptr | Ty::F64));
                 if matches!(t, Ty::I8 | Ty::I16) {
                     self.put_int(n, t, dst);
                 } else {
