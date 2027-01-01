@@ -166,6 +166,12 @@ pub const LIST: &[Vector] = &[
     neon("lshr8"),
     #[cfg(target_arch = "aarch64")]
     neon("lsar8"),
+    #[cfg(target_arch = "aarch64")]
+    v("xtn16", One, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("xtn32", One, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("xtn64", One, 0, 4, 0, true, Sse2, false),
 ];
 
 /// The number of an instruction by its name.
@@ -332,6 +338,16 @@ fn sixteen(i: &Vector, a: &[u8], b: &[u8], n: u8) -> Option<Vec<u8>> {
     };
     let distance = u64::from_le_bytes(b[..8].try_into().unwrap());
     Some(match i.name {
+        "xtn16" | "xtn32" | "xtn64" => {
+            let lane = match i.name { "xtn16" => 1, "xtn32" => 2, _ => 4 };
+            if n as usize > lane * 8 { return None; }
+            let mut out = vec![0; 16];
+            for (dst, src) in out.chunks_exact_mut(lane).zip(a.chunks_exact(2 * lane)) {
+                let lo = src.iter().rev().fold(0u64, |v, &b| v << 8 | b as u64) >> n;
+                dst.copy_from_slice(&lo.to_le_bytes()[..lane]);
+            }
+            out
+        }
         "umaxp16b" => a.chunks_exact(2).chain(b.chunks_exact(2)).map(|x| x[0].max(x[1])).collect(),
         "tbl16b" => b.iter().map(|&x| a.get(x as usize).copied().unwrap_or(0)).collect(),
         "sqdmulh8h" => lanes::<2>(a, b, |x, y| clamp((sx(x, 2) * sx(y, 2)) >> 15, -32768, 32767)),

@@ -457,7 +457,7 @@ impl<'tcx> Bx<'_, 'tcx> {
 
     /// The intrinsic, or nothing if it is not one of these. Then nothing was made that matters.
     pub fn fast(&mut self, name: Symbol, args: &[OperandRef<'tcx, Val>], layout: TyAndLayout<'tcx>) -> Option<Val> {
-        if !READY || !self.tcx.sess.target.arch.desc().starts_with("x86") || args.iter().any(|a| !matches!(a.val, OperandValue::Immediate(_))) {
+        if !READY || args.iter().any(|a| !matches!(a.val, OperandValue::Immediate(_))) {
             return None;
         }
         let first = args.first()?;
@@ -470,6 +470,30 @@ impl<'tcx> Bx<'_, 'tcx> {
         let signed = ty.is_signed();
         let t = self.immediate_backend_type(layout);
         let y = args.get(1).map(|a| a.immediate());
+        let arch = self.tcx.sess.target.arch.desc();
+        #[cfg(target_arch = "aarch64")]
+        if arch == "aarch64" && matches!(lane, M::I8 | M::I16 | M::I32 | M::I64) {
+            return match name {
+                sym::simd_cast | sym::simd_as => {
+                    let op = match (x.ty, t) {
+                        (T::Vector(M::I16), T::Low(M::I8, 8)) => "xtn16",
+                        (T::Vector(M::I32), T::Low(M::I16, 8)) => "xtn32",
+                        (T::Vector(M::I64), T::Low(M::I32, 8)) => "xtn64",
+                        _ => return None,
+                    };
+                    Some(self.vec1(op, t, x, 0))
+                }
+                sym::simd_shl | sym::simd_shr => self.each(t, x, y?, |b, t, x, y| {
+                    b.shift(name == sym::simd_shl, signed, lane, t, x, y)
+                }),
+                sym::simd_add | sym::simd_sub | sym::simd_saturating_add | sym::simd_saturating_sub =>
+                    self.each(t, x, y?, |b, t, x, y| b.arithmetic(name, lane, signed, t, x, y)),
+                _ => None,
+            };
+        }
+        if !arch.starts_with("x86") {
+            return None;
+        }
         match name {
             sym::simd_extract => self.take_lane(x, y?.constant()? as u64),
             sym::simd_insert => self.put_in_lane(x, y?.constant()? as u64, args.get(2)?.immediate()),

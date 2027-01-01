@@ -150,6 +150,32 @@ impl Late {
             std::mem::swap(b, spare);
             changed = true;
         }
+        // SHRN keeps the same low half after signed and unsigned right shifts.
+        #[cfg(target_arch = "aarch64")]
+        for k in 0..b.insts.len() {
+            let i = b.insts[k];
+            if i.op != Op::Vec || i.c != 0 { continue; }
+            let (bits, unsigned, signed) = match LIST[i.aux as usize].name {
+                "xtn16" => (16, "lshr16", "lsar16"),
+                "xtn32" => (32, "lshr32", "lsar32"),
+                "xtn64" => (64, "lshr64", "lsar64"),
+                _ => continue,
+            };
+            let Some(at) = value(i.a) else { continue };
+            let shift = b.insts[at];
+            if shift.op != Op::Vec || ![unsigned, signed].contains(&LIST[shift.aux as usize].name) {
+                continue;
+            }
+            let Some(by) = constant(b, shift.b) else { continue };
+            let mask = (1u128 << bits) - 1;
+            let amount = by & mask;
+            if (1..=bits / 2).contains(&amount)
+                && by == u128::MAX / mask * amount
+            {
+                b.insts[k] = Inst { a: shift.a, b: shift.a, c: amount as u32, ..i };
+                changed = true;
+            }
+        }
         if !cfg!(target_arch = "aarch64") && b.insts.iter().any(each_lane) {
             b.copy_into(spare, &mut self.map, &mut self.uses, |out, i| {
                 if !each_lane(&i) {

@@ -189,6 +189,7 @@ impl<'tcx> Bx<'_, 'tcx> {
                     _ => return false,
                 });
             }
+            ("nop", []) => code.push(0xd503201f),
             ("msr dit, #1", []) => code.push(0xd503415f),
             ("msr dit, #0", []) => code.push(0xd503405f),
             ("sb", []) => code.push(0xd50330ff),

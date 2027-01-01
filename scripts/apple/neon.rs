@@ -1,3 +1,4 @@
+use std::convert::TryInto;
 use std::arch::aarch64::*;
 use std::hint::black_box;
 use std::mem::transmute;
@@ -13,6 +14,20 @@ unsafe fn compare(x: [u8; 16], y: [u8; 16]) {
         let equal: [u8; 16] = transmute(vceqq_u8(a, b));
         let mask: [u8; 16] = transmute(vcgtq_u8(a, b));
         let packed: [u8; 16] = transmute(vshrq_n_u8::<3>(a));
+        let bytes: [u8; 8] = transmute(vshrn_n_u16::<4>(vreinterpretq_u16_u8(a)));
+        let halfs: [i16; 4] = transmute(vshrn_n_s32::<13>(vreinterpretq_s32_u8(a)));
+        let words: [u32; 2] = transmute(vshrn_n_u64::<32>(vreinterpretq_u64_u8(a)));
+        let low: [u8; 8] = transmute(vmovn_u16(vreinterpretq_u16_u8(a)));
+        for (i, lane) in x.chunks_exact(2).enumerate() {
+            assert_eq!(bytes[i], (u16::from_le_bytes(lane.try_into().unwrap()) >> 4) as u8);
+            assert_eq!(low[i], lane[0]);
+        }
+        for (i, lane) in x.chunks_exact(4).enumerate() {
+            assert_eq!(halfs[i], (i32::from_le_bytes(lane.try_into().unwrap()) >> 13) as i16);
+        }
+        for (i, lane) in x.chunks_exact(8).enumerate() {
+            assert_eq!(words[i], (u64::from_le_bytes(lane.try_into().unwrap()) >> 32) as u32);
+        }
         let signed: [i16; 8] = transmute(vqdmulhq_s16(vreinterpretq_s16_u8(a), vreinterpretq_s16_u8(b)));
         for i in 0..16 {
             assert_eq!(shuffled[i], x.get(y[i] as usize).copied().unwrap_or(0));

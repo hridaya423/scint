@@ -1707,6 +1707,11 @@ impl Compiler {
         let lane = |width: u32| width.trailing_zeros() << 22;
         let op = match name {
             "pandn" => 0x4e601c20, // bic v0.16b, v1.16b, v0.16b
+            "xtn16" | "xtn32" | "xtn64" => {
+                let bytes = match name { "xtn16" => 1, "xtn32" => 2, _ => 4 };
+                if imm > 8 * bytes { return Err("invalid narrowing shift"); }
+                if imm == 0 { 0x0e212800 | lane(bytes) } else { 0x0f008400 | ((16 * bytes - imm) << 16) }
+            }
             "umaxp16b" => 0x6e21a400,
             "tbl16b" => 0x4e010000,
             "palignr" if imm < 16 => 0x6e000020 | (imm << 11),

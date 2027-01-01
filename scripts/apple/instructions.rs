@@ -10,6 +10,7 @@ fn main() {
         unsafe {
             asm!("mov fp, fp", options(nomem, preserves_flags, nostack));
             asm!("mov fp, fp", in("x0") &d, options(nomem, preserves_flags, nostack));
+            asm!("nop", options(nomem, preserves_flags, nostack));
             asm!("frintn {0:d}, {0:d}", inout(vreg) d, options(nomem, nostack, pure));
             asm!("frintn {0:s}, {0:s}", inout(vreg) s, options(nomem, nostack, pure));
             asm!("frintn {0:h}, {0:h}", inout(vreg) h, options(nomem, nostack, pure));
