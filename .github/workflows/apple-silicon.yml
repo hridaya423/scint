@@ -31,3 +31,40 @@ jobs:
         if: success() || failure()
         run: |
           python3 scripts/native-abi/check.py "$(rustc +1.100.0 --print sysroot)" --backend "$PWD"/backend/libscint_native-*.dylib --native-only
+  driver:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[driver]')
+    runs-on: macos-26
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build standalone rustc and rustdoc
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          python3 toolchain/dist-opt/build-standalone-macos.py "$RUNNER_TEMP/boot" "$PWD/standalone"
+      - name: Pack the test compiler
+        run: tar -czf apple-driver.tar.gz standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-driver
+          path: apple-driver.tar.gz
+          retention-days: 3
+  cargo:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[cargo]')
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Apple Cargo
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          OPENSSL_DIR=$(brew --prefix openssl) bash scripts/build-macos.sh "$RUNNER_TEMP/native-cargo"
+          tar -czf apple-cargo.tar.gz -C "$RUNNER_TEMP/native-cargo/target/release" cargo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-cargo
+          path: apple-cargo.tar.gz
+          retention-days: 3

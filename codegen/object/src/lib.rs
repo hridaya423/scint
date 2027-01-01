@@ -8,9 +8,7 @@ mod unwind;
 mod coff;
 #[cfg(target_os = "windows")]
 pub use coff::{Checksums, Object};
-pub use debug::{Global, Member, Name, Routine, Space, Type, TypeKind, Variable, Variants, Within, keep};
-#[cfg(target_os = "linux")]
-pub use debug::Split;
+pub use debug::{Global, Member, Name, Routine, Space, Split, Type, TypeKind, Variable, Variants, Within, keep};
 pub use unwind::{Call, Change, Pad};
 
 /// Numbers of ELF's relocations for x86-64.
