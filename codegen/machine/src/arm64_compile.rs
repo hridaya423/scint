@@ -340,12 +340,10 @@ impl Compiler {
             }
         }
         self.emit_cleanups(b, u);
-        // AArch64 conditional jumps have a 19-bit signed word displacement.
-        // Re-emit giant functions with local skips and long unconditional jumps.
-        if direct && self.asm.len() > 1 << 20 {
-            return self.emit(b, u, false);
+        // TBZ reaches 32 KiB, B.cond reaches 1 MiB. Retry with local skips and long jumps.
+        if !self.asm.try_resolve() {
+            return if direct { self.emit(b, u, false) } else { Err("branch out of range") };
         }
-        self.asm.resolve();
         std::mem::swap(&mut self.rows, &mut self.calls);
         std::mem::swap(&mut self.lines, &mut self.line_at);
         Ok(0)
@@ -1219,12 +1217,40 @@ impl Compiler {
         true
     }
 
+    fn bits(b: &Body, r: Ref) -> Option<u64> {
+        match r.kind() {
+            Kind::Int(v) => Some(v as i64 as u64),
+            Kind::Const(c) => match b.consts[c as usize] {
+                Const::Bits(v) => Some(v),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn branch_bit(&self, b: &Body, n: u32) -> Option<(Ref, u32)> {
+        let branch = b.insts.get(n as usize)?;
+        if n < 2 || branch.op != Op::Branch { return None; }
+        let cmp = &b.insts[n as usize - 1];
+        let and = &b.insts[n as usize - 2];
+        if and.op != Op::And || cmp.op != Op::Cmp || and.ty != cmp.ty || cmp.ty.is_float()
+            || cmp.a != Ref::value(n - 2) || branch.a != Ref::value(n - 1)
+            || self.uses[n as usize - 2] != 1 || self.uses[n as usize - 1] != 1
+            || !Self::zero_test(cmp)
+        {
+            return None;
+        }
+        let mask = Self::bits(b, and.b)?;
+        let bit = mask.trailing_zeros();
+        (mask.is_power_of_two() && bit < bytes(and.ty) * 8).then_some((and.a, bit))
+    }
+
     fn zero_test(i: &Inst) -> bool {
         matches!(Cond::ALL[i.aux as usize], Cond::Eq | Cond::Ne)
             && matches!(i.b.kind(), Kind::Int(0))
     }
 
-    fn test_jump(&mut self, b: &Body, u: &Unit, n: u32, target: Label, yes: bool) {
+    fn test_jump(&mut self, b: &Body, u: &Unit, n: u32, target: Label, yes: bool, direct: bool) {
         let (src, t, nonzero) = if n > 0 && self.uses_flags(b, n - 1) {
             let i = &b.insts[n as usize - 1];
             let cond = Cond::ALL[i.aux as usize];
@@ -1233,7 +1259,13 @@ impl Compiler {
                 self.asm.b_cond(if yes { test } else { test.invert() }, target);
                 return;
             }
-            (i.a, i.ty, yes == (cond == Cond::Ne))
+            let nz = yes == (cond == Cond::Ne);
+            if direct && let Some((src, bit)) = self.branch_bit(b, n) {
+                let reg = self.source(b, u, src, X9);
+                self.asm.test_bit(reg, bit, nz, target);
+                return;
+            }
+            (i.a, i.ty, nz)
         } else {
             (b.insts[n as usize].a, Ty::I8, yes)
         };
@@ -1262,6 +1294,7 @@ impl Compiler {
                 };
                 self.binary_vector(n, &i, op)?;
             }
+            Op::And if direct && self.branch_bit(b, n + 2).is_some() => {}
             Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Mul => {
                 let dst = self.destination(n, X9);
                 let x = self.source(b, u, i.a, X9);
@@ -1275,14 +1308,7 @@ impl Compiler {
                         self.asm.add_imm(dst, x, value.unsigned_abs() as u32, w64);
                     }
                 } else if matches!(i.op, Op::And | Op::Or | Op::Xor)
-                    && let Some(value) = match i.b.kind() {
-                        Kind::Int(v) => Some(v as i64 as u64),
-                        Kind::Const(c) => match b.consts[c as usize] {
-                            Const::Bits(v) => Some(v),
-                            _ => None,
-                        },
-                        _ => None,
-                    }
+                    && let Some(value) = Self::bits(b, i.b)
                     && let Some(mask) = Asm::bitmask(value, w64)
                 {
                     match i.op {
@@ -2001,15 +2027,15 @@ impl Compiler {
                     Op::Branch if direct && self.direct_edge(b, 1)
                         && (self.ways[0].0 == next || !self.direct_edge(b, 0)) =>
                     {
-                        self.test_jump(b, u, n, self.blocks[self.ways[1].0 as usize], false);
+                        self.test_jump(b, u, n, self.blocks[self.ways[1].0 as usize], false, direct);
                     }
                     Op::Branch if direct && self.direct_edge(b, 0) => {
-                        self.test_jump(b, u, n, self.blocks[self.ways[0].0 as usize], true);
+                        self.test_jump(b, u, n, self.blocks[self.ways[0].0 as usize], true, direct);
                         self.ways.swap(0, 1);
                     }
                     Op::Branch => {
                         let l = self.asm.label();
-                        self.test_jump(b, u, n, l, false);
+                        self.test_jump(b, u, n, l, false, direct);
                         let (to, start, len, before) = self.ways[0];
                         self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
                         let yes = self.blocks[to as usize];

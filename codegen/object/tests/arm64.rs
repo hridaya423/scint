@@ -1538,6 +1538,41 @@ fn control_flow_and_symbols() {
     }
     checks.push_str("if (t_signed_min(-9,3) != -9 || t_signed_min(7,-4) != -4 || t_nonzero(0,9) != 9 || t_nonzero(-6,4) != -6) return 1;\n");
 
+    for (bit, equal, far) in [(0, false, false), (31, true, false), (63, false, false), (3, false, true)] {
+        let name = format!("t_bit_{bit}");
+        let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+        let mask = b.int(1i64 << bit);
+        let zero = Ref::int(0).unwrap();
+        let masked = inst(&mut b, Op::And, Ty::I64, 0, ps[0], mask, 0);
+        let cond = if equal { form::Cond::Eq } else { form::Cond::Ne };
+        let test = inst(&mut b, Op::Cmp, Ty::I64, cond as u16, masked, zero, 0);
+        let l = b.add_list(&[1, 0, 2, 0]);
+        inst(&mut b, Op::Branch, Ty::None, 0, test, Ref::NONE, l);
+        b.end();
+        b.begin(false, false);
+        let one = Ref::int(1).unwrap();
+        let mut answer = one;
+        let count = if far { 8192 } else { 0 };
+        for _ in 0..count {
+            answer = inst(&mut b, Op::Add, Ty::I64, 0, answer, one, 0);
+        }
+        ret_one(&mut b, answer);
+        b.begin(false, false);
+        ret_one(&mut b, zero);
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+        let fused = c.asm.code.chunks_exact(4).any(|ins| {
+            u32::from_le_bytes(ins.try_into().unwrap()) & 0x7e00_0000 == 0x3600_0000
+        });
+        assert_eq!(fused, !far, "test-bit branch in {name}");
+        add_fn(&mut m, &mut key, &name, &b);
+        decls.push_str(&format!("extern uint64_t {name}(uint64_t);\n"));
+        let yes = i32::from(!equal) + count;
+        let no = u8::from(equal);
+        checks.push_str(&format!("if ({name}(1ull << {bit}) != {yes} || {name}(~(1ull << {bit})) != {no}) return 1;\n"));
+    }
+
     // Simple Branch with arguments swapped through two parameterized blocks.
     {
         let name = "t_branch";

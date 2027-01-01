@@ -94,8 +94,8 @@ pub struct Label(u32);
 #[derive(Clone, Copy, Debug)]
 enum Patch {
     B(Label),
-    Cond(Label, Cond),
-    Cbz(Label, u8, bool, bool),
+    Cond(Label),
+    Test(Label),
 }
 
 #[derive(Default, Clone, Debug)]
@@ -142,33 +142,28 @@ impl Asm {
     }
     /// Patches every local branch. Call once the function's code is complete.
     pub fn resolve(&mut self) {
+        assert!(self.try_resolve(), "local branch out of range");
+    }
+    pub(crate) fn try_resolve(&mut self) -> bool {
         for (at, p) in self.patches.drain(..) {
-            let (l, kind) = match p {
-                Patch::B(l) => (l, 0),
-                Patch::Cond(l, c) => (l, 1u8 + c as u8),
-                Patch::Cbz(l, rt, nz, w64) => (l, 32 + rt + (nz as u8) * 64 + (w64 as u8) * 128),
+            let (l, bits, shift) = match p {
+                Patch::B(l) => (l, 26, 0),
+                Patch::Cond(l) => (l, 19, 5),
+                Patch::Test(l) => (l, 14, 5),
             };
-            let to = self.labels[l.0 as usize].expect("branch to an unplaced label") as i64;
-            let delta = to - at as i64;
+            let to = self.labels[l.0 as usize].expect("branch to an unplaced label");
+            let delta = to as i64 - at as i64;
             debug_assert!(delta % 4 == 0);
             let imm = delta / 4;
-            let w = u32::from_le_bytes(self.code[at as usize..at as usize + 4].try_into().unwrap());
-            let w = match kind {
-                0 => {
-                    assert!((-(1 << 25)..(1 << 25)).contains(&imm), "B out of range");
-                    (w & 0xFC00_0000) | ((imm as u32) & 0x03FF_FFFF)
-                }
-                1..=16 => {
-                    assert!((-(1 << 18)..(1 << 18)).contains(&imm), "B.cond out of range");
-                    (w & 0xFF00_001F) | (((imm as u32) & 0x7FFFF) << 5)
-                }
-                _ => {
-                    assert!((-(1 << 18)..(1 << 18)).contains(&imm), "CBZ out of range");
-                    (w & 0xFF00_001F) | (((imm as u32) & 0x7FFFF) << 5)
-                }
-            };
-            self.code[at as usize..at as usize + 4].copy_from_slice(&w.to_le_bytes());
+            if !(-(1 << (bits - 1))..(1 << (bits - 1))).contains(&imm) {
+                return false;
+            }
+            let dst = &mut self.code[at as usize..at as usize + 4];
+            let word = u32::from_le_bytes((*dst).try_into().unwrap());
+            let mask = ((1u32 << bits) - 1) << shift;
+            dst.copy_from_slice(&((word & !mask) | (((imm as u32) << shift) & mask)).to_le_bytes());
         }
+        true
     }
     pub fn forget_labels(&mut self) {
         self.labels.clear();
@@ -694,17 +689,24 @@ impl Asm {
     pub fn b_cond(&mut self, c: Cond, l: Label) {
         let at = self.len();
         self.word(0x5400_0000 | c as u32);
-        self.patches.push((at, Patch::Cond(l, c)));
+        self.patches.push((at, Patch::Cond(l)));
     }
     pub fn cbz(&mut self, rt: u8, l: Label, is64: bool) {
         let at = self.len();
         self.word(if is64 { 0xB400_0000 } else { 0x3400_0000 } | rt as u32);
-        self.patches.push((at, Patch::Cbz(l, rt, false, is64)));
+        self.patches.push((at, Patch::Cond(l)));
     }
     pub fn cbnz(&mut self, rt: u8, l: Label, is64: bool) {
         let at = self.len();
         self.word(if is64 { 0xB500_0000 } else { 0x3500_0000 } | rt as u32);
-        self.patches.push((at, Patch::Cbz(l, rt, true, is64)));
+        self.patches.push((at, Patch::Cond(l)));
+    }
+    pub(crate) fn test_bit(&mut self, rt: u8, bit: u32, nonzero: bool, label: Label) {
+        debug_assert!(bit < 64);
+        let at = self.len();
+        self.word(0x3600_0000 | (bit >> 5) << 31 | (nonzero as u32) << 24
+            | (bit & 31) << 19 | rt as u32);
+        self.patches.push((at, Patch::Test(label)));
     }
     pub fn br(&mut self, rn: u8) {
         self.word(0xD61F_0000 | ((rn as u32) << 5));
