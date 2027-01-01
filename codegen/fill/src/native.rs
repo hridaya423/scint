@@ -34,7 +34,7 @@ fn host(feature: &str) -> bool {
 }
 
 #[cfg(target_arch = "aarch64")]
-const APPLE_CPUS: [&str; 5] = ["apple-m1", "apple-m2", "apple-m3", "apple-m4", "apple-m5"];
+const APPLE_CPUS: [&str; 6] = ["generic", "apple-m1", "apple-m2", "apple-m3", "apple-m4", "apple-m5"];
 
 #[cfg(target_arch = "aarch64")]
 fn apple_cpu() -> Option<&'static str> {
@@ -57,6 +57,8 @@ fn apple_cpu() -> Option<&'static str> {
         }
         // XNU mach/machine.h. Unknown families need their own feature check.
         match family {
+            // Darwin guests may report CPUFAMILY_UNKNOWN.
+            0 => Some("generic"),
             0x1b588bb3 => Some("apple-m1"),
             0xda33d83d => Some("apple-m2"),
             0x8765edea | 0xfa33415e | 0x72015832 | 0x5f4dea93 => Some("apple-m3"),
@@ -76,6 +78,9 @@ fn apple_name(cpu: &str) -> &str {
 // unstable features too. rustc uses them while compiling the standard library.
 #[cfg(target_arch = "aarch64")]
 fn base(cpu: &str, feature: &str) -> bool {
+    if cpu == "generic" {
+        return feature == "neon";
+    }
     if cpu != "apple-m1" && matches!(feature,
         "bf16" | "bti" | "ecv" | "i8mm" | "v8.5a" | "v8.6a")
     {

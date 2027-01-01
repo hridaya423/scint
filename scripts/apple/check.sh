@@ -12,7 +12,9 @@ for flag in '' -Zunstable-options; do
     "$tc/bin/rustc" $flag "-Zcodegen-backend=$backend" --print cfg >"$scratch/scint"
     diff -u "$scratch/stock" "$scratch/scint"
 done
-for cpu in apple-m{1..5} native; do
+sysctl hw.cpufamily >&2
+"$tc/bin/rustc" --print target-cpus | grep 'native *-' >&2
+for cpu in generic apple-m{1..5} native; do
     for flag in '' -Zunstable-options; do
         "$tc/bin/rustc" $flag -Ctarget-cpu="$cpu" --print cfg >"$scratch/stock"
         "$tc/bin/rustc" $flag -Ctarget-cpu="$cpu" "-Zcodegen-backend=$backend" --print cfg >"$scratch/scint"
