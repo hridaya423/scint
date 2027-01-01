@@ -48,5 +48,7 @@ for level in 0 3; do
     ./aggregates
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no "$here/neon.rs"
     ./neon
+    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no "$here/instructions.rs"
+    ./instructions
     rm log
 done

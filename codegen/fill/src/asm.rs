@@ -170,6 +170,25 @@ impl<'tcx> Bx<'_, 'tcx> {
         // x0 points to 16-byte slots in template operand order.
         let mut code: Vec<u32> = vec![0xa9bf7bfd, 0x910003fd];
         match (text, operands) {
+            // Apple's autorelease marker is a no-op. Keep the operand in x0 for
+            // assembly which names it explicitly, even in an out-of-line thunk.
+            ("mov fp, fp" | "mov x29, x29", []) => code.push(0xaa1d03fd),
+            ("mov fp, fp" | "mov x29, x29",
+                [x @ Op::In { reg: rustc_target::asm::InlineAsmRegOrRegClass::Reg(r), .. }])
+                if input(x, 8) && r.name() == "x0" =>
+            {
+                code.extend([0xf9400000, 0xaa1d03fd]);
+            }
+            (s, [Op::InOut { in_value, out_place: Some(place), .. }])
+                if !empty && in_value.layout.size == place.layout.size =>
+            {
+                code.extend(match (s, place.layout.size.bytes()) {
+                    ("frintn {0:h}, {0:h}", 2) => [0x7d400000, 0x1ee44000, 0x7d000000],
+                    ("frintn {0:s}, {0:s}", 4) => [0xbd400000, 0x1e244000, 0xbd000000],
+                    ("frintn {0:d}, {0:d}", 8) => [0xfd400000, 0x1e644000, 0xfd000000],
+                    _ => return false,
+                });
+            }
             ("msr dit, #1", []) => code.push(0xd503415f),
             ("msr dit, #0", []) => code.push(0xd503405f),
             ("sb", []) => code.push(0xd50330ff),
