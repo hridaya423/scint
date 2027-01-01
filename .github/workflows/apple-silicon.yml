@@ -115,3 +115,15 @@ jobs:
           retention-days: 7
       - name: Verify procedural macro invalidation and reuse
         run: python3 scripts/apple/receipts.py standalone
+      - name: Check overlapping workspace builds, failures and repairs
+        env:
+          JOBS: 1
+          BODIES: 48
+        run: |
+          stock=$(rustc +1.100.0 --print sysroot)
+          export RUSTUP_HOME="$RUNNER_TEMP/pipeline-rustup"
+          mkdir -p "$RUSTUP_HOME/toolchains"
+          ln -s "$stock" "$RUSTUP_HOME/toolchains/apple-stock"
+          ln -s "$PWD/standalone" "$RUSTUP_HOME/toolchains/apple-scint"
+          python3 scripts/test-early-workspace.py apple-scint
+          python3 scripts/test-early-start-errors.py apple-scint apple-stock

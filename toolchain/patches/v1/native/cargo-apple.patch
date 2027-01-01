@@ -1,5 +1,36 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index f65e350..bc9bf1d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -249,7 +249,7 @@ libc.workspace = true
+ [target.'cfg(target_os = "linux")'.dependencies]
+ cargo-credential-libsecret.workspace = true
+
+-[target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))'.dependencies]
++[target.'cfg(any(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+ mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp", "v2"], optional = true }
+
+ [target.'cfg(target_os = "macos")'.dependencies]
+diff --git a/src/bin/cargo/main.rs b/src/bin/cargo/main.rs
+index c25da3f..45304a6 100644
+--- a/src/bin/cargo/main.rs
++++ b/src/bin/cargo/main.rs
+@@ -17,9 +17,10 @@ use crate::command_prelude::*;
+
+ #[cfg(all(
+     feature = "ohm-defaults",
+-    target_os = "linux",
+-    target_env = "gnu",
+-    target_arch = "x86_64"
++    any(
++        all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"),
++        all(target_os = "macos", target_arch = "aarch64"),
++    )
+ ))]
+ #[global_allocator]
+ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 diff --git a/src/compiler/build_runner/mod.rs b/src/compiler/build_runner/mod.rs
-index 77ec6c4..361d977 100644
+index 77ec6c4..9a9d790 100644
 --- a/src/compiler/build_runner/mod.rs
 +++ b/src/compiler/build_runner/mod.rs
 @@ -1969,11 +1969,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
@@ -38,6 +69,15 @@ index 77ec6c4..361d977 100644
          let path = &libraries.next()?.path;
          if libraries.next().is_some() {
              return None;
+@@ -3183,7 +3185,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+     }
+
+     fn is_early_start_candidate(&self, unit: &Unit) -> bool {
+-        cfg!(target_os = "linux")
++        cfg!(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))
+             && self.headstart_enabled()
+             // Optimized units keep the ordinary order unless early starts are asked for.
+             && (unit.profile.opt_level == "0"
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
 index 9dbef06..d543417 100644
 --- a/src/compiler/mod.rs
@@ -216,6 +256,21 @@ index dad4409..b34f4c6 100644
          if by_folder { name } else { path }
      }
 
+diff --git a/src/util/flock.rs b/src/util/flock.rs
+index 436c570..4ea8ed1 100644
+--- a/src/util/flock.rs
++++ b/src/util/flock.rs
+@@ -424,6 +424,10 @@ pub fn supports_locks(path: &Path) -> bool {
+     path.ancestors()
+         .find_map(|dir| Some((dir, File::open(dir).ok()?)))
+         .is_some_and(|(dir, file)| {
++            #[cfg(target_os = "macos")]
++            if !super::tool_digest::keeps_change_times(dir) {
++                return false;
++            }
+             !is_on_nfs_mount(dir)
+                 && !matches!(imp::try_lock_exclusive(&file), Err(TryLockError::Error(_)))
+         })
 diff --git a/src/util/rustc.rs b/src/util/rustc.rs
 index fbaca9d..14448b7 100644
 --- a/src/util/rustc.rs
@@ -238,3 +293,16 @@ index fbaca9d..14448b7 100644
      ];
 
      #[cfg(target_os = "linux")]
+diff --git a/src/util/tool_digest.rs b/src/util/tool_digest.rs
+index 4789705..714fb5d 100644
+--- a/src/util/tool_digest.rs
++++ b/src/util/tool_digest.rs
+@@ -81,7 +81,7 @@ fn identity(_: &Path) -> Option<String> {
+
+ /// Local file systems with inode numbers and a change time no program can set.
+ #[cfg(any(target_os = "linux", target_os = "macos"))]
+-fn keeps_change_times(path: &Path) -> bool {
++pub(super) fn keeps_change_times(path: &Path) -> bool {
+     use std::os::unix::ffi::OsStrExt;
+
+     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {

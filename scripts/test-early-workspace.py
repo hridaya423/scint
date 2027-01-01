@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run with python3 scripts/test-early-workspace.py TOOLCHAIN on Linux."""
+"""Run with python3 scripts/test-early-workspace.py TOOLCHAIN on Linux or Apple Silicon."""
 
 import os
 from pathlib import Path

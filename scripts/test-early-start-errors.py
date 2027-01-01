@@ -18,7 +18,7 @@ def run(name,bk,ck,opts,t,on):
     p=f'{T}/{name}-{t}-{on}'
     def crate(k,dep,src): w(f'{p}/v/{k}/Cargo.toml',f'[package]\nname="{k}"\nversion="1.0.0"\nedition="2021"\n[dependencies]\n{dep}\n'); w(f'{p}/v/{k}/.cargo-checksum.json',json.dumps({'files':{},'package':'0'*64})); w(f'{p}/v/{k}/src/lib.rs',src)
     crate('b','','pub fn b<T>(_:T)->u32{1}\n'+fill+B[bk]); crate('c','b="1"','pub fn c()->u32{b::b(1u8)}\n'+C[ck]); crate('d','c="1"','pub fn d()->u32{c::c()}')
-    w(p+'/Cargo.toml','[package]\nname="a"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nd="1"\n'); w(p+'/src/main.rs','fn main(){println!("{}",d::d())}'+('\nfn local(){ let unused=1; }' if ck=='warn' else ''))
+    w(p+'/Cargo.toml','[package]\nname="a"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nd="1"\n[workspace]\n'); w(p+'/src/main.rs','fn main(){println!("{}",d::d())}'+('\nfn local(){ let unused=1; }' if ck=='warn' else ''))
     w(p+'/.cargo/config.toml','[source.crates-io]\nreplace-with="v"\n[source.v]\ndirectory="v"\n')
     out=[]
     for i in range(2): # the second run shows whether a failure left something behind
