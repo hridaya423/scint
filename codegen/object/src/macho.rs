@@ -12,6 +12,44 @@ use object_writer::write::{
 };
 
 /// ARM64 Mach-O relocation kinds used by the code generator.
+const FORM: &str = "__scint_form";
+
+/// Cargo passes BSD archives with variable length names, including files
+/// with no code. Let the archive reader strip the embedded member names.
+pub fn archive_objects(archive: &[u8]) -> Result<Vec<&[u8]>, String> {
+    use object_writer::read::archive::ArchiveFile;
+    let file = ArchiveFile::parse(archive).map_err(|e| e.to_string())?;
+    let mut objects = Vec::new();
+    for member in file.members() {
+        let member = member.map_err(|e| e.to_string())?;
+        let data = member.data(archive).map_err(|e| e.to_string())?;
+        if data.starts_with(b"\xcf\xfa\xed\xfe") || data.starts_with(b"BC\xc0\xde") || data.starts_with(b"\xde\xc0\x17\x0b") {
+            objects.push(data);
+        }
+    }
+    Ok(objects)
+}
+
+/// A Scint module or the unresolved imports of an ordinary machine-code object.
+pub enum LinkInput<'a> {
+    Form(&'a [u8]),
+    Native(Vec<&'a str>),
+}
+
+pub fn link_input(bytes: &[u8]) -> Option<LinkInput<'_>> {
+    use object_writer::read::{Object, ObjectSection, ObjectSymbol, macho::MachOFile64};
+    let file = MachOFile64::<object_writer::LittleEndian>::parse(bytes).ok()?;
+    if let Some(section) = file.section_by_name(FORM) {
+        return Some(LinkInput::Form(section.data().ok()?));
+    }
+    let mut imports = Vec::new();
+    for sym in file.symbols().filter(|s| s.is_undefined()) {
+        let name = sym.name().ok()?;
+        imports.push(name.strip_prefix('_').unwrap_or(name));
+    }
+    Some(LinkInput::Native(imports))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fix {
     Branch26,
@@ -226,7 +264,7 @@ impl MachO {
         version.sdk = 0x000e_0000;
         o.set_macho_build_version(version);
         if !self.form.is_empty() {
-            let section = o.add_section(b"__DWARF".to_vec(), b"__scint_form".to_vec(), object_writer::SectionKind::Debug);
+            let section = o.add_section(b"__DWARF".to_vec(), FORM.as_bytes().to_vec(), object_writer::SectionKind::Debug);
             o.set_section_data(section, self.form, 1);
         }
 

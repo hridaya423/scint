@@ -15,6 +15,8 @@ HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parent / "patches/v1"
 HOST = "aarch64-apple-darwin"
 VERSION = "1.100.0"
+# The bootstrap sysroot uses Scint metadata v12. Stock 1.100 ships v11.
+BASE = "1c1b861ee73e729678ecc9099822ef61e84f8e78"
 STOCK = "0ef1bc386059596dada8fb65b50425aab2ea637a"
 
 
@@ -60,7 +62,7 @@ def build(rust, target, jobs):
         CFG_RELEASE_CHANNEL="stable",
         CFG_VER_DATE="2026-11-09",
         DOC_RUST_LANG_ORG_CHANNEL=VERSION,
-        CFG_VERSION=f"{VERSION} ({STOCK[:9]} 2026-11-09)",
+        CFG_VERSION=f"{VERSION} ({BASE[:9]} 2026-11-09)",
         CFG_DEFAULT_CODEGEN_BACKEND="scint",
         CFG_DISABLE_UNSTABLE_FEATURES="1",
         CFG_VER_HASH=identity,
@@ -82,29 +84,43 @@ def build(rust, target, jobs):
     return target / "release", identity, key
 
 
-def install(build_dir, stock, dest):
+def install(build_dir, base, dest):
     dest.mkdir()
     (dest / "bin").mkdir()
-    manifest = stock / "lib/rustlib" / f"manifest-rust-std-{HOST}"
-    for entry in manifest.read_text().splitlines():
-        kind, _, path = entry.partition(":")
-        if kind == "file" and path.startswith(f"lib/rustlib/{HOST}/lib/"):
-            (dest / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(stock / path, dest / path)
+    lib = Path("lib/rustlib") / HOST / "lib"
+    (dest / lib).mkdir(parents=True)
+    for file in sorted((base / lib).iterdir()):
+        if file.suffix in {".rlib", ".rmeta"} or file.match("libstd-*.dylib"):
+            shutil.copy2(file, dest / lib / file.name)
+    for name in ("core", "std", "test", "proc_macro", "compiler_builtins"):
+        [archive] = (dest / lib).glob(f"lib{name}-*.rlib")
+        if not archive.with_suffix(".rmeta").is_file():
+            raise SystemExit(f"Missing metadata for {name}")
+    tools = dest / lib.parent / "bin"
+    tools.mkdir()
+    shutil.copy2(HERE / "strip-apple.sh", tools / "rust-objcopy")
     driver = build_dir / "librustc_driver.dylib"
     name = output("otool", "-D", driver).splitlines()[1]
-    if not name.startswith("@rpath/"):
+    if not Path(name).name.startswith("librustc_driver"):
         raise SystemExit(f"Unexpected driver install name {name}")
     library = dest / "lib" / Path(name).name
+    relocatable = "@rpath/" + library.name
     shutil.copy2(driver, library)
+    if name != relocatable:
+        run("install_name_tool", "-id", relocatable, library)
+        run("codesign", "--force", "--sign", "-", library)
     for binary, source in (("rustc", "rustc-main"), ("rustdoc", "rustdoc-tool-binary")):
         path = dest / "bin" / binary
         shutil.copy2(build_dir / source, path)
+        if name != relocatable:
+            run("install_name_tool", "-change", name, relocatable, path)
+            run("codesign", "--force", "--sign", "-", path)
         for executable in [path, library]:
             deps = output("otool", "-L", executable)
             print(deps)
-            if "libLLVM" in deps or "rustc_codegen_llvm" in deps:
-                raise SystemExit("LLVM dependency in native toolchain")
+            if "libLLVM" in deps or "rustc_codegen_llvm" in deps or str(build_dir) in deps:
+                raise SystemExit("Unexpected dependency in native toolchain")
+            run("codesign", "--verify", executable)
         run(path, "-vV")
     compiler = dest / "bin/rustc"
     if Path(output(compiler, "--print", "sysroot")).resolve() != dest:
@@ -113,7 +129,8 @@ def install(build_dir, stock, dest):
         source = Path(probe) / "probe.rs"
         exe = source.with_suffix("")
         source.write_text('fn main() { println!("{}", (1..=100000u64).sum::<u64>()); }')
-        run(compiler, "-O", source, "-o", exe)
+        run(compiler, "-O", "-Cstrip=debuginfo", source, "-o", exe)
+        run("codesign", "--verify", exe)
         if output(exe) != "5000050000":
             raise SystemExit("Standalone probe failed")
 
@@ -122,6 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="new build directory")
     parser.add_argument("dest", type=Path, help="new toolchain directory")
+    parser.add_argument("--base", required=True, type=Path, help="matching Scint bootstrap sysroot")
     parser.add_argument("-j", type=int, default=os.cpu_count())
     args = parser.parse_args()
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
@@ -129,13 +147,22 @@ def main():
     stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
     if f"commit-hash: {STOCK}" not in output(stock / "bin/rustc", "-vV").splitlines():
         parser.error(f"Expected stock Rust {VERSION}")
+    base = args.base.resolve()
+    if f"commit-hash: {BASE}" not in output(base / "bin/rustc", "-vV").splitlines():
+        parser.error(f"Expected the Scint bootstrap built at {BASE}")
     root, dest = args.root.resolve(), args.dest.resolve()
     if dest.exists():
         parser.error("Output already exists")
     rust = prepare(root)
     artifacts, identity, key = build(rust, root / "target", args.j)
-    install(artifacts, stock, dest)
-    (dest / "lib/rustlib" / HOST / "scint-native").write_text(f"{STOCK} {identity} {key}\n")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        package = Path(temp) / "stage"
+        install(artifacts, base, package)
+        package.rename(dest)
+    if Path(output(dest / "bin/rustc", "--print", "sysroot")).resolve() != dest:
+        raise SystemExit("Relocated compiler selected the wrong sysroot")
+    run(dest / "bin/rustdoc", "-vV")
+    (dest / "lib/rustlib" / HOST / "scint-native").write_text(f"{BASE} {identity} {key}\n")
 
 
 if __name__ == "__main__":

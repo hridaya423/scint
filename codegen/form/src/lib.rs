@@ -271,6 +271,8 @@ impl Atomic {
     pub const FAILURE: u32 = 3;
     /// A `CmpXchg` that may fail without reason; a `Fence` only against signal handlers of this thread.
     pub const WEAK: u16 = 64;
+    /// AArch64 instruction synchronization, with the full-system domain.
+    pub const ISB: u16 = 0x8000;
     pub const VOLATILE: u16 = 128;
     /// The `Change` of an `Rmw`.
     pub const CHANGE: u32 = 8;

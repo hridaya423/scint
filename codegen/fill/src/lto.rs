@@ -18,6 +18,7 @@ use {
     std::{mem::ManuallyDrop, sync::{Mutex, OnceLock}},
 };
 
+#[cfg(not(target_os = "macos"))]
 pub const SECTION: &str = ".scint.form";
 
 /// rustc defaults to dual-use rlibs. Cargo normally asks for code or LTO input alone.
@@ -28,7 +29,7 @@ pub fn embed(o: &Options, types: &[CrateType]) -> bool {
 
 /// Whether this compile could take part: a library that only LTO will read, or a program whose own compile does LTO.
 pub fn wanted(o: &Options, types: &[CrateType]) -> bool {
-    if cfg!(target_os = "windows") || o.target_triple.tuple() == "aarch64-apple-darwin" {
+    if cfg!(target_os = "windows") || (o.target_triple.tuple() == "aarch64-apple-darwin" && !cfg!(all(target_os = "macos", feature = "native-only"))) {
         return false;
     }
     let library = matches!(types, [CrateType::Rlib]);
@@ -97,8 +98,16 @@ pub fn stamp(version: &str) -> u64 {
     version.bytes().chain(env!("FILL_HASH").bytes()).chain(so.bytes()).fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
+#[cfg(target_os = "macos")]
+pub fn wrap(form: &[u8]) -> Result<Vec<u8>, String> {
+    let mut obj = object::macho::MachO::new();
+    obj.set_form(form);
+    obj.finish()
+}
+
 /// An object file with nothing but the form, which a linker drops.
-pub fn wrap(form: &[u8]) -> Vec<u8> {
+#[cfg(not(target_os = "macos"))]
+pub fn wrap(form: &[u8]) -> Result<Vec<u8>, String> {
     let names = format!("\0{SECTION}\0.shstrtab\0");
     let mut o = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x01\0\x3e\0\x01\0\0\0".to_vec();
     o.resize(64, 0);
@@ -119,7 +128,7 @@ pub fn wrap(form: &[u8]) -> Vec<u8> {
     const EXCLUDE: u64 = 0x8000_0000;
     section(1, 1, EXCLUDE, 64, form.len());
     section(SECTION.len() as u32 + 2, 3, 0, at, names.len());
-    o
+    Ok(o)
 }
 
 enum Found<'a> {
@@ -128,6 +137,19 @@ enum Found<'a> {
     Code(Vec<&'a str>),
     Bitcode,
 }
+#[cfg(target_os = "macos")]
+fn object(o: &[u8]) -> Option<Found<'_>> {
+    use object::macho::{LinkInput, link_input};
+    if o.starts_with(BITCODE) || o.starts_with(b"\xde\xc0\x17\x0b") {
+        return Some(Found::Bitcode);
+    }
+    Some(match link_input(o)? {
+        LinkInput::Form(f) => Found::Form(f),
+        LinkInput::Native(symbols) => Found::Code(symbols),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn object(o: &[u8]) -> Option<Found<'_>> {
     if o.starts_with(BITCODE) {
         return Some(Found::Bitcode);
@@ -158,7 +180,11 @@ fn object(o: &[u8]) -> Option<Found<'_>> {
     Some(Found::Code(open))
 }
 const BITCODE: &[u8] = b"BC\xc0\xde";
+#[cfg(target_os = "macos")]
+use object::macho::archive_objects as members;
+
 /// The object files in an archive.
+#[cfg(not(target_os = "macos"))]
 fn members(all: &[u8]) -> Result<Vec<&[u8]>, String> {
     let bad = || "a damaged archive".to_string();
     let mut rest = all.strip_prefix(b"!<arch>\n").ok_or_else(bad)?;

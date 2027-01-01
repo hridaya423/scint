@@ -5,16 +5,24 @@ use rustc_ast::{InlineAsmOptions, InlineAsmTemplatePiece};
 use rustc_codegen_ssa::MemFlags;
 use rustc_codegen_ssa::common::IntPredicate;
 use rustc_codegen_ssa::mir::operand::OperandRef;
+#[cfg(not(target_arch = "aarch64"))]
 use rustc_codegen_ssa::mir::place::PlaceRef;
 use rustc_codegen_ssa::traits::*;
-use rustc_abi::{Align, BackendRepr, Size};
+use rustc_abi::{Align, Size};
+#[cfg(not(target_arch = "aarch64"))]
+use rustc_abi::BackendRepr;
 use rustc_hir::attrs::Linkage;
+#[cfg(not(target_arch = "aarch64"))]
 use rustc_middle::mir::interpret::Scalar;
 use rustc_middle::mono::Visibility;
+#[cfg(not(target_arch = "aarch64"))]
 use rustc_middle::ty::layout::LayoutOf;
+#[cfg(not(target_arch = "aarch64"))]
 use rustc_target::asm::{InlineAsmReg, InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmRegClass as Class};
 
-use crate::assembler::{Arg, GENERAL, KEPT, R, access, argument, assemble};
+use crate::assembler::{KEPT, R, access, assemble};
+#[cfg(not(target_arch = "aarch64"))]
+use crate::assembler::{Arg, GENERAL, argument};
 use crate::bx::Bx;
 use crate::cx::{Kind, Raw};
 use crate::value::{T, Val};
@@ -81,7 +89,11 @@ fn wrap(body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32) -> Option<(
 impl<'tcx> Bx<'_, 'tcx> {
     /// Calls the function for these instructions with the address of its operands.
     fn run(&mut self, body: &[u8], ins: &[(R, u32)], outs: &[(R, u32)], used: u32, operands: Val) -> bool {
-        let Some((mut raw, _)) = wrap(body, ins, outs, used) else { return false };
+        let Some((raw, _)) = wrap(body, ins, outs, used) else { return false };
+        self.raw_call(raw, operands)
+    }
+
+    fn raw_name(&mut self, mut raw: Raw) -> String {
         let known = self.cx.raw.borrow().iter().find(|r| r.code == raw.code).map(|r| r.sym);
         let sym = known.unwrap_or_else(|| {
             let name = format!(".Lasm.{}", self.cx.raw.borrow().len());
@@ -91,20 +103,129 @@ impl<'tcx> Bx<'_, 'tcx> {
             self.cx.raw.borrow_mut().push(raw);
             s
         });
-        let name = self.cx.symbols.borrow()[sym as usize].name.clone();
+        self.cx.symbols.borrow()[sym as usize].name.clone()
+    }
+    fn raw_call(&mut self, raw: Raw, operands: Val) -> bool {
+        let name = self.raw_name(raw);
         self.runtime(&name, &[operands], T::Void);
         true
     }
+    #[cfg(target_arch = "aarch64")]
+    pub fn arm_vector_call(&mut self, op: &str, args: &[OperandRef<'tcx, Val>], result: T) -> Option<Val> {
+        use rustc_codegen_ssa::mir::operand::OperandValue;
+        // The AArch64 vector calling convention places operands in v0..v2
+        // and returns v0, matching the destructive first operand.
+        let word = match (op, args.len()) {
+            ("crypto.sha256h", 3) => 0x5e024020,
+            ("crypto.sha256h2", 3) => 0x5e025020,
+            ("crypto.sha256su0", 2) => 0x5e282820,
+            ("crypto.sha256su1", 3) => 0x5e026020,
+            ("crypto.sha512h", 3) => 0xce628020,
+            ("crypto.sha512h2", 3) => 0xce628420,
+            ("crypto.sha512su0", 2) => 0xcec08020,
+            ("crypto.sha512su1", 3) => 0xce628820,
+            _ => return None,
+        };
+        if result.machine() != Some(form::Ty::V128) {
+            return None;
+        }
+        let mut regs = [Val::undef(T::Void); 3];
+        for (arg, r) in args.iter().zip(&mut regs) {
+            let OperandValue::Immediate(v) = arg.val else { return None };
+            if v.ty.machine() != Some(form::Ty::V128) {
+                return None;
+            }
+            *r = v;
+        }
+        let code = [0xa9bf7bfd, 0x910003fd, word, 0xa8c17bfd, 0xd65f03c0].into_iter().flat_map(u32::to_le_bytes).collect();
+        let name = self.raw_name(Raw { sym: 0, code, frame: Vec::new() });
+        Some(self.runtime(&name, &regs[..args.len()], result))
+    }
+
     fn room(&mut self, operands: usize) -> Val {
         self.alloca(Size::from_bytes(16 * operands.max(1)), Align::from_bytes(16).unwrap())
     }
 
     /// Runs assembly. Says no, without having made anything that matters, if a part of it is not known here.
     pub fn assembly(&mut self, template: &[InlineAsmTemplatePiece], operands: &[InlineAsmOperandRef<'tcx, Self>], options: InlineAsmOptions) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return self.arm_assembly(template, operands, options);
+        #[cfg(not(target_arch = "aarch64"))]
+        self.x86_assembly(template, operands, options)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn arm_assembly(&mut self, template: &[InlineAsmTemplatePiece], operands: &[InlineAsmOperandRef<'tcx, Self>], options: InlineAsmOptions) -> bool {
         use InlineAsmOperandRef as Op;
-        if cfg!(target_arch = "aarch64") {
+        if options.intersects(InlineAsmOptions::MAY_UNWIND | InlineAsmOptions::NORETURN) {
             return false;
         }
+        let rendered: String = template.iter().map(|p| p.to_string()).collect();
+        let text = rendered.trim();
+        let empty = text.is_empty() || text.strip_prefix("/*").and_then(|s| s.strip_suffix("*/"))
+            .is_some_and(|s| !s.contains("*/") && !s.contains("/*"));
+        let output = |op: &InlineAsmOperandRef<'tcx, Self>, n| matches!(op, Op::Out { place: Some(p), .. } if p.layout.size.bytes() == n);
+        let input = |op: &InlineAsmOperandRef<'tcx, Self>, n| matches!(op, Op::In { value: v, .. } if v.layout.size.bytes() == n);
+        // The opaque call keeps operations written in asm out of the optimizer.
+        // x0 points to 16-byte slots in template operand order.
+        let mut code: Vec<u32> = vec![0xa9bf7bfd, 0x910003fd];
+        match (text, operands) {
+            ("msr dit, #1", []) => code.push(0xd503415f),
+            ("msr dit, #0", []) => code.push(0xd503405f),
+            ("sb", []) => code.push(0xd50330ff),
+            ("isb sy" | "isb", []) => code.push(0xd5033fdf),
+            ("dsb nsh\nisb sy", []) => code.extend([0xd503379f, 0xd5033fdf]),
+            ("mrs {0}, dit", [dst]) if output(dst, 8) => code.extend([0xd53b42a9, 0xf9000009]),
+            ("msr dit, {0}", [x]) if input(x, 8) => code.extend([0xf9400009, 0xd51b42a9]),
+            ("shrn {0:v}.8b, {1:v}.8h, #4", [dst, x]) if output(dst, 8) && input(x, 16) => {
+                code.extend([0x3dc00400, 0x0f0c8400, 0xfd000000]);
+            }
+            (s, [dst, x, y]) if output(dst, 16) && input(x, 16) && input(y, 16) => {
+                let op = match s.strip_suffix(" {0:v}.16b, {1:v}.16b, {2:v}.16b") {
+                    Some("cmeq") => 0x6e218c00,
+                    Some("and") => 0x4e211c00,
+                    Some("orr") => 0x4ea11c00,
+                    Some("eor") => 0x6e211c00,
+                    _ => return false,
+                };
+                code.extend([0x3dc00400, 0x3dc00801, op, 0x3d800000]);
+            }
+            _ if empty && operands.iter().all(|op| matches!(op, Op::In { .. } | Op::InOut { .. })) => {}
+            _ => return false,
+        }
+        let align = Align::from_bytes(16).unwrap();
+        let room = self.room(operands.len());
+        for (k, op) in operands.iter().enumerate() {
+            if let Op::In { value: v, .. } | Op::InOut { in_value: v, .. } = op {
+                if v.layout.size.bytes() > 16 || !matches!(v.val, rustc_codegen_ssa::mir::operand::OperandValue::Immediate(_)) {
+                    return false;
+                }
+                let at = self.step(room, 16 * k as i64);
+                let x = self.from_immediate(v.immediate());
+                self.store_with_flags(x, at, align, MemFlags::VOLATILE);
+            }
+        }
+        if empty {
+            self.fence(form::order::SEQ_CST | form::Atomic::WEAK);
+        } else {
+            code.extend([0xa8c17bfd, 0xd65f03c0]);
+            let raw = Raw { sym: 0, code: code.into_iter().flat_map(u32::to_le_bytes).collect(), frame: vec![] };
+            self.raw_call(raw, room);
+        }
+        for (k, op) in operands.iter().enumerate() {
+            if let Op::Out { place: Some(p), .. } | Op::InOut { out_place: Some(p), .. } = op {
+                if let Op::InOut { in_value: v, .. } = op && p.layout.size != v.layout.size { return false; }
+                let at = self.step(room, 16 * k as i64);
+                let n = self.const_usize(p.layout.size.bytes());
+                self.memcpy(p.val.llval, p.val.align, at, align, n, MemFlags::VOLATILE, None);
+            }
+        }
+        true
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    fn x86_assembly(&mut self, template: &[InlineAsmTemplatePiece], operands: &[InlineAsmOperandRef<'tcx, Self>], options: InlineAsmOptions) -> bool {
+        use InlineAsmOperandRef as Op;
         let att = options.contains(InlineAsmOptions::ATT_SYNTAX);
         if options.contains(InlineAsmOptions::MAY_UNWIND) || att && !cfg!(feature = "native-only") {
             return false;

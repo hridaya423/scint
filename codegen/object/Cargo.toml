@@ -12,7 +12,7 @@ debug = false
 [workspace]
 
 [target.aarch64-apple-darwin.dependencies]
-object_writer = { package = "object", version = "0.39.1", default-features = false, features = ["write_std", "macho"] }
+object_writer = { package = "object", version = "0.39.1", default-features = false, features = ["write_std", "read_core", "archive", "macho"] }
 
 [dev-dependencies]
 form = { path = "../form" }

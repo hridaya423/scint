@@ -1,6 +1,8 @@
 //! Standalone backend that has no dependency on rustc_codegen_llvm.
 use super::*;
 use rustc_codegen_ssa::target_features::internal_target_features;
+#[cfg(target_arch = "aarch64")]
+use rustc_session::config::{PrintKind, PrintRequest};
 use rustc_codegen_ssa::back::write::TargetMachineFactoryConfig;
 use std::sync::Arc;
 
@@ -64,7 +66,9 @@ impl CodegenBackend for Fill {
 
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
         #[cfg(target_arch = "aarch64")]
-        if !supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("apple-m1")) {
+        if (!supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("apple-m1")))
+            && !(sess.opts.prints.len() == 1 && sess.opts.prints[0].kind == PrintKind::TargetFeatures)
+        {
             sess.dcx().fatal("native-only Scint requires aarch64-apple-darwin with the default CPU");
         }
         #[cfg(target_arch = "x86_64")]
@@ -97,6 +101,27 @@ impl CodegenBackend for Fill {
             has_reliable_f16b: cfg!(target_arch = "aarch64"),
             has_reliable_f128: true,
             has_reliable_f128_math: false,
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
+        // Build scripts query the language's feature names for a target without
+        // compiling for it. No target sysroot or instruction selector is needed.
+        if req.kind == PrintKind::TargetFeatures {
+            use std::fmt::Write;
+            let mut names: Vec<_> = sess.target.rust_target_features().iter()
+                // As in the pinned rustc, transactional memory is unavailable.
+                .filter(|(name, gate, _)| gate.in_cfg() && *name != "tme")
+                .map(|(name, _, _)| *name)
+                .collect();
+            names.push("crt-static");
+            names.sort_unstable();
+            writeln!(out, "Features supported by rustc for this target:").unwrap();
+            for name in names {
+                writeln!(out, "    {name}").unwrap();
+            }
+            out.push('\n');
         }
     }
 

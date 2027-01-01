@@ -808,7 +808,9 @@ fn write_module(cgcx: &CodegenContext, emitter: &SharedEmitter, mut module: Modu
             log(&module.name, items, "ours");
             object
         }
-        Module::Form(f) => lto::wrap(&f),
+        Module::Form(f) => lto::wrap(&f).unwrap_or_else(|why| {
+            DiagCtxt::new(Box::new(emitter.clone())).handle().fatal(format!("cannot store LTO input for {}: {why}", module.name))
+        }),
         #[cfg(not(feature = "native-only"))]
         _ => unreachable!(),
     };

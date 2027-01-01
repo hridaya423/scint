@@ -90,6 +90,11 @@ const fn widen(name: &'static str, op: u8) -> Vector {
     v(name, Widen, 0x66, 2, op, false, Sse41, false)
 }
 
+#[cfg(target_arch = "aarch64")]
+const fn neon(name: &'static str) -> Vector {
+    v(name, Two, 0, 4, 0, false, Sse2, false)
+}
+
 /// New ones go at the end: the place is the number in the form.
 pub const LIST: &[Vector] = &[
     even("paddb", 0xfc), even("paddw", 0xfd), even("paddd", 0xfe), even("paddq", 0xd4),
@@ -145,6 +150,22 @@ pub const LIST: &[Vector] = &[
     v("aesimc", One, 0x66, 2, 0xdb, false, Aes, false), v("aeskeygenassist", One, 0x66, 3, 0xdf, true, Aes, false),
     // Each lane by the lane of b. No processor's instructions (map 0): `late` replaces them before the machine code.
     lane("lshl16"), lane("lshl32"), lane("lshl64"), lane("lshr16"), lane("lshr32"), lane("lshr64"), lane("lsar16"), lane("lsar32"), lane("lsar64"),
+    #[cfg(target_arch = "aarch64")]
+    neon("umaxp16b"),
+    #[cfg(target_arch = "aarch64")]
+    neon("tbl16b"),
+    #[cfg(target_arch = "aarch64")]
+    neon("sqdmulh8h"),
+    #[cfg(target_arch = "aarch64")]
+    neon("sqdmulh4s"),
+    #[cfg(target_arch = "aarch64")]
+    neon("sqdmulh2s"),
+    #[cfg(target_arch = "aarch64")]
+    neon("lshl8"),
+    #[cfg(target_arch = "aarch64")]
+    neon("lshr8"),
+    #[cfg(target_arch = "aarch64")]
+    neon("lsar8"),
 ];
 
 /// The number of an instruction by its name.
@@ -311,6 +332,17 @@ fn sixteen(i: &Vector, a: &[u8], b: &[u8], n: u8) -> Option<Vec<u8>> {
     };
     let distance = u64::from_le_bytes(b[..8].try_into().unwrap());
     Some(match i.name {
+        "umaxp16b" => a.chunks_exact(2).chain(b.chunks_exact(2)).map(|x| x[0].max(x[1])).collect(),
+        "tbl16b" => b.iter().map(|&x| a.get(x as usize).copied().unwrap_or(0)).collect(),
+        "sqdmulh8h" => lanes::<2>(a, b, |x, y| clamp((sx(x, 2) * sx(y, 2)) >> 15, -32768, 32767)),
+        "sqdmulh4s" | "sqdmulh2s" => {
+            let mut v = lanes::<4>(a, b, |x, y| clamp((sx(x, 4) * sx(y, 4)) >> 31, i32::MIN as i64, i32::MAX as i64));
+            if i.name == "sqdmulh2s" { v[8..].fill(0); }
+            v
+        }
+        "lshl8" => lanes::<1>(a, b, |x, y| if y < 8 { x << y } else { 0 }),
+        "lshr8" => lanes::<1>(a, b, |x, y| if y < 8 { x >> y } else { 0 }),
+        "lsar8" => lanes::<1>(a, b, |x, y| (sx(x, 1) >> y.min(7)) as u64),
         "paddb" => lanes::<1>(a, b, |x, y| x + y), "paddw" => lanes::<2>(a, b, |x, y| x + y),
         "paddd" => lanes::<4>(a, b, |x, y| x + y), "paddq" => lanes::<8>(a, b, u64::wrapping_add),
         "psubb" => lanes::<1>(a, b, u64::wrapping_sub), "psubw" => lanes::<2>(a, b, u64::wrapping_sub),

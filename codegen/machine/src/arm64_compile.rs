@@ -668,21 +668,14 @@ impl Compiler {
         let w64 = is64(t);
         match i.op {
             Op::And | Op::Or | Op::Xor if t == Ty::V128 => {
-                let (Kind::Value(av), Kind::Value(bv)) = (i.a.kind(), i.b.kind()) else {
-                    return Err("a constant vector");
-                };
-                let (ao, bo) = (self.home[av as usize] as i64, self.home[bv as usize] as i64);
-                let no = self.home[n as usize] as i64;
-                for h in [0i64, 8] {
-                    self.load_at(Asz::X, X9, SP, ao + h);
-                    self.load_at(Asz::X, X10, SP, bo + h);
-                    match i.op {
-                        Op::And => self.asm.and_reg(X9, X9, X10, true),
-                        Op::Or => self.asm.orr_reg(X9, X9, X10, true),
-                        _ => self.asm.eor_reg(X9, X9, X10, true),
-                    }
-                    self.store_at(Asz::X, X9, SP, no + h);
-                }
+                self.vector_input(i.a, 0)?;
+                self.vector_input(i.b, 1)?;
+                self.asm.word(match i.op {
+                    Op::And => 0x4e211c00,
+                    Op::Or => 0x4ea11c00,
+                    _ => 0x6e211c00,
+                });
+                self.put_float(n, t, 0);
             }
             Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Mul => {
                 self.get_zero(b, u, i.a, t, X9);
@@ -978,64 +971,35 @@ impl Compiler {
             }
             Op::Splat => {
                 let lane = i.from();
-                let width = bytes(lane) * 8;
-                self.get_zero(b, u, i.a, lane, X9);
-                let pat = u64::MAX / (u64::MAX >> (64 - width));
-                self.asm.mov_imm(X10, pat, true);
-                self.asm.mul(X9, X9, X10, true);
-                let off = self.home[n as usize] as i64;
-                self.store_at(Asz::X, X9, SP, off);
-                self.store_at(Asz::X, X9, SP, off + 8);
+                self.get(b, u, i.a, X9);
+                self.asm.word(0x4e000d20 | (bytes(lane) << 16)); // dup v0, w9 or x9
+                self.put_float(n, t, 0);
             }
             Op::LaneCmp => {
-                let lane = i.from();
-                let lw = bytes(lane) * 8;
-                let (Kind::Value(av), Kind::Value(bv)) = (i.a.kind(), i.b.kind()) else {
-                    return Err("a constant vector");
-                };
-                let (ao, bo, no) = (self.home[av as usize] as i64, self.home[bv as usize] as i64, self.home[n as usize] as i64);
-                let step = bytes(lane) as i64;
-                let sz = mem_size(lane);
-                for k in (0..16).step_by(step as usize) {
-                    self.load_at(sz, X9, SP, ao + k as i64);
-                    self.load_at(sz, X10, SP, bo + k as i64);
-                    if i.aux == Cond::SGt as u16 {
-                        match lane {
-                            Ty::I8 => {
-                                self.asm.sxtb(X9, X9);
-                                self.asm.sxtb(X10, X10);
-                            }
-                            Ty::I16 => {
-                                self.asm.sxth(X9, X9);
-                                self.asm.sxth(X10, X10);
-                            }
-                            _ => {}
-                        }
-                        self.asm.cmp_reg(X9, X10, lw == 64);
-                        self.asm.cset(X11, Ac::Gt, false);
-                    } else {
-                        self.asm.cmp_reg(X9, X10, lw == 64);
-                        self.asm.cset(X11, Ac::Eq, false);
-                    }
-                    self.asm.sub_reg(X11, 31, X11, false); // 0 -> 0, 1 -> 0xffff_ffff
-                    self.store_at(sz, X11, SP, no + k as i64);
-                }
+                self.vector_input(i.a, 0)?;
+                self.vector_input(i.b, 1)?;
+                let compare = if i.aux == Cond::SGt as u16 { 0x4e213400 } else { 0x6e218c00 };
+                self.asm.word(compare | (bytes(i.from()).trailing_zeros() << 22));
+                self.put_float(n, t, 0);
             }
             Op::Tops => {
-                let Kind::Value(v) = i.a.kind() else { return Err("a constant vector") };
-                let ao = self.home[v as usize];
-                self.asm.mov_imm(X9, 0, false);
-                for k in 0..16u32 {
-                    self.load_at(Asz::B, X10, SP, ao as i64 + k as i64);
-                    self.asm.lsr_imm(X10, X10, 7, false);
-                    if k != 0 {
-                        self.asm.lsl_imm(X10, X10, k, false);
-                    }
-                    self.asm.orr_reg(X9, X9, X10, false);
-                }
+                self.vector_input(i.a, 0)?;
+                self.asm.word(0x4e20a800); // cmlt v0.16b, v0.16b, #0
+                self.asm.mov_imm(X9, 0x8040201008040201, true);
+                self.asm.word(0x4e080d21); // dup v1.2d, x9
+                self.asm.word(0x4e211c00); // and v0.16b, v0.16b, v1.16b
+                // Three adjacent pair sums produce two eight-bit masks.
+                for _ in 0..3 { self.asm.word(0x4e20bc00); }
+                self.asm.word(0x0e023c09); // umov w9, v0.h[0]
                 self.put_int(n, t, X9);
             }
-            Op::Vec => return Err("a processor vector instruction"),
+            Op::Vec => {
+                self.vector_input(i.a, 0)?;
+                let op = &form::vector::LIST[i.aux as usize];
+                if op.has_two() { self.vector_input(i.b, 1)?; }
+                self.neon(op.name, i.c)?;
+                self.put_float(n, t, 0);
+            }
             Op::Cmp if t.is_float() => {
                 let cond = Cond::ALL[i.aux as usize];
                 let d = t == Ty::F64;
@@ -1311,7 +1275,9 @@ impl Compiler {
             Op::CmpXchg => self.cmpxchg(b, u, n, &i)?,
             Op::Fence => {
                 let ord = i.aux & 7;
-                if ord != 0 && ord != order::RELAXED && i.aux & Atomic::WEAK == 0 {
+                if i.aux & Atomic::ISB != 0 {
+                    self.asm.word(0xd5033fdf); // isb sy
+                } else if ord != 0 && ord != order::RELAXED && i.aux & Atomic::WEAK == 0 {
                     self.asm.dmb_ish();
                 }
             }
@@ -1441,6 +1407,120 @@ impl Compiler {
             Op::Never | Op::Trap => self.asm.brk(),
             _ => return Err("an operation that a final body does not have"),
         }
+        Ok(())
+    }
+
+    fn vector_input(&mut self, r: Ref, fp: u8) -> Result<(), Refusal> {
+        let Kind::Value(v) = r.kind() else { return Err("a non-register vector") };
+        self.load_fp_at(4, fp, SP, self.home[v as usize] as i64);
+        Ok(())
+    }
+
+    // Canonical inputs v0 and v1, output v0. Shift counts are full unsigned
+    // lanes in the form, but NEON reads only the signed low byte.
+    fn neon(&mut self, name: &'static str, imm: u32) -> Result<(), Refusal> {
+        let lane = |width: u32| width.trailing_zeros() << 22;
+        let op = match name {
+            "pandn" => 0x4e601c20, // bic v0.16b, v1.16b, v0.16b
+            "umaxp16b" => 0x6e21a400,
+            "tbl16b" => 0x4e010000,
+            "palignr" if imm < 16 => 0x6e000020 | (imm << 11),
+            "pslldq" | "psrldq" | "palignr" => {
+                let shift = if name == "palignr" { imm - 16 } else { imm };
+                if shift >= 16 {
+                    0x4f00e400 // movi v0.16b, #0
+                } else if shift == 0 {
+                    return Ok(());
+                } else {
+                    self.asm.word(0x4f00e401); // movi v1.16b, #0
+                    if name == "pslldq" { 0x6e000020 | ((16 - shift) << 11) } else { 0x6e010000 | (shift << 11) }
+                }
+            }
+            "pshufd" | "pshuflw" | "pshufhw" | "shufps" | "shufpd" => {
+                let size = match name { "pshufd" | "shufps" => 4, "shufpd" => 8, _ => 2 };
+                let base = if name == "pshufhw" { 8 } else { 0 };
+                let mut indices = [0u8; 16];
+                for (dst, src) in indices.iter_mut().enumerate() {
+                    let n = dst as u32;
+                    *src = if (base..base + 4 * size).contains(&n) {
+                        let lane = (n - base) / size;
+                        let index = if name == "shufpd" { imm >> lane & 1 } else { imm >> (lane * 2) & 3 };
+                        let second = matches!(name, "shufps" | "shufpd") && n >= 8;
+                        (base + 16 * second as u32 + size * index + n % size) as u8
+                    } else {
+                        n as u8
+                    };
+                }
+                self.asm.mov_imm(X9, u64::from_le_bytes(indices[..8].try_into().unwrap()), true);
+                self.asm.mov_imm(X10, u64::from_le_bytes(indices[8..].try_into().unwrap()), true);
+                self.asm.word(0x9e670122); // fmov d2, x9
+                self.asm.word(0x4e181d42); // mov v2.d[1], x10
+                if matches!(name, "shufps" | "shufpd") { 0x4e022000 } else { 0x4e020000 }
+            }
+            "sqdmulh8h" => 0x4e61b400,
+            "sqdmulh4s" => 0x4ea1b400,
+            "sqdmulh2s" => 0x0ea1b400,
+            "paddb" | "paddw" | "paddd" | "paddq" |
+            "psubb" | "psubw" | "psubd" | "psubq" |
+            "paddusb" | "paddusw" | "psubusb" | "psubusw" |
+            "paddsb" | "paddsw" | "psubsb" | "psubsw" |
+            "pmaxub" | "pminub" | "pmaxuw" | "pminuw" => {
+                let size = match name.as_bytes().last().unwrap() { b'b' => 1, b'w' => 2, b'd' => 4, _ => 8 };
+                let base = match &name[..name.len()-1] {
+                    "padd" => 0x4e218400, "psub" => 0x6e218400,
+                    "paddus" => 0x6e210c00, "psubus" => 0x6e212c00,
+                    "padds" => 0x4e210c00, "psubs" => 0x4e212c00,
+                    "pmaxu" => 0x6e216400, _ => 0x6e216c00,
+                };
+                base | lane(size)
+            }
+            "pmullw" => 0x4e619c00,
+            "pmulld" => 0x4ea19c00,
+            "punpcklbw" | "punpckhbw" | "punpcklwd" | "punpckhwd" |
+            "punpckldq" | "punpckhdq" | "punpcklqdq" | "punpckhqdq" => {
+                let size = match name.as_bytes()[7] { b'b' => 1, b'w' => 2, b'd' => 4, _ => 8 };
+                0x4e013800 | lane(size) | if name.as_bytes()[6] == b'h' { 0x4000 } else { 0 }
+            }
+            "packuswb" => {
+                self.asm.word(0x2e212800);
+                0x6e212820
+            }
+            "pshufb" => {
+                self.asm.word(0x4f04e5e2); // movi v2.16b, #0x8f
+                self.asm.word(0x4e221c21);
+                0x4e010000
+            }
+            "lshl8" | "lshr8" | "lsar8" | "lshl16" | "lshr16" | "lsar16" |
+            "lshl32" | "lshr32" | "lsar32" | "lshl64" | "lshr64" | "lsar64" => {
+                let width = match &name[4..] { "8" => 1, "16" => 2, "32" => 4, _ => 8 };
+                if width == 8 {
+                    self.asm.mov_imm(X9, 64, true);
+                    self.asm.word(0x4e080d22);
+                    self.asm.word(0x6ee23423); // cmhi v3.2d, v1.2d, v2.2d
+                    self.asm.word(0x6ea31c41); // bit v1.16b, v2.16b, v3.16b
+                } else {
+                    self.asm.word(match width { 1 => 0x4f00e502, 2 => 0x4f008602, _ => 0x4f010402 });
+                    self.asm.word(0x6e226c21 | lane(width)); // umin
+                }
+                if !name.starts_with("lshl") { self.asm.word(0x6e20b821 | lane(width)); }
+                let base = if name.starts_with("lsar") { 0x4e214400 } else { 0x6e214400 };
+                base | lane(width)
+            }
+            "psllw" | "pslld" | "psllq" | "psrlw" | "psrld" | "psrlq" | "psraw" | "psrad" => {
+                let bits = match name.as_bytes()[4] { b'w' => 16, b'd' => 32, _ => 64 };
+                if imm == 0 { return Ok(()); }
+                if imm >= bits && !name.starts_with("psra") {
+                    0x4f00e400
+                } else if name.starts_with("psll") {
+                    0x4f005400 | ((bits + imm) << 16)
+                } else {
+                    let base = if name.starts_with("psra") { 0x4f000400 } else { 0x6f000400 };
+                    base | ((2 * bits - imm.min(bits)) << 16)
+                }
+            }
+            _ => return Err(name),
+        };
+        self.asm.word(op);
         Ok(())
     }
 

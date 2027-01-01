@@ -352,6 +352,31 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         let ret = self.tcx.fn_sig(instance.def_id()).instantiate(self.tcx, instance.args).skip_norm_wip().skip_binder().output();
         let l = self.layout_of(ret);
         let t = self.immediate_backend_type(l);
+        #[cfg(target_arch = "aarch64")]
+        if let Some(instr) = name.strip_prefix("llvm.aarch64.") {
+            if let Some(v) = self.arm_vector_call(instr, args, t) {
+                return v;
+            }
+            if instr == "isb" && args.len() == 1 && args[0].immediate().constant() == Some(15) {
+                self.fence(order::SEQ_CST | Atomic::ISB);
+                return Val::undef(T::Void);
+            }
+            let operation = match instr {
+                "neon.umaxp.v16i8" => Some("umaxp16b"),
+                "neon.tbl1.v16i8" => Some("tbl16b"),
+                "neon.sqdmulh.v8i16" => Some("sqdmulh8h"),
+                "neon.sqdmulh.v4i32" => Some("sqdmulh4s"),
+                "neon.sqdmulh.v2i32" => Some("sqdmulh2s"),
+                _ => None,
+            };
+            if let (Some(op), [a, b]) = (operation, args)
+                && let (OperandValue::Immediate(x), OperandValue::Immediate(y)) = (a.val, b.val)
+                && [t, x.ty, y.ty].iter().all(|t| t.machine() == Some(form::Ty::V128))
+            {
+                let (x, y) = (self.operand(x), self.operand(y));
+                return Val::at(t, self.emit(Op::Vec, form::Ty::V128, form::vector::number(op), x, y, 0));
+            }
+        }
         // Beside these a call costs little.
         let slow = matches!(name.strip_prefix("llvm.x86."), Some("xgetbv" | "rdtsc" | "rdtscp")) || name.starts_with("llvm.x86.rdrand.") || name.starts_with("llvm.x86.rdseed.");
         let slow = slow || crate::vectors::READY && matches!(name, "llvm.x86.sse3.ldu.dq" | "llvm.x86.avx.ldu.dq.256" | "llvm.x86.avx.vzeroupper" | "llvm.x86.avx.vzeroall");

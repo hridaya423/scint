@@ -124,6 +124,11 @@ impl<'tcx> Bx<'_, 'tcx> {
     /// Shifts by numbers that are known here and the same in every lane, or else by whatever `form::late` finds after the optimizer.
     fn shift(&mut self, left: bool, signed: bool, lane: M, t: T, x: Val, by: Val) -> Option<Val> {
         let w = lane.bytes() * 8;
+        #[cfg(target_arch = "aarch64")]
+        if matches!(lane, M::I8 | M::I16 | M::I32 | M::I64) {
+            let name = match (left, signed) { (true, _) => "lshl", (_, false) => "lshr", _ => "lsar" };
+            return Some(self.vec(&format!("{name}{w}"), t, x, by, 0));
+        }
         if lane == M::I8 {
             // Each byte in the lower half of two, or for signed ones in the upper half first.
             let wide = T::Vector(M::I16);

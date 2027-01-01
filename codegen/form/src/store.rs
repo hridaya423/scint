@@ -237,7 +237,8 @@ impl<'a> Reader<'a> {
     }
     /// The symbols that a function or data refers to, without decoding it.
     pub fn uses(&self, sym: u32) -> Result<impl Iterator<Item = u32> + use<'a>, String> {
-        let function = self.symbol(sym)?.what == What::Function;
+        let symbol = self.symbol(sym)?;
+        let function = symbol.what == What::Function && symbol.flags & RAW == 0;
         let mut w = self.content(sym)?;
         let [n] = w.some()?;
         let _ = w.take(if function { 12 } else { 2 })?;
@@ -420,6 +421,18 @@ mod tests {
         assert_eq!(unit.object, b"object");
         assert!(Reader::new(&bytes[..bytes.len() - 1], 9).is_err());
         assert!(Reader::new(&Writer::new(9, 0).finish(b"lines"), 9).unwrap().object.is_empty());
+    }
+
+    #[test]
+    fn inline_assembly_has_data_layout_even_when_callable() {
+        let mut w = Writer::new(1, 0);
+        let k = w.symbol(&sym(".Lasm.0", What::Function, Home::Form, RAW));
+        let code = Data { bytes: vec![0xc0, 0x03, 0x5f, 0xd6], places: vec![], section: String::new() };
+        w.data(k, &code);
+        let bytes = w.finish(&[]);
+        let u = Reader::new(&bytes, 1).unwrap();
+        assert_eq!(u.uses(k).unwrap().next(), None);
+        assert_eq!(u.data(k).unwrap(), code);
     }
 
     #[test]

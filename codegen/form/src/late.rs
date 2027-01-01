@@ -150,7 +150,7 @@ impl Late {
             std::mem::swap(b, spare);
             changed = true;
         }
-        if b.insts.iter().any(each_lane) {
+        if !cfg!(target_arch = "aarch64") && b.insts.iter().any(each_lane) {
             b.copy_into(spare, &mut self.map, &mut self.uses, |out, i| {
                 if !each_lane(&i) {
                     return i;

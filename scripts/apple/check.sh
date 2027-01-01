@@ -12,6 +12,15 @@ for flag in '' -Zunstable-options; do
     "$tc/bin/rustc" $flag "-Zcodegen-backend=$backend" --print cfg >"$scratch/scint"
     diff -u "$scratch/stock" "$scratch/scint"
 done
+for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
+    for tool in stock scint; do
+        flags=(--color=never)
+        if [[ $tool == scint ]]; then flags+=("-Zcodegen-backend=$backend"); fi
+        "$tc/bin/rustc" "${flags[@]}" --target "$target" --print target-features |
+            awk 'NR>1 && !NF {end=1} NR>1 && !end {print $1}' >"$scratch/$tool-features"
+    done
+    diff -u "$scratch/"{stock,scint}-features
+done
 cat > "$scratch/first.rs" <<'RS'
 #[used]
 static KEEP: u64 = 0x7836_4ccc_352b_e729;
@@ -37,5 +46,7 @@ for level in 0 3; do
     if grep -v $'\tours$' log; then exit 1; fi
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no -Clink-arg=aggregates.o "$here/aggregates.rs"
     ./aggregates
+    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no "$here/neon.rs"
+    ./neon
     rm log
 done
