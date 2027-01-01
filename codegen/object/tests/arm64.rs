@@ -2255,6 +2255,8 @@ fn only_leaf_functions_without_stack_arguments_can_omit_the_frame_pointer() {
     assert!(c.frameless);
     assert_eq!(c.prologue, 0);
     assert_eq!(c.asm.code.len() + 12, framed);
+    // x0 and x1 die at the add, so its result can go straight to x0.
+    assert_eq!(c.asm.code.len(), 8);
     let (mut b, args) = start(&[arg(Ty::I64); 9], &[arg(Ty::I64)]);
     b.sigs[0].flags = form::NON_LEAF_FRAME_POINTER;
     ret_one(&mut b, args[8]);

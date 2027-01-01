@@ -255,6 +255,7 @@ pub struct Compiler {
     transfers: Vec<(u32, u32)>,
     uses: Vec<u32>,
     last: Vec<u32>,
+    outgoing: Vec<u8>,
     colors: colors::Colors,
     saved: usize,
     pub frame: Vec<(u32, Frame)>,
@@ -445,16 +446,20 @@ impl Compiler {
                 {
                     continue;
                 }
+                let target = self.outgoing[v];
                 if last & REGISTER == 0 && i.op == Op::Param && k == 0 {
                     // Incoming integer arguments already have a register. Keep it
                     // until the first call, unless the final read shuffles results.
                     let end = b.insts[last as usize].op;
-                    if end != Op::Call && !(end == Op::Return && b.sigs[0].results > 1)
+                    if !(end == Op::Return && b.sigs[0].results > 1)
                         && let Some(&(_, Where::Int(r))) = self.args.get(i.c as usize)
+                        && (end != Op::Call || target == r)
                     {
                         self.home[v] = REGISTER | r as u32;
                         if r >= 2 {
                             occupied[r as usize - 2] = last;
+                        } else {
+                            result_regs[r as usize] = last;
                         }
                         continue;
                     }
@@ -462,6 +467,22 @@ impl Compiler {
                     // Calls reserve all outgoing arguments, x8 (indirect result)
                     // and x15 (indirect function address).
                     let end = &b.insts[last as usize];
+                    let target = if end.op == Op::Return && b.sigs[0].results == 1 { 0 } else { target };
+                    if target < 8 {
+                        // An invoke shuffles block parameters before it saves x0:x1.
+                        // A pair-returning call reads x1 after writing its first result.
+                        let until = if target < 2 {
+                            (i.op != Op::Param && !(i.op == Op::Call && target == 1))
+                                .then_some(&mut result_regs[target as usize])
+                        } else {
+                            Some(&mut occupied[target as usize - 2])
+                        };
+                        if let Some(until) = until && *until <= id {
+                            *until = last;
+                            self.home[v] = REGISTER | target as u32;
+                            continue;
+                        }
+                    }
                     let safe = if end.op == Op::Call {
                         (b.sig_args(b.sig(end)).len().clamp(2, 8) - 2)..6
                     } else {
@@ -499,11 +520,22 @@ impl Compiler {
         let mut out = 0u32;
         let mut leaf = b.sigs[0].flags & (form::NON_LEAF_FRAME_POINTER | form::FRAME_POINTER | VARIADIC)
             == form::NON_LEAF_FRAME_POINTER;
-        for i in &b.insts {
+        self.outgoing.clear();
+        self.outgoing.resize(n, u8::MAX);
+        for (id, i) in b.insts.iter().enumerate() {
             if matches!(i.op, Op::Call | Op::Invoke) {
                 leaf = false;
                 let s = *b.sig(i);
-                let stack = places(b, &s, |_, _| {})?;
+                let stack = places(b, &s, |k, w| {
+                    // Stack arguments are copied first. If a value is passed more than
+                    // once, only the final register assignment may overwrite its source.
+                    if i.op == Op::Call && let Where::Int(r) = w
+                        && let Kind::Value(v) = Ref(b.list(i.c)[k]).kind()
+                        && self.last[v as usize] == id as u32
+                    {
+                        self.outgoing[v as usize] = r;
+                    }
+                })?;
                 out = out.max(stack);
             } else if matches!(i.op, Op::ThreadAddr | Op::Resume | Op::VaList)
                 || (matches!(i.op, Op::Copy | Op::Set) && !small_memory(i))

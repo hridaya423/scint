@@ -21,7 +21,30 @@ extern "C" fn offset(t: Three, f: Four) -> Four {
     Four(f.0 + t.0 as f64, f.1 + t.1 as f64, f.2 + t.2 as f64, f.3)
 }
 
+type Mix = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64) -> Two;
+
+extern "C" fn mix(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64) -> Two {
+    Two(a + 2 * b + 3 * c + 4 * d + 5 * e, f + 2 * g + 3 * h + 4 * i)
+}
+
+#[inline(never)]
+fn dispatch(a: u64, b: u64, c: u64, f: Mix) -> Two {
+    let Two(x, y) = f(a, c, b, c, a, a + b, b + c, b, a);
+    f(y, x, a, b, c, x, y, a + c, x)
+}
+
 fn main() {
+    let f = std::hint::black_box(mix as Mix);
+    for i in 1..4096 {
+        let (a, b, c) = (i, i * 7 + 3, i * i);
+        let x = 6 * a + 3 * b + 6 * c;
+        let y = 5 * a + 6 * b + 2 * c;
+        assert_eq!(
+            dispatch(a, b, c, f),
+            Two(y + 2 * x + 3 * a + 4 * b + 5 * c, 5 * x + 2 * y + 3 * (a + c))
+        );
+    }
+
     let t = Three(0.25, 1.5, 5.0);
     let q = Four(10.0, 20.0, 30.0, 40.0);
     unsafe {
