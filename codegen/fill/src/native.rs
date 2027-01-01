@@ -33,10 +33,64 @@ fn host(feature: &str) -> bool {
         "xsave", "xsavec", "xsaveopt", "xsaves")
 }
 
+#[cfg(target_arch = "aarch64")]
+const APPLE_CPUS: [&str; 5] = ["apple-m1", "apple-m2", "apple-m3", "apple-m4", "apple-m5"];
+
+#[cfg(target_arch = "aarch64")]
+fn apple_cpu() -> Option<&'static str> {
+    use std::ffi::{c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn sysctlbyname(name: *const c_char, out: *mut c_void, size: *mut usize,
+                        input: *const c_void, len: usize) -> c_int;
+    }
+    static CPU: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+    *CPU.get_or_init(|| {
+        let mut family = 0u32;
+        let mut size = size_of::<u32>();
+        // SAFETY: the output length matches family, and this read has no input.
+        let result = unsafe {
+            sysctlbyname(c"hw.cpufamily".as_ptr(), (&raw mut family).cast(), &mut size,
+                         std::ptr::null(), 0)
+        };
+        if result != 0 || size != size_of::<u32>() {
+            return None;
+        }
+        // XNU mach/machine.h. Unknown families need their own feature check.
+        match family {
+            0x1b588bb3 => Some("apple-m1"),
+            0xda33d83d => Some("apple-m2"),
+            0x8765edea | 0xfa33415e | 0x72015832 | 0x5f4dea93 => Some("apple-m3"),
+            0x6f5129ac | 0x17d5b93a | 0x75d4acb9 | 0x204526d0 => Some("apple-m4"),
+            0x1d5a87e8 | 0xf76c5b1a | 0xab345f09 | 0x01d7a72b => Some("apple-m5"),
+            _ => None,
+        }
+    })
+}
+
+#[cfg(target_arch = "aarch64")]
+fn apple_name(cpu: &str) -> &str {
+    if cpu == "native" { apple_cpu().unwrap_or(cpu) } else { cpu }
+}
+
 // Rust 1.100's aarch64-apple-darwin default is apple-m1. Include the
 // unstable features too. rustc uses them while compiling the standard library.
 #[cfg(target_arch = "aarch64")]
-fn base(_cpu: &str, feature: &str) -> bool {
+fn base(cpu: &str, feature: &str) -> bool {
+    if cpu != "apple-m1" && matches!(feature,
+        "bf16" | "bti" | "ecv" | "i8mm" | "v8.5a" | "v8.6a")
+    {
+        return true;
+    }
+    if matches!(cpu, "apple-m4" | "apple-m5") && matches!(feature,
+        "sme" | "sme-f64f64" | "sme-i16i64" | "sme2" | "v8.7a" | "wfxt")
+    {
+        return true;
+    }
+    if cpu == "apple-m5" && matches!(feature,
+        "cssc" | "hbc" | "mte" | "sme-b16b16" | "sme-f16f16" | "sme2p1" | "sve-b16b16")
+    {
+        return true;
+    }
     matches!(feature,
         "aes" | "crc" | "dit" | "dotprod" | "dpb" | "dpb2" | "fcma" | "fhm" | "flagm" | "flagm2" |
         "fp16" | "frintts" | "jsconv" | "lor" | "lse" | "lse2" | "neon" | "paca" | "pacg" | "pan" |
@@ -66,10 +120,10 @@ impl CodegenBackend for Fill {
 
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
         #[cfg(target_arch = "aarch64")]
-        if (!supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("apple-m1")))
+        if (!supported_target(&sess.opts) || !APPLE_CPUS.contains(&apple_name(sess.opts.cg.target_cpu.as_deref().unwrap_or(&sess.target.cpu))))
             && !(sess.opts.prints.len() == 1 && sess.opts.prints[0].kind == PrintKind::TargetFeatures)
         {
-            sess.dcx().fatal("native-only Scint requires aarch64-apple-darwin with the default CPU");
+            sess.dcx().fatal("native-only Scint requires aarch64-apple-darwin with a supported Apple Silicon CPU");
         }
         #[cfg(target_arch = "x86_64")]
         if !supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("x86-64" | "x86-64-v2" | "x86-64-v3" | "native")) {
@@ -93,6 +147,8 @@ impl CodegenBackend for Fill {
 
     fn target_config(&self, sess: &EarlySession) -> TargetConfig {
         let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(&sess.target.cpu);
+        #[cfg(target_arch = "aarch64")]
+        let cpu = apple_name(cpu);
         let features = internal_target_features::<0>(sess, |_| Default::default(), |f| base(cpu, f));
         TargetConfig {
             internal_target_features: features,
@@ -108,8 +164,16 @@ impl CodegenBackend for Fill {
     fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
         // Build scripts query the language's feature names for a target without
         // compiling for it. No target sysroot or instruction selector is needed.
-        if req.kind == PrintKind::TargetFeatures {
-            use std::fmt::Write;
+        use std::fmt::Write;
+        if req.kind == PrintKind::TargetCPUs {
+            writeln!(out, "Available CPUs for this target:").unwrap();
+            if let Some(cpu) = apple_cpu() {
+                writeln!(out, "    native - Select the CPU of the current host (currently {cpu}).").unwrap();
+            }
+            for cpu in APPLE_CPUS {
+                writeln!(out, "    {cpu}").unwrap();
+            }
+        } else if req.kind == PrintKind::TargetFeatures {
             let mut names: Vec<_> = sess.target.rust_target_features().iter()
                 // As in the pinned rustc, transactional memory is unavailable.
                 .filter(|(name, gate, _)| gate.in_cfg() && *name != "tme")
@@ -126,7 +190,10 @@ impl CodegenBackend for Fill {
     }
 
     fn target_cpu(&self, sess: &Session) -> String {
-        sess.opts.cg.target_cpu.as_deref().unwrap_or(&sess.target.cpu).to_string()
+        let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(&sess.target.cpu);
+        #[cfg(target_arch = "aarch64")]
+        let cpu = apple_name(cpu);
+        cpu.to_string()
     }
 
     fn provide(&self, p: &mut Providers) {

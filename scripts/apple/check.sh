@@ -12,6 +12,13 @@ for flag in '' -Zunstable-options; do
     "$tc/bin/rustc" $flag "-Zcodegen-backend=$backend" --print cfg >"$scratch/scint"
     diff -u "$scratch/stock" "$scratch/scint"
 done
+for cpu in apple-m{1..5} native; do
+    for flag in '' -Zunstable-options; do
+        "$tc/bin/rustc" $flag -Ctarget-cpu="$cpu" --print cfg >"$scratch/stock"
+        "$tc/bin/rustc" $flag -Ctarget-cpu="$cpu" "-Zcodegen-backend=$backend" --print cfg >"$scratch/scint"
+        diff -u "$scratch/stock" "$scratch/scint"
+    done
+done
 for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
     for tool in stock scint; do
         flags=(--color=never)
@@ -38,6 +45,8 @@ fn main() {
 }
 RS
 cd "$scratch"
+"$tc/bin/rustc" "-Zcodegen-backend=$backend" -Ctarget-cpu=native -O -Cembed-bitcode=no first.rs
+./first
 cc -Wall -Werror -O2 -c "$here/aggregates.c" -o aggregates.o
 for level in 0 3; do
     FILL_LOG="$scratch/log" "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no first.rs
