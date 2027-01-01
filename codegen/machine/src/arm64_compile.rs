@@ -377,6 +377,7 @@ impl Compiler {
                 let small_copy = i.op == Op::Copy && i.aux & Bits::OVERLAP == 0
                     && matches!(Ref(i.c).kind(), Kind::Int(0..=64));
                 if call || matches!(i.op, Op::ThreadAddr | Op::Set) || (i.op == Op::Copy && !small_copy) {
+                    self.colors.clobber(k);
                     start = n;
                 }
             }
@@ -386,7 +387,15 @@ impl Compiler {
     fn allocate(&mut self, b: &Body) {
         self.saved = self.colors.assign(b, &self.uses, &mut self.home);
         for (k, q) in b.blocks.iter().enumerate() {
+            let volatile = self.colors.volatile(k);
             let mut occupied = [0; 7];
+            if volatile != 0 {
+                for (r, until) in occupied.iter_mut().enumerate() {
+                    if volatile & (1 << r) != 0 {
+                        *until = q.end;
+                    }
+                }
+            }
             let mut vectors = [0; 16];
             let mut preserved = [0; 10];
             let reserved = self.colors.reserved[k];
@@ -419,11 +428,11 @@ impl Compiler {
                 {
                     continue;
                 }
-                if last & REGISTER == 0 && i.op == Op::Param {
+                if last & REGISTER == 0 && i.op == Op::Param && k == 0 {
                     // Incoming integer arguments already have a register. Keep it
                     // until the first call, unless the final read shuffles results.
                     let end = b.insts[last as usize].op;
-                    if k == 0 && end != Op::Call && !(end == Op::Return && b.sigs[0].results > 1)
+                    if end != Op::Call && !(end == Op::Return && b.sigs[0].results > 1)
                         && let Some(&(_, Where::Int(r))) = self.args.get(i.c as usize)
                     {
                         self.home[v] = REGISTER | r as u32;

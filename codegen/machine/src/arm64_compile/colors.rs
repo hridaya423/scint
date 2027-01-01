@@ -1,7 +1,11 @@
-//! Allocate the ten callee-saved general registers. A live-through value
-//! occupies a register in the blocks between its definition and its uses.
-//! The local scan may use the remaining registers within each block.
+//! Reserve a register in every block between a definition and its uses.
+//! A range that stays clear of calls and the entry shuffle can use x2..x8,
+//! leaving more of x19..x28 for values that have to survive a call.
 use super::{Body, NONE, REGISTER};
+
+const PRESERVED: u32 = (1 << 10) - 1;
+const CLOBBER: u32 = 1 << 17;
+const VOLATILE: u32 = ((1 << 7) - 1) << 10;
 
 #[derive(Default)]
 struct Links {
@@ -40,7 +44,7 @@ pub(super) struct Colors {
     stack: Vec<u32>,
     seen: Vec<u32>,
     live: Vec<usize>,
-    pub(super) reserved: Vec<u16>,
+    pub(super) reserved: Vec<u32>,
 }
 
 impl Colors {
@@ -49,6 +53,17 @@ impl Colors {
         self.order.clear();
         self.reserved.clear();
         self.reserved.resize(b.blocks.len(), 0);
+        // The entry shuffle must preserve all argument registers.
+        self.clobber(0);
+    }
+
+    pub(super) fn clobber(&mut self, block: usize) {
+        self.reserved[block] |= CLOBBER | VOLATILE;
+    }
+
+    pub(super) fn volatile(&self, block: usize) -> u32 {
+        let used = self.reserved[block] & VOLATILE;
+        if self.reserved[block] & CLOBBER != 0 { 0 } else { used >> 10 }
     }
 
     pub(super) fn cross(&mut self, v: u32, block: u32) {
@@ -80,7 +95,7 @@ impl Colors {
         let mut budget = 12 * b.insts.len();
         let mut saved = 0;
         for &v in &self.order {
-            let mut free = 0x3ffu16;
+            let mut free = VOLATILE | PRESERVED;
             self.stack.clear();
             self.live.clear();
             self.consumers.push(v as usize, &mut self.stack);
@@ -105,12 +120,20 @@ impl Colors {
                 }
             }
             if free != 0 {
-                let index = free.trailing_zeros();
+                let index = if free & VOLATILE != 0 {
+                    31 - free.leading_zeros()
+                } else {
+                    free.trailing_zeros()
+                };
                 for &k in &self.live {
                     self.reserved[k] |= 1 << index;
                 }
-                saved = saved.max(index as usize + 1);
-                home[v as usize] = REGISTER | (19 + index);
+                home[v as usize] = if index < 10 {
+                    saved = saved.max(index as usize + 1);
+                    REGISTER | (19 + index)
+                } else {
+                    REGISTER | (2 + index - 10)
+                };
             }
         }
         saved
