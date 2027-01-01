@@ -403,7 +403,7 @@ impl Compiler {
         self.saved = self.colors.assign(b, &self.uses, &mut self.home);
         for (k, q) in b.blocks.iter().enumerate() {
             let volatile = self.colors.volatile(k);
-            let mut occupied = [0; 7];
+            let mut occupied = [0; colors::TEMP.len()];
             let mut result_regs = [0; 2];
             if volatile != 0 {
                 for (r, until) in occupied.iter_mut().enumerate() {
@@ -458,16 +458,16 @@ impl Compiler {
                         continue;
                     }
                 } else if last & REGISTER == 0 {
-                    // x9..x17 are scratch and Apple reserves x18.
-                    // On calls avoid all outgoing arguments and x8 (indirect result).
+                    // Calls reserve all outgoing arguments, x8 (indirect result)
+                    // and x15 (indirect function address).
                     let end = &b.insts[last as usize];
                     let safe = if end.op == Op::Call {
                         (b.sig_args(b.sig(end)).len().clamp(2, 8) - 2)..6
                     } else {
-                        0..7
+                        0..occupied.len()
                     };
                     if let Some(r) = safe.into_iter().find(|&r| occupied[r] <= id) {
-                        self.home[v] = REGISTER | (r as u32 + 2);
+                        self.home[v] = REGISTER | colors::TEMP[r] as u32;
                         occupied[r] = last;
                         continue;
                     }
@@ -2257,7 +2257,7 @@ impl Compiler {
 
     // Each pending copy reads at most one other destination. Peel the copies
     // with no readers first. What remains is a set of disjoint cycles, each of
-    // which can be rotated with a single temporary (x14:x15 for a vector).
+    // which can be rotated with a single temporary (x14:x11 for a vector).
     fn shuffle(&mut self, b: &Body, u: &Unit, first: u32, args: &[u32]) {
         let mut regs = [NONE; 32];
         self.transfers.clear();
@@ -2290,7 +2290,7 @@ impl Compiler {
                     let v = first + start as u32;
                     self.get(b, u, Ref::value(v), X14);
                     if b.insts[v as usize].result() == Ty::V128 {
-                        self.load_at(Asz::X, X15R, SP, self.home[v as usize] as i64 + 8);
+                        self.load_at(Asz::X, X11, SP, self.home[v as usize] as i64 + 8);
                     }
                 }
                 let mut k = start;
@@ -2303,7 +2303,7 @@ impl Compiler {
                     if cycle && src == start as u32 {
                         self.put_raw(dst, X14);
                         if ty == Ty::V128 {
-                            self.store_at(Asz::X, X15R, SP, home as i64 + 8);
+                            self.store_at(Asz::X, X11, SP, home as i64 + 8);
                         }
                         break;
                     }

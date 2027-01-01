@@ -1,11 +1,12 @@
 //! Reserve a register in every block between a definition and its uses.
-//! A range that stays clear of calls and the entry shuffle can use x2..x8,
+//! A range that stays clear of calls and the entry shuffle can use x2..x8 or x15,
 //! leaving more of x19..x28 for values that have to survive a call.
 use super::{Body, NONE, REGISTER};
 
 const PRESERVED: u32 = (1 << 10) - 1;
-const CLOBBER: u32 = 1 << 17;
-const VOLATILE: u32 = ((1 << 7) - 1) << 10;
+pub(super) const TEMP: [u8; 8] = [2, 3, 4, 5, 6, 7, 8, super::X15R];
+const CLOBBER: u32 = 1 << (10 + TEMP.len());
+const VOLATILE: u32 = CLOBBER - (1 << 10);
 
 #[derive(Default)]
 struct Links {
@@ -136,7 +137,7 @@ impl Colors {
                     saved = saved.max(index as usize + 1);
                     REGISTER | (19 + index)
                 } else {
-                    REGISTER | (2 + index - 10)
+                    REGISTER | TEMP[index as usize - 10] as u32
                 };
             }
         }
