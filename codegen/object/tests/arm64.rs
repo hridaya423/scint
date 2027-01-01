@@ -1951,6 +1951,40 @@ fn unwind_and_exceptions() {
         decls.push_str(&format!("extern \"C\" int64_t {name}(int64_t *, int64_t (*)(void));\n"));
     }
 
+    // Two identical exceptional edges followed by a different argument to
+    // the same landing pad. Only the first two may share a shuffle.
+    {
+        let (mut b, ps) = start(&[arg(Ty::Ptr); 3], &[arg(Ty::I64)]);
+        let sig = b.add_sig(Conv::C, 0, &[], &[arg(Ty::I64)]);
+        for k in 0..3 {
+            let flag = if k == 2 { ps[1] } else { ps[0] };
+            let l = b.add_list(&[0, k + 1, 0, 4, 1, flag.0]);
+            inst(&mut b, Op::Invoke, Ty::None, 1, ps[2], sig, l);
+            b.end();
+            b.begin(false, false);
+            let r = param(&mut b, Ty::I64, 0);
+            if k == 2 {
+                ret_one(&mut b, r);
+            }
+        }
+        b.begin(false, false);
+        b.blocks.last_mut().unwrap().landing = form::CLEANUP;
+        let exc = param(&mut b, Ty::Ptr, 0);
+        let flag = param(&mut b, Ty::Ptr, 1);
+        inst(&mut b, Op::Store, Ty::I64, 3 << 8, flag, Ref::int(91).unwrap(), 0);
+        inst(&mut b, Op::Resume, Ty::None, 0, exc, Ref::NONE, 0);
+        b.end();
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+        assert!(c.rows[0].pad.is_some());
+        assert_eq!(c.rows[0].pad, c.rows[1].pad);
+        assert_ne!(c.rows[1].pad, c.rows[2].pad);
+        export(&mut m, key, "t_three", &b);
+        key += 1;
+        decls.push_str("int64_t t_three(int64_t *, int64_t *, int64_t (*)(void));\n");
+    }
+
     // Plain Call: an exception thrown below unwinds through this frame to our caller.
     {
         let name = "t_passthrough";
@@ -1976,7 +2010,18 @@ extern "C" _Unwind_Reason_Code rust_eh_personality(int version, _Unwind_Action a
 }}
 static int64_t normal() {{ return 123; }}
 static int64_t thrower() {{ throw 42; }}
+static int left;
+static int64_t countdown() {{ if (--left == 0) throw 23; return 19; }}
 int main() {{
+    for (int i = 1; i <= 4; ++i) {{
+        int64_t a = 0, b = 0;
+        left = i;
+        try {{
+            if (t_three(&a, &b, countdown) != 19 || i != 4 || a || b) return 8;
+        }} catch (int e) {{
+            if (e != 23 || a != (i < 3 ? 91 : 0) || b != (i == 3 ? 91 : 0)) return 9;
+        }}
+    }}
     int64_t flag = 0;
     if (t_cleanup(&flag, normal) != 124 || flag != 0) {{ printf("FAIL cleanup normal\n"); return 1; }}
     int caught = 0;

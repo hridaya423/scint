@@ -262,6 +262,7 @@ pub struct Compiler {
     home: Vec<u32>,
     blocks: Vec<Label>,
     calls: Vec<Row>,
+    cleanups: Vec<(usize, u32, u32, u32)>,
     line_at: Vec<(u32, u32)>,
     args: Vec<(usize, Where)>,
     ways: Vec<(u32, u32, u32, u32)>,
@@ -279,6 +280,7 @@ impl Compiler {
         self.lines.clear();
         self.slot_at.clear();
         self.calls.clear();
+        self.cleanups.clear();
         self.line_at.clear();
         let own = b.sigs[0];
         if !matches!(own.conv, Conv::C | Conv::Rust | Conv::Cold) {
@@ -332,6 +334,7 @@ impl Compiler {
                 }
             }
         }
+        self.emit_cleanups(b, u);
         // AArch64 conditional jumps have a 19-bit signed word displacement.
         // Re-emit giant functions with local skips and long unconditional jumps.
         if direct && self.asm.len() > 1 << 20 {
@@ -341,6 +344,35 @@ impl Compiler {
         std::mem::swap(&mut self.rows, &mut self.calls);
         std::mem::swap(&mut self.lines, &mut self.line_at);
         Ok(0)
+    }
+
+    // Leave the normal return path contiguous. Consecutive calls often
+    // unwind to the same block with the same values, so they can share
+    // both the argument shuffle and the exception-table entry.
+    fn emit_cleanups(&mut self, b: &Body, u: &Unit) {
+        if self.cleanups.is_empty() {
+            return;
+        }
+        self.line_at.push((self.asm.len(), 0));
+        let mut previous = None;
+        for k in 0..self.cleanups.len() {
+            let (call, to, start, len) = self.cleanups[k];
+            let args = &b.lists[start as usize..][..len as usize];
+            let pad = if let Some((target, inputs, pad)) = previous
+                && target == to && inputs == args
+            {
+                pad
+            } else {
+                let pad = self.asm.len();
+                self.edge(b, u, to, args, 1);
+                let first = b.blocks[to as usize].start;
+                self.put_int(first, b.insts[first as usize].ty, X0R);
+                self.asm.b(self.blocks[to as usize]);
+                previous = Some((to, args, pad));
+                pad
+            };
+            self.calls[call].pad = Some((pad, b.blocks[to as usize].landing == form::HANDLER));
+        }
     }
 
     fn collect_ways(&mut self, b: &Body, i: &Inst) {
@@ -1821,19 +1853,10 @@ impl Compiler {
                         }
                     }
                 }
-                let normal = self.blocks[to as usize];
-                self.asm.b(normal);
-                let pad = self.asm.len();
-                let (to, start, len, before) = self.ways[1];
-                let catches = b.blocks[to as usize].landing == 2;
-                self.calls.last_mut().unwrap().pad = Some((pad, catches));
-                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
-                let first = b.blocks[to as usize].start;
-                if (first as usize) < self.home.len() {
-                    let ty = b.insts[first as usize].ty;
-                    self.put_int(first, ty, X0R);
-                }
                 self.jump(to, next);
+                let (to, start, len, before) = self.ways[1];
+                debug_assert_eq!(before, 1);
+                self.cleanups.push((self.calls.len() - 1, to, start, len));
             }
             Op::Jump | Op::Branch | Op::Switch => {
                 self.collect_ways(b, &i);
