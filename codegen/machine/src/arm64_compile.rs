@@ -788,14 +788,31 @@ impl Compiler {
     fn ldr_pageoff(&mut self, rt: u8, rn: u8, sym: u32, fix: Fix) {
         self.asm.ldr_pageoff(rt, rn, sym, fix);
     }
-    fn get_zero(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
-        let src = self.source(b, u, r, to);
+    fn unsigned(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, scratch: u8) -> u8 {
+        let src = self.source(b, u, r, scratch);
+        // These definitions write the entire word, including the high bits.
+        // The ABI gives no such guarantee for a parameter or return value.
+        if let Kind::Value(v) = r.kind() {
+            let def = &b.insts[v as usize];
+            if matches!(def.op, Op::Load | Op::Trunc | Op::ZExt | Op::Cmp | Op::Select |
+                Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor)
+                && def.result().is_int() && bytes(def.result()) <= bytes(t)
+            {
+                return src;
+            }
+        }
         match t {
-            Ty::I8 => self.asm.uxtb(to, src),
-            Ty::I16 => self.asm.uxth(to, src),
-            Ty::I32 => self.asm.mov(to, src, false),
-            _ if to != src => self.asm.mov(to, src, true),
-            _ => {}
+            Ty::I8 => self.asm.uxtb(scratch, src),
+            Ty::I16 => self.asm.uxth(scratch, src),
+            Ty::I32 => self.asm.mov(scratch, src, false),
+            _ => return src,
+        }
+        scratch
+    }
+    fn get_zero(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
+        let src = self.unsigned(b, u, r, t, to);
+        if src != to {
+            self.asm.mov(to, src, true);
         }
     }
     fn get_signed(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
@@ -940,14 +957,11 @@ impl Compiler {
         } else {
             (b.insts[n as usize].a, Ty::I8, yes)
         };
-        let mut reg = self.source(b, u, src, X9);
-        if t == Ty::I8 {
-            self.asm.uxtb(X9, reg);
-            reg = X9;
-        } else if t == Ty::I16 {
-            self.asm.uxth(X9, reg);
-            reg = X9;
-        }
+        let reg = if matches!(t, Ty::I8 | Ty::I16) {
+            self.unsigned(b, u, src, t, X9)
+        } else {
+            self.source(b, u, src, X9)
+        };
         if nonzero {
             self.asm.cbnz(reg, target, is64(t));
         } else {
@@ -1375,22 +1389,26 @@ impl Compiler {
                 if Self::zero_test(&i) && self.branch_uses_flags(b, n) {
                     return Ok(());
                 }
-                if matches!(t, Ty::I8 | Ty::I16) {
-                    if matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
-                        self.get_signed(b, u, i.a, t, X9);
-                        self.get_signed(b, u, i.b, t, X10);
-                    } else {
-                        self.get_zero(b, u, i.a, t, X9);
-                        self.get_zero(b, u, i.b, t, X10);
-                    }
+                let narrow = matches!(t, Ty::I8 | Ty::I16);
+                if narrow && matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
+                    self.get_signed(b, u, i.a, t, X9);
+                    self.get_signed(b, u, i.b, t, X10);
                     self.asm.cmp_reg(X9, X10, false);
                 } else {
-                    let x = self.source(b, u, i.a, X9);
-                    if let Kind::Int(k @ 0..=4095) = i.b.kind() {
-                        self.asm.subs_imm(31, x, k as u32, w64);
+                    let lhs = if narrow { self.unsigned(b, u, i.a, t, X9) }
+                              else { self.source(b, u, i.a, X9) };
+                    let immediate = match i.b.kind() {
+                        Kind::Int(k) if t == Ty::I8 => k as u8 as u32,
+                        Kind::Int(k) if t == Ty::I16 => k as u16 as u32,
+                        Kind::Int(k) => k as u32,
+                        _ => u32::MAX,
+                    };
+                    if immediate < 4096 {
+                        self.asm.subs_imm(31, lhs, immediate, w64);
                     } else {
-                        let y = self.source(b, u, i.b, X10);
-                        self.asm.cmp_reg(x, y, w64);
+                        let rhs = if narrow { self.unsigned(b, u, i.b, t, X10) }
+                                  else { self.source(b, u, i.b, X10) };
+                        self.asm.cmp_reg(lhs, rhs, w64);
                     }
                 }
                 if !self.branch_uses_flags(b, n) {
@@ -1404,8 +1422,8 @@ impl Compiler {
                     return Err("a constant vector");
                 };
                 let (bo, co, no) = (self.home[bv as usize] as i64, self.home[cv as usize] as i64, self.home[n as usize] as i64);
-                self.get_zero(b, u, i.a, Ty::I8, X9);
-                self.asm.subs_imm(31, X9, 0, false);
+                let condition = self.unsigned(b, u, i.a, Ty::I8, X9);
+                self.asm.subs_imm(31, condition, 0, false);
                 self.addr_into(SP, bo, X10);
                 self.addr_into(SP, co, X11);
                 self.asm.csel(X10, X10, X11, Ac::Ne, true);
@@ -1417,8 +1435,8 @@ impl Compiler {
             Op::Select => {
                 let x = self.source(b, u, i.b, X9);
                 let y = self.source(b, u, c, X10);
-                self.get_zero(b, u, i.a, Ty::I8, X11);
-                self.asm.subs_imm(31, X11, 0, false);
+                let condition = self.unsigned(b, u, i.a, Ty::I8, X11);
+                self.asm.subs_imm(31, condition, 0, false);
                 let dst = self.destination(n, X9);
                 self.asm.csel(dst, x, y, Ac::Ne, matches!(t, Ty::I64 | Ty::Ptr | Ty::F64));
                 if matches!(t, Ty::I8 | Ty::I16) {
