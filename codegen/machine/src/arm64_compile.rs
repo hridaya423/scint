@@ -294,7 +294,9 @@ impl Compiler {
             let l = self.blocks[k];
             self.asm.place(l);
             let q = b.blocks[k];
+            let mut deferred = None;
             for n in q.start + q.params as u32..q.end {
+                let address = deferred.take();
                 let i = &b.insts[n as usize];
                 // A slot address is setup, not source work: without it the line starts at
                 // the first real instruction after debug slots are initialized.
@@ -312,7 +314,16 @@ impl Compiler {
                 {
                     continue;
                 }
-                self.one(b, u, n, k as u32 + 1, direct)?;
+                if let Some(offset) = address {
+                    self.indexed_memory(b, u, n, offset, i);
+                } else if i.op == Op::Offset && self.uses[n as usize] == 1
+                    && n + 1 < q.end && Self::can_index(n, i, &b.insts[n as usize + 1])
+                {
+                    // Nothing writes a register between the address and its sole use.
+                    deferred = Some(i);
+                } else {
+                    self.one(b, u, n, k as u32 + 1, direct)?;
+                }
             }
         }
         // AArch64 conditional jumps have a 19-bit signed word displacement.
@@ -724,6 +735,43 @@ impl Compiler {
         self.get(b, u, r, scratch);
         scratch
     }
+    fn can_index(n: u32, addr: &Inst, access: &Inst) -> bool {
+        matches!(access.op, Op::Load | Op::Store)
+            && access.a == Ref::value(n) && access.ty != Ty::V128
+            && access.aux & Bits::ORDER == 0 && addr.aux < 64
+            && (matches!(addr.b.kind(), Kind::Int(_))
+                || (addr.c as i32 as i64 + access.c as i32 as i64 == 0
+                    && (addr.aux == 0 || addr.aux == mem_size(access.ty) as u16)))
+    }
+
+    fn indexed_memory(&mut self, b: &Body, u: &Unit, n: u32, addr: &Inst, i: &Inst) {
+        let size = mem_size(i.ty);
+        let load = i.op == Op::Load;
+        let base = self.source(b, u, addr.a, X9);
+        let reg = if load {
+            self.destination(n, X11)
+        } else if i.b == Ref::int(0).unwrap() {
+            31
+        } else {
+            self.source(b, u, i.b, X11)
+        };
+        if let Kind::Int(k) = addr.b.kind() {
+            let bias = addr.c as i32 as i64 + i.c as i32 as i64;
+            let at = (k as i64).wrapping_shl(addr.aux as u32).wrapping_add(bias);
+            if load {
+                self.load_at(size, reg, base, at);
+            } else {
+                self.store_at(size, reg, base, at);
+            }
+        } else {
+            let index = self.source(b, u, addr.b, X10);
+            self.asm.indexed(load, reg, base, index, addr.aux, size);
+        }
+        if load {
+            self.put_raw(n, reg);
+        }
+    }
+
     fn address(&mut self, b: &Body, u: &Unit, i: &Inst) -> (u8, i64) {
         let off = i.c as i32 as i64;
         if let Kind::Value(v) = i.a.kind() {

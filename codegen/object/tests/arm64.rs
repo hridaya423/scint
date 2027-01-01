@@ -1636,6 +1636,26 @@ fn control_flow_and_symbols() {
         checks.push_str(&format!("{{ int64_t a[8] = {{0,1,4,9,16,25,36,49}}; if ({name}(a + 2, 3) != 25 || {name}(a + 2, -2) != 0) {{ printf(\"FAIL {name}\\n\"); return 1; }} }}\n"));
     }
 
+    for (ty, shift, bias, c_ty) in [
+        (Ty::I8, 0, -1i32, "uint8_t"),
+        (Ty::I16, 1, 0, "uint16_t"),
+        (Ty::I32, 2, -4, "uint32_t"),
+        (Ty::I64, 3, 8, "uint64_t"),
+    ] {
+        let name = format!("index_{shift}");
+        let how = if shift < 2 { How::ZExt } else { How::Plain };
+        let (mut b, ps) = start(&[arg(Ty::Ptr), arg(Ty::I64), arg_h(ty, how)], &[arg_h(ty, how)]);
+        let p = inst(&mut b, Op::Offset, Ty::Ptr, shift, ps[0], ps[1], bias as u32);
+        inst(&mut b, Op::Store, ty, shift << 8, p, ps[2], (-bias) as u32);
+        let addr = inst(&mut b, Op::Offset, Ty::Ptr, shift, ps[0], Ref::int(-2).unwrap(), bias as u32);
+        let v = inst(&mut b, Op::Load, ty, shift << 8, addr, Ref::NONE, (-bias) as u32);
+        ret_one(&mut b, v);
+        form::verify::verify_final(&b).unwrap();
+        add_fn(&mut m, &mut key, &name, &b);
+        decls.push_str(&format!("extern {c_ty} {name}({c_ty} *, int64_t, {c_ty});\n"));
+        checks.push_str(&format!("{{ {c_ty} a[8] = {{0}}; if ({name}(a+4, -2, 123) != 123 || a[2] != 123 || a[3] != 0 || {name}(a+4, 1, 99) != 123 || a[5] != 99) return 1; }}\n"));
+    }
+
     // Thread-local data: initial bytes, zero-initialized, and ThreadAddr via _tlv_bootstrap.
     {
         let tls_key = 7200u32;

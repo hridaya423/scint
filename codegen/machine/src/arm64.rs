@@ -530,6 +530,13 @@ impl Asm {
             panic!("load/store offset {offset} does not fit; materialise the address first");
         }
     }
+    /// LDR/STR with an X register index scaled by zero or log2(access size).
+    pub fn indexed(&mut self, load: bool, rt: u8, rn: u8, rm: u8, shift: u16, size: Size) {
+        debug_assert!(shift == 0 || shift == size as u16);
+        self.word(Self::load_store_base(size, load, true)
+            | 0x0020_6800 | ((rm as u32) << 16) | (u32::from(shift != 0) << 12)
+            | ((rn as u32) << 5) | rt as u32);
+    }
     pub fn load(&mut self, rt: u8, rn: u8, offset: i64, size: Size) {
         self.memop(size, true, rt, rn, offset);
     }
