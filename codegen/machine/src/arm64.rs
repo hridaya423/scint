@@ -544,8 +544,12 @@ impl Asm {
         self.memop(size, false, rt, rn, offset);
     }
     fn fp_base(size: u8, load: bool) -> u32 {
-        // size: 2=S, 3=D, 4=Q
+        // size: 0=B, 1=H, 2=S, 3=D, 4=Q
         match (load, size) {
+            (true, 0) => 0x3D40_0000,
+            (false, 0) => 0x3D00_0000,
+            (true, 1) => 0x7D40_0000,
+            (false, 1) => 0x7D00_0000,
             (true, 2) => 0xBD40_0000,
             (false, 2) => 0xBD00_0000,
             (true, 3) => 0xFD40_0000,
@@ -554,6 +558,12 @@ impl Asm {
             (false, 4) => 0x3D80_0000,
             _ => unreachable!(),
         }
+    }
+    pub fn pair_q(&mut self, load: bool, rt: u8, rt2: u8, base: u8, offset: u32) {
+        debug_assert!(offset % 16 == 0 && offset < 64 * 16);
+        let opcode = if load { 0xAD40_0000 } else { 0xAD00_0000 };
+        self.word(opcode | ((offset / 16) << 15) | ((rt2 as u32) << 10)
+            | ((base as u32) << 5) | rt as u32);
     }
     pub fn load_fp(&mut self, rt: u8, rn: u8, offset: i64, size: u8) {
         let scale = 1i64 << size;

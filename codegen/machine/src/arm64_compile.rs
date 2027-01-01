@@ -30,6 +30,10 @@ fn is_float(t: Ty) -> bool {
 fn is64(t: Ty) -> bool {
     matches!(t, Ty::I64 | Ty::Ptr)
 }
+fn small_memory(i: &Inst) -> bool {
+    i.aux & (Bits::VOLATILE | Bits::ORDER) == 0 && matches!(Ref(i.c).kind(), Kind::Int(0..=64))
+}
+
 fn bytes(t: Ty) -> u32 {
     t.bytes()
 }
@@ -385,9 +389,9 @@ impl Compiler {
                         }
                     }
                 });
-                let small_copy = i.op == Op::Copy && i.aux & Bits::OVERLAP == 0
-                    && matches!(Ref(i.c).kind(), Kind::Int(0..=64));
-                if call || matches!(i.op, Op::ThreadAddr | Op::Set) || (i.op == Op::Copy && !small_copy) {
+                if call || i.op == Op::ThreadAddr
+                    || (matches!(i.op, Op::Copy | Op::Set) && !small_memory(i))
+                {
                     self.colors.clobber(k);
                     start = n;
                 }
@@ -701,6 +705,31 @@ impl Compiler {
             let tmp = if base == X16 { X17 } else { X16 };
             self.addr_into(base, off, tmp);
             self.asm.store_fp(fp, tmp, 0, code);
+        }
+    }
+
+    // A 63-byte move needs at most seven pieces. Keep them in v1..v7
+    // until all the reads have finished, even if the two ranges overlap.
+    // Decompose the tail exactly so no access can cross either end.
+    fn memory_chunks(&mut self, base: u8, len: u32, load: bool, fill: bool) {
+        let mut at = 0;
+        let mut fp = 1;
+        while len - at >= 32 {
+            self.asm.pair_q(load, fp, if fill { fp } else { fp + 1 }, base, at);
+            at += 32;
+            if !fill { fp += 2; }
+        }
+        for code in (0..=4).rev() {
+            if len & (1 << code) == 0 {
+                continue;
+            }
+            if load {
+                self.asm.load_fp(fp, base, at as i64, code);
+            } else {
+                self.asm.store_fp(fp, base, at as i64, code);
+            }
+            at += 1 << code;
+            if !fill { fp += 1; }
         }
     }
 
@@ -1630,30 +1659,31 @@ impl Compiler {
                     }
                 }
             }
+            Op::Copy | Op::Set if small_memory(&i) => {
+                let Kind::Int(len) = c.kind() else { unreachable!() };
+                if len != 0 {
+                    let dst = self.source(b, u, i.a, X9);
+                    let fill = i.op == Op::Set;
+                    if !fill {
+                        let src = self.source(b, u, i.b, X10);
+                        self.memory_chunks(src, len as u32, true, false);
+                    } else if let Kind::Int(0) = i.b.kind() {
+                        self.asm.word(0x4f00e401); // movi v1.16b, #0
+                    } else {
+                        let src = self.source(b, u, i.b, X10);
+                        self.asm.word(0x4e010c01 | ((src as u32) << 5)); // dup v1.16b, wN
+                    }
+                    self.memory_chunks(dst, len as u32, false, fill);
+                }
+            }
             Op::Copy => {
                 self.get(b, u, i.a, X9);
                 self.get(b, u, i.b, X10);
-                let overlap = i.aux & Bits::OVERLAP != 0;
-                match c.kind() {
-                    Kind::Int(k) if (0..=64).contains(&k) && !overlap => {
-                        let mut at = 0i64;
-                        for sz in [Asz::X, Asz::W, Asz::H, Asz::B] {
-                            let each = 1i64 << (sz as u32);
-                            while (k as i64) - at >= each {
-                                self.load_at(sz, X11, X10, at);
-                                self.store_at(sz, X11, X9, at);
-                                at += each;
-                            }
-                        }
-                    }
-                    _ => {
-                        self.get(b, u, c, X11);
-                        self.asm.add_imm(X0R, X9, 0, true);
-                        self.asm.add_imm(X1R, X10, 0, true);
-                        self.asm.add_imm(2, X11, 0, true);
-                        self.library(overlap as u32);
-                    }
-                }
+                self.get(b, u, c, X11);
+                self.asm.add_imm(X0R, X9, 0, true);
+                self.asm.add_imm(X1R, X10, 0, true);
+                self.asm.add_imm(2, X11, 0, true);
+                self.library((i.aux & Bits::OVERLAP != 0) as u32);
             }
             Op::Set => {
                 self.get(b, u, i.a, X9);
