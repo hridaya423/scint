@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 
-def test(toolchain, root):
+def test(toolchain, root, *, verbose=False, explicit=False):
     home = root / "rustup"
     registry = home / "toolchains"
     registry.mkdir(parents=True)
@@ -14,6 +14,8 @@ def test(toolchain, root):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RUST", "CARGO", "SCINT"))}
     env.update(RUSTUP_HOME=str(home), CARGO_HOME=str(root / ".cargo"), HOME=str(root),
                CARGO_TERM_COLOR="never", CARGO_TARGET_DIR=str(root / "target"))
+    if explicit:
+        env["RUSTC"] = str(toolchain / "bin/rustc")
     for src in ("src", "pm/src"):
         (root / src).mkdir(parents=True)
     (root / "Cargo.toml").write_text("""[package]
@@ -44,11 +46,14 @@ pub fn keep(_: TokenStream, item: TokenStream) -> TokenStream { item }
 """
 
     def run(command, fail=None, **extra):
-        proc = subprocess.run(["cargo", "+apple-test", command, "--offline", "-j2"], cwd=root,
+        proc = subprocess.run(["cargo", "+apple-test", command, "--offline", "-j2"] + (["-v"] if verbose else []), cwd=root,
                               env=dict(env, **extra), capture_output=True, text=True)
         if (proc.returncode != (101 if fail else 0)
                 or (fail and fail not in proc.stderr)):
             raise RuntimeError(proc.stderr)
+        if verbose and command == "build":
+            print(proc.stderr)
+            print([p.name for p in (root / "target").rglob("*") if "scint" in p.name])
         return proc.stderr
 
     macro.write_text(identity)

@@ -1,0 +1,74 @@
+name: Reproduce Apple toolchain checks
+on:
+  push:
+    branches: [perf/apple-silicon]
+    paths: ['.github/workflows/apple-recheck.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-driver
+          github-token: ${{ github.token }}
+          run-id: 53183932889
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-cargo
+          github-token: ${{ github.token }}
+          run-id: 53183932889
+      - name: Restore verified compiler
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          echo "8b666155b89d77b840db43072eb4cdf98bd26c69c2d6a52c8af37c3f6180a35b  apple-driver.tar.gz" | shasum -a 256 -c -
+          echo "73bc18fa9af9f9eb012c8b9e3f71c062bbf2516126bc24505f8379b6abb8ace2  apple-cargo.tar.gz" | shasum -a 256 -c -
+          tar -xzf apple-driver.tar.gz
+          tar -xzf apple-cargo.tar.gz -C standalone/bin
+          codesign --verify standalone/bin/cargo
+          rustup -V
+          ls -li $(which rustc rustup cargo)
+          standalone/bin/cargo -vV
+          standalone/bin/rustc -vV
+      - name: Inspect compiler eligibility and arguments
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, tempfile, sys
+          sys.path.insert(0,"scripts/apple")
+          import receipts
+          print("Relative directory in PATH",any(not os.path.isabs(x) for x in os.environ['PATH'].split(':')))
+          for mode in ("runner", "minimal", "explicit"):
+              try:
+                  with tempfile.TemporaryDirectory() as t:
+                      old = os.environ.copy()
+                      try:
+                          if mode == "minimal":
+                              os.environ.clear()
+                              os.environ.update(PATH=old["PATH"], HOME=old["HOME"], TMPDIR=t)
+                          receipts.test(Path("standalone").resolve(), Path(t), verbose=True, explicit=mode=="explicit")
+                          print(mode, 'passed')
+                          if mode == 'runner':
+                              break
+                      finally:
+                          os.environ.update(old)
+              except RuntimeError as e:
+                  print(mode, e)
+          PY
+      - name: Verify the unmodified test
+        run: python3 scripts/apple/receipts.py standalone
+      - name: Collect cold build evidence
+        if: success() || failure()
+        run: python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/mac.jsonl" --rounds 2
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: apple-samples
+          path: ${{ runner.temp }}/mac.jsonl
+          retention-days: 7
