@@ -2112,14 +2112,16 @@ fn large_frame_and_call() {
     const EXT: u32 = 99;
     m.extern_symbol(EXT, "c_echo", SymKind::Function);
     let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
-    let mut v = ps[0];
-    for _ in 0..600 {
-        v = inst(&mut b, Op::Add, Ty::I64, 0, v, Ref::int(1).unwrap(), 0);
-    }
+    b.slots.push(form::Slot { size: form::Const::Bits(65536), align: form::Const::Bits(16) });
+    let slot = inst(&mut b, Op::SlotAddr, Ty::Ptr, 0, Ref::NONE, Ref::NONE, 0);
+    inst(&mut b, Op::Store, Ty::I64, 3 << 8, slot, ps[0], 65528);
+    let v = Ref::int(600).unwrap();
     let sref = b.add_sig(Conv::C, 0, &[arg(Ty::I64)], &[arg(Ty::I64)]);
     let fsym = b.sym(Sym::Global(EXT as u64));
     let l = b.add_list(&[v.0]);
     let r = inst(&mut b, Op::Call, Ty::I64, 0, fsym, sref, l);
+    let original = inst(&mut b, Op::Load, Ty::I64, 3 << 8, slot, Ref::NONE, 65528);
+    let r = inst(&mut b, Op::Add, Ty::I64, 0, original, r, 0);
     ret_one(&mut b, r);
     form::verify::verify_final(&b).unwrap();
     let u = Unit { is_local: &|_| true };
@@ -2219,4 +2221,58 @@ fn sparse_macho_keys_cover_functions_data_and_externals() {
     assert!(object.function(key, "dup", Reach::Global, 4, &[], &[], &[]).is_err());
     assert!(object.function(key - 2, "dup", Reach::Global, 4, &[], &[], &[]).is_err());
     object.finish_with(&[], &[]).unwrap();
+}
+
+#[test]
+fn scalar_lifetimes() {
+    let mut m = MachO::new();
+    let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+    let mut value = ps[0];
+    for k in 1..=512 {
+        value = inst(&mut b, Op::Add, Ty::I64, 0, value, Ref::int(k).unwrap(), 0);
+    }
+    ret_one(&mut b, value);
+    form::verify::verify_final(&b).unwrap();
+    let mut c = Compiler::default();
+    c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+    assert!(c.frame_size <= 16, "a chain of additions needs at most its argument on the stack");
+    assert!(c.asm.code.len() < 4 * 540, "each addition fits in one instruction");
+    export(&mut m, 0, "chain", &b);
+
+    let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+    let mut live = vec![];
+    for k in 1..=11 {
+        live.push(inst(&mut b, Op::Add, Ty::I64, 0, ps[0], Ref::int(k).unwrap(), 0));
+    }
+    let ext = 42;
+    m.extern_symbol(ext, "clobber", SymKind::Function);
+    let callee = b.sym(Sym::Global(ext as u64));
+    let sig = add_func(&mut b, &[Ty::I64; 9], &[Ty::I64]);
+    let list = b.add_list(&live[..9].iter().rev().map(|v| v.0).collect::<Vec<_>>());
+    let mut value = inst(&mut b, Op::Call, Ty::I64, 0, callee, sig, list);
+    for v in live {
+        value = inst(&mut b, Op::Add, Ty::I64, 0, value, v, 0);
+    }
+    ret_one(&mut b, value);
+    form::verify::verify_final(&b).unwrap();
+    compile_object(&b, &|_| false, 1, "around_call", &mut m).unwrap();
+    link_run("lifetimes", &m.finish().unwrap(), r#"
+#include <stdint.h>
+extern uint64_t chain(uint64_t), around_call(uint64_t);
+uint64_t clobber(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+                 uint64_t f, uint64_t g, uint64_t h, uint64_t i) {
+    uint64_t r = a+2*b+3*c+4*d+5*e+6*f+7*g+8*h+9*i;
+    __asm__ volatile("mov x2,#0; mov x3,#0; mov x4,#0; mov x5,#0; mov x6,#0; mov x7,#0; mov x8,#0"
+                     ::: "x2","x3","x4","x5","x6","x7","x8");
+    return r;
+}
+int main(void) {
+    for (int i = -256; i < 256; ++i) {
+        uint64_t x = (uint64_t)i;
+        if (chain(x) != x + 512 * 513 / 2) return 1;
+        if (around_call(x) != 56*x + 165 + 66) return 2;
+    }
+    return 0;
+}
+"#, false);
 }
