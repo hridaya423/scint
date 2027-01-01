@@ -111,8 +111,32 @@ impl<'tcx> Bx<'_, 'tcx> {
         true
     }
     #[cfg(target_arch = "aarch64")]
-    pub fn arm_vector_call(&mut self, op: &str, args: &[OperandRef<'tcx, Val>], result: T) -> Option<Val> {
+    pub fn arm_register_call(&mut self, op: &str, args: &[OperandRef<'tcx, Val>], result: T) -> Option<Val> {
         use rustc_codegen_ssa::mir::operand::OperandValue;
+        if let Some(kind) = op.strip_prefix("crc32") {
+            use form::Ty::{I32, I64};
+
+            // The byte and halfword instructions also take a full W register.
+            let (word, data) = match kind {
+                "b" => (0x1ac14000, I32),
+                "h" => (0x1ac14400, I32),
+                "w" => (0x1ac14800, I32),
+                "x" => (0x9ac14c00, I64),
+                "cb" => (0x1ac15000, I32),
+                "ch" => (0x1ac15400, I32),
+                "cw" => (0x1ac15800, I32),
+                "cx" => (0x9ac15c00, I64),
+                _ => return None,
+            };
+            let [a, b] = args else { return None };
+            let (OperandValue::Immediate(x), OperandValue::Immediate(y)) = (a.val, b.val) else {
+                return None;
+            };
+            if result.machine() != Some(I32) || x.ty.machine() != Some(I32) || y.ty.machine() != Some(data) {
+                return None;
+            }
+            return Some(self.arm_leaf(word, &[x, y], result));
+        }
         // The AArch64 vector calling convention places operands in v0..v2
         // and returns v0, matching the destructive first operand.
         let word = match (op, args.len()) {
@@ -137,9 +161,14 @@ impl<'tcx> Bx<'_, 'tcx> {
             }
             *r = v;
         }
+        Some(self.arm_leaf(word, &regs[..args.len()], result))
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn arm_leaf(&mut self, word: u32, args: &[Val], result: T) -> Val {
         let code = [0xa9bf7bfd, 0x910003fd, word, 0xa8c17bfd, 0xd65f03c0].into_iter().flat_map(u32::to_le_bytes).collect();
         let name = self.raw_name(Raw { sym: 0, code, frame: Vec::new() });
-        Some(self.runtime(&name, &regs[..args.len()], result))
+        self.runtime(&name, args, result)
     }
 
     fn room(&mut self, operands: usize) -> Val {

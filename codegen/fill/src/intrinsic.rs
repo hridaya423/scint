@@ -354,7 +354,7 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         let t = self.immediate_backend_type(l);
         #[cfg(target_arch = "aarch64")]
         if let Some(instr) = name.strip_prefix("llvm.aarch64.") {
-            if let Some(v) = self.arm_vector_call(instr, args, t) {
+            if let Some(v) = self.arm_register_call(instr, args, t) {
                 return v;
             }
             if instr == "isb" && args.len() == 1 && args[0].immediate().constant() == Some(15) {
