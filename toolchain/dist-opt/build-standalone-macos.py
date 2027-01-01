@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import apple_std
+import workloads
 from in_tree import generator
 
 HERE = Path(__file__).resolve().parent
@@ -53,8 +54,8 @@ def prepare(root):
     return rust
 
 
-def build(rust, target, jobs, *, profile=None, generate=None, native_std=False):
-    key = generator(rust)
+def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, key=None):
+    key = key or generator(rust)
     tree = output("git", "-C", rust, "write-tree")
     identity = hashlib.sha256((tree + key).encode() + Path(__file__).read_bytes())
     if native_std:
@@ -158,6 +159,63 @@ def install(build_dir, base, dest, *, rust=None, stock=None, jobs=1):
             raise SystemExit("Standalone probe failed")
 
 
+TRAINING = ("fd", "mini-redis", "serde", "heapless")
+
+
+def training_set(dest, cargo):
+    for line in (HERE / "training.txt").read_text().splitlines():
+        fields = line.partition("#")[0].split()
+        if not fields or fields[0] not in TRAINING:
+            continue
+        name, repository, revision = fields[:3]
+        project = dest / name
+        run("git", "init", "-q", project)
+        run("git", "fetch", "-q", "--depth=1", f"https://github.com/{repository}.git",
+            revision, cwd=project)
+        run("git", "checkout", "-q", "--detach", revision, cwd=project)
+        manifest = project / "Cargo.toml"
+        source = manifest.read_text()
+        if "[workspace]" not in source:
+            source += "\n[workspace]\n"
+        if "[profile.dev]" not in source:
+            source += '\n[profile.dev]\ndebug = "line-tables-only"\n[profile.dev.package."*"]\ndebug = false\n'
+        manifest.write_text(source)
+        if not (project / "Cargo.lock").is_file():
+            run(cargo, "generate-lockfile", cwd=project)
+        run(cargo, "fetch", "--locked", "--target", HOST, cwd=project)
+
+
+def train(rust, stock, base, jobs):
+    profdata = stock / "lib/rustlib" / HOST / "bin/llvm-profdata"
+    if not profdata.is_file():
+        raise SystemExit(f"Install llvm-tools for Rust {VERSION} before training")
+    cargo = stock / "bin/cargo"
+    profile = rust.parent / "compiler.profdata"
+    with tempfile.TemporaryDirectory(dir=rust.parent) as scratch:
+        work = Path(scratch)
+        training_set(work, cargo)
+        raw = work / "raw"
+        raw.mkdir()
+        artifacts, _, key = build(rust, work / "instrumented", jobs, generate=raw,
+                                  native_std=base is None)
+        package = work / "stage"
+        previous = os.environ.get("LLVM_PROFILE_FILE")
+        try:
+            # Keep the bootstrap and relocation probes out of the training set.
+            os.environ["LLVM_PROFILE_FILE"] = str(work / "bootstrap-%4m.profraw")
+            install(artifacts, base, package, rust=rust, stock=stock, jobs=jobs)
+            os.environ["LLVM_PROFILE_FILE"] = str(raw / "%4m.profraw")
+            workloads.train(package / "bin/rustc", cargo, work, work, TRAINING, jobs, offline=True)
+        finally:
+            if previous is not None:
+                os.environ["LLVM_PROFILE_FILE"] = previous
+            else:
+                del os.environ["LLVM_PROFILE_FILE"]
+        run(profdata, "merge", "-j", str(min(4, jobs)), "-o", profile, raw)
+        run(profdata, "show", profile)
+    return profile, key
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="new build directory")
@@ -167,7 +225,10 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--profile", type=Path, help="optimized IR profile from llvm-profdata merge")
     group.add_argument("--generate", type=Path, help="emit training profiles into this directory")
+    group.add_argument("--train", action="store_true", help="profile the compiler on four held-out projects")
     args = parser.parse_args()
+    if args.j < 1:
+        parser.error("Expected a positive job count")
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("Requires Apple Silicon")
     stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
@@ -180,11 +241,14 @@ def main():
     if dest.exists():
         parser.error("Output already exists")
     rust = prepare(root)
+    key = None
+    if args.train:
+        args.profile, key = train(rust, stock, base, args.j)
     if args.generate:
         args.generate.mkdir(parents=True, exist_ok=True)
         os.environ["LLVM_PROFILE_FILE"] = str(args.generate.resolve() / "%4m.profraw")
     artifacts, identity, key = build(
-        rust, root / "target", args.j, profile=args.profile, generate=args.generate, native_std=base is None,
+        rust, root / "target", args.j, profile=args.profile, generate=args.generate, native_std=base is None, key=key,
     )
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         package = Path(temp) / "stage"

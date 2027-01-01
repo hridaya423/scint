@@ -59,7 +59,7 @@ def copy_artifacts(messages, target, lib):
 
 
 def standard_library(rust, stock, stage, jobs):
-    target = rust.parent / "build-std"
+    target = stage.parent / "build-std"
     target.mkdir(parents=True, exist_ok=True)
     lib = stage / "lib/rustlib" / HOST / "lib"
     compiler = stage / "bin/rustc"

@@ -42,9 +42,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the driver and its native standard library
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          TRAIN: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[pgo]') }}
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --no-self-update
-          python3 toolchain/dist-opt/build-standalone-macos.py "$RUNNER_TEMP/boot" "$PWD/standalone"
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --component llvm-tools
+          profile=()
+          if [[ "$TRAIN" == true ]]; then profile+=(--train); fi
+          python3 toolchain/dist-opt/build-standalone-macos.py "$RUNNER_TEMP/boot" "$PWD/standalone" "${profile[@]}"
       - name: Pack the test compiler
         run: tar -czf apple-driver.tar.gz standalone
       - uses: actions/upload-artifact@v4
