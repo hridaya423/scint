@@ -11,7 +11,51 @@ on:
 permissions:
   contents: read
 jobs:
+  reproduce:
+    if: contains(github.event.head_commit.message, '[reproduce]')
+    permissions:
+      actions: read
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53200170273
+          pattern: apple-*
+          merge-multiple: true
+      - name: Reproduce the passive re-export on the runner
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          tar -xzf apple-driver.tar.gz
+          tar -xzf apple-cargo.tar.gz -C standalone/bin
+          xcodebuild -version
+          python3 - <<'PYTHON'
+          import pathlib
+          p = pathlib.Path("scripts/apple/receipts.py")
+          s = p.read_text().replace('passive = run("check")', """
+              print(run("check", CARGO_LOG="cargo::compiler::build_runner=debug,cargo::compiler::fingerprint=debug"))
+              shutil.copytree(root / "target/debug", Path("inspect"), symlinks=True)
+              passive = run("check")""")
+          p.write_text(s)
+          PYTHON
+          python3 -u scripts/apple/receipts.py standalone
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-receipts
+          path: |
+            inspect/deps/libpm*.dylib
+            inspect/deps/*.d
+            inspect/.fingerprint/
+          include-hidden-files: true
+          retention-days: 1
   backend:
+    if: "!contains(github.event.head_commit.message, '[reproduce]')"
     runs-on: macos-26
     timeout-minutes: 25
     steps:
