@@ -743,20 +743,20 @@ impl Compiler {
         self.asm.ldr_pageoff(rt, rn, sym, fix);
     }
     fn get_zero(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
-        self.get(b, u, r, to);
+        let src = self.source(b, u, r, to);
         match t {
-            Ty::I8 => self.asm.uxtb(to, to),
-            Ty::I16 => self.asm.uxth(to, to),
-            Ty::I32 => self.asm.mov(to, to, false),
+            Ty::I8 => self.asm.uxtb(to, src),
+            Ty::I16 => self.asm.uxth(to, src),
+            Ty::I32 => self.asm.mov(to, src, false),
+            _ if to != src => self.asm.mov(to, src, true),
             _ => {}
         }
     }
     fn get_signed(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, to: u8) {
-        self.get(b, u, r, to);
+        let src = self.source(b, u, r, to);
         match t {
-            Ty::I8 => self.asm.sbfm(to, to, 0, 7, true),
-            Ty::I16 => self.asm.sbfm(to, to, 0, 15, true),
-            Ty::I32 => self.asm.sbfm(to, to, 0, 31, true),
+            Ty::I8 | Ty::I16 | Ty::I32 => self.asm.sbfm(to, src, 0, bytes(t) * 8 - 1, true),
+            _ if to != src => self.asm.mov(to, src, true),
             _ => {}
         }
     }
@@ -1218,60 +1218,48 @@ impl Compiler {
                 self.asm.fsqrt(0, 0, d);
                 self.put_float(n, t, 0);
             }
-            Op::Clz => {
-                self.get_zero(b, u, i.a, t, X9);
-                let a64 = t == Ty::I64;
-                self.asm.clz(X9, X9, a64);
+            Op::Clz | Op::Ctz | Op::Pop | Op::Swap => {
+                let dst = self.destination(n, X9);
                 let width = bytes(t) * 8;
-                if !a64 && width < 32 {
-                    self.asm.sub_imm(X9, X9, 32 - width, false);
-                }
-                self.put_int(n, t, X9);
-            }
-            Op::Ctz => {
-                self.get_zero(b, u, i.a, t, X9);
-                let a64 = t == Ty::I64;
-                self.asm.rbit(X9, X9, a64);
-                self.asm.clz(X9, X9, a64);
-                let width = bytes(t) * 8;
-                if !a64 {
-                    if width < 32 {
-                        self.asm.mov_imm(X10, width as u64, false);
-                        self.asm.cmp_reg(X9, X10, false);
-                        self.asm.csel(X9, X10, X9, Ac::Hi, false);
+                let src = if width < 32 {
+                    self.get_zero(b, u, i.a, t, X9);
+                    X9
+                } else {
+                    self.source(b, u, i.a, X9)
+                };
+                match i.op {
+                    Op::Clz => {
+                        self.asm.clz(dst, src, w64);
+                        if width < 32 {
+                            self.asm.sub_imm(dst, dst, 32 - width, false);
+                        }
                     }
+                    Op::Ctz => {
+                        // A sentinel above a short input handles zero without a branch.
+                        let src = if width < 32 {
+                            self.asm.orr_mask(X9, src, Asm::bitmask(1 << width, false).unwrap(), false);
+                            X9
+                        } else { src };
+                        self.asm.rbit(dst, src, w64);
+                        self.asm.clz(dst, dst, w64);
+                    }
+                    Op::Pop => {
+                        if w64 {
+                            self.asm.fmov_d_x(0, src);
+                        } else {
+                            self.asm.fmov_s_w(0, src);
+                        }
+                        self.asm.word(0x0e205800); // cnt v0.8b, v0.8b
+                        self.asm.word(0x0e31b800); // addv b0, v0.8b
+                        self.asm.fmov_w_s(dst, 0);
+                    }
+                    _ => match width {
+                        8 => self.asm.mov(dst, src, false),
+                        16 => self.asm.rev16(dst, src, false),
+                        _ => self.asm.rev(dst, src, w64),
+                    },
                 }
-                self.put_int(n, t, X9);
-            }
-            Op::Pop => {
-                self.get_zero(b, u, i.a, t, X9);
-                self.asm.lsr_imm(X11, X9, 1, true);
-                self.asm.mov_imm(X12, 0x5555_5555_5555_5555, true);
-                self.asm.and_reg(X11, X11, X12, true);
-                self.asm.sub_reg(X9, X9, X11, true);
-                self.asm.mov_imm(X12, 0x3333_3333_3333_3333, true);
-                self.asm.and_reg(X10, X9, X12, true);
-                self.asm.lsr_imm(X11, X9, 2, true);
-                self.asm.and_reg(X11, X11, X12, true);
-                self.asm.add_reg(X9, X10, X11, true);
-                self.asm.lsr_imm(X11, X9, 4, true);
-                self.asm.add_reg(X9, X9, X11, true);
-                self.asm.mov_imm(X12, 0x0f0f_0f0f_0f0f_0f0f, true);
-                self.asm.and_reg(X9, X9, X12, true);
-                self.asm.mov_imm(X12, 0x0101_0101_0101_0101, true);
-                self.asm.mul(X9, X9, X12, true);
-                self.asm.lsr_imm(X9, X9, 56, true);
-                self.put_int(n, t, X9);
-            }
-            Op::Swap => {
-                self.get_zero(b, u, i.a, t, X9);
-                match t {
-                    Ty::I8 => {}
-                    Ty::I16 => self.asm.rev16(X9, X9, false),
-                    Ty::I32 => self.asm.rev(X9, X9, false),
-                    _ => self.asm.rev(X9, X9, true),
-                }
-                self.put_int(n, t, X9);
+                self.put_raw(n, dst);
             }
             Op::Join => {
                 self.get(b, u, i.a, X9);
@@ -1381,15 +1369,16 @@ impl Compiler {
                 self.store_at(Asz::X, X13, SP, no + 8);
             }
             Op::Select => {
-                self.get(b, u, i.b, X9);
-                self.get(b, u, c, X10);
+                let x = self.source(b, u, i.b, X9);
+                let y = self.source(b, u, c, X10);
                 self.get_zero(b, u, i.a, Ty::I8, X11);
                 self.asm.subs_imm(31, X11, 0, false);
-                self.asm.csel(X9, X9, X10, Ac::Ne, true);
-                if t.is_float() {
-                    self.put_raw(n, X9);
+                let dst = self.destination(n, X9);
+                self.asm.csel(dst, x, y, Ac::Ne, matches!(t, Ty::I64 | Ty::Ptr | Ty::F64));
+                if matches!(t, Ty::I8 | Ty::I16) {
+                    self.put_int(n, t, dst);
                 } else {
-                    self.put_int(n, t, X9);
+                    self.put_raw(n, dst);
                 }
             }
             Op::Trunc | Op::Bits | Op::Same => {
@@ -1402,23 +1391,24 @@ impl Compiler {
                     self.store_at(Asz::X, X9, SP, no);
                     self.store_at(Asz::X, X10, SP, no + 8);
                 } else {
-                    self.get(b, u, i.a, X9);
-                    if t.is_float() {
-                        self.put_raw(n, X9);
-                    } else {
-                        self.put_int(n, t, X9);
-                    }
+                    let dst = self.destination(n, X9);
+                    self.get_zero(b, u, i.a, t, dst);
+                    self.put_raw(n, dst);
                 }
             }
             Op::ZExt => {
-                let from = i.from();
-                self.get_zero(b, u, i.a, from, X9);
-                self.put_int(n, t, X9);
+                let dst = self.destination(n, X9);
+                self.get_zero(b, u, i.a, i.from(), dst);
+                self.put_raw(n, dst);
             }
             Op::SExt => {
-                let from = i.from();
-                self.get_signed(b, u, i.a, from, X9);
-                self.put_int(n, t, X9);
+                let dst = self.destination(n, X9);
+                let src = self.source(b, u, i.a, X9);
+                self.asm.sbfm(dst, src, 0, bytes(i.from()) * 8 - 1, w64);
+                if t == Ty::I16 {
+                    self.asm.uxth(dst, dst);
+                }
+                self.put_raw(n, dst);
             }
             Op::FExt | Op::FTrunc => {
                 let from = i.from();
