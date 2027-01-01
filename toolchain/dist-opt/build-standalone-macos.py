@@ -180,8 +180,9 @@ def training_set(dest, cargo):
         if "[profile.dev]" not in source:
             source += '\n[profile.dev]\ndebug = "line-tables-only"\n[profile.dev.package."*"]\ndebug = false\n'
         manifest.write_text(source)
-        if not (project / "Cargo.lock").is_file():
-            run(cargo, "generate-lockfile", cwd=project)
+        lock = HERE / "training-locks" / f"{name}.lock"
+        if lock.is_file():
+            shutil.copyfile(lock, project / "Cargo.lock")
         run(cargo, "fetch", "--locked", "--target", HOST, cwd=project)
 
 
