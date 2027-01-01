@@ -54,10 +54,12 @@ def prepare(root):
     return rust
 
 
-def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, key=None, thin_lto=False):
+def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, key=None, thin_lto=False, bootstrap=None):
     key = key or generator(rust)
     tree = output("git", "-C", rust, "write-tree")
     identity = hashlib.sha256((tree + key).encode() + Path(__file__).read_bytes())
+    if bootstrap:
+        identity.update((bootstrap / "lib/rustlib" / HOST / "scint-native").read_bytes())
     if native_std:
         identity.update(Path(apple_std.__file__).read_bytes())
     if thin_lto:
@@ -104,12 +106,27 @@ def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, 
         if " " in path:
             raise ValueError("The profile path must be a single rustc argument")
         env["RUSTFLAGS"] += f" -Cprofile-{mode}={path} -Cllvm-args=-disable-vp"
+    cargo = ["cargo", "+" + VERSION]
+    if bootstrap:
+        cargo = [bootstrap / "bin/cargo"]
+        trace = target.parent / "native-driver.tsv"
+        trace.write_text("")
+        env.update(RUSTC=str(bootstrap / "bin/rustc"), RUSTDOC=str(bootstrap / "bin/rustdoc"),
+                   FILL_LOG=str(trace))
     run(
-        "cargo", "+" + VERSION, "build", "--locked", "--release", "-j", str(jobs),
+        *cargo, "build", "--locked", "--release", "-j", str(jobs),
         "-p", "rustc-main", "--features", "rustc-main/max_level_info",
         "-p", "rustdoc-tool", "--features", "rustdoc-tool/max_level_info",
         env=env, cwd=rust,
     )
+    if bootstrap:
+        rows = trace.read_text().splitlines()
+        required = {"rustc_driver", "rustc_main", "rustdoc", "rustdoc_tool_binary", "fill"}
+        if not required.issubset(r.partition(".")[0] for r in rows) or any(
+            not r.endswith("\tours") for r in rows
+        ):
+            raise SystemExit(f"Missing native driver evidence in {trace}")
+        print(f"Built {len(rows)} native compiler codegen units")
     return target / "release", identity, key
 
 
@@ -230,6 +247,8 @@ def main():
     parser.add_argument("--base", type=Path, help="use a matching bootstrap sysroot for comparison")
     parser.add_argument("-j", type=int, default=os.cpu_count())
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--self-host", type=Path, metavar="TOOLCHAIN",
+                       help="use a complete native Scint toolchain to build the compiler and standard library")
     group.add_argument("--profile", type=Path, help="optimized IR profile from llvm-profdata merge")
     group.add_argument("--generate", type=Path, help="emit training profiles into this directory")
     group.add_argument("--train", action="store_true", help="profile the compiler on four held-out projects")
@@ -238,9 +257,22 @@ def main():
         parser.error("Expected a positive job count")
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("Requires Apple Silicon")
-    stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
-    if f"commit-hash: {STOCK}" not in output(stock / "bin/rustc", "-vV").splitlines():
-        parser.error(f"Expected stock Rust {VERSION}")
+    bootstrap = args.self_host.resolve() if args.self_host else None
+    if bootstrap:
+        if args.base or args.thin_lto:
+            parser.error("--self-host requires native std and does not support LLVM ThinLTO")
+        marker = bootstrap / "lib/rustlib" / HOST / "scint-native"
+        if not marker.is_file() or not (bootstrap / "bin/cargo").is_file():
+            parser.error("Expected Scint with native std and Cargo")
+        std, driver, _ = marker.read_text().split()
+        version = output(bootstrap / "bin/rustc", "-vV").splitlines()
+        if std != driver or not {f"commit-hash: {driver}", f"host: {HOST}", f"release: {VERSION}"}.issubset(version):
+            parser.error(f"Expected a matching native Scint {VERSION} toolchain")
+        stock = bootstrap
+    else:
+        stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
+        if f"commit-hash: {STOCK}" not in output(stock / "bin/rustc", "-vV").splitlines():
+            parser.error(f"Expected stock Rust {VERSION}")
     base = args.base.resolve() if args.base else None
     if base and f"commit-hash: {BASE}" not in output(base / "bin/rustc", "-vV").splitlines():
         parser.error(f"Expected the Scint bootstrap built at {BASE}")
@@ -256,7 +288,7 @@ def main():
         os.environ["LLVM_PROFILE_FILE"] = str(args.generate.resolve() / "%4m.profraw")
     artifacts, identity, key = build(
         rust, root / "target", args.j, profile=args.profile, generate=args.generate, native_std=base is None,
-        key=key, thin_lto=args.thin_lto,
+        key=key, thin_lto=args.thin_lto, bootstrap=bootstrap,
     )
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         package = Path(temp) / "stage"
