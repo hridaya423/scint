@@ -8,6 +8,36 @@ unsafe fn compare(x: [u8; 16], y: [u8; 16]) {
     unsafe {
         let a: uint8x16_t = transmute(x);
         let b: uint8x16_t = transmute(y);
+        macro_rules! add_pairs {
+            ($in:ty, $out:ty, $n:literal, $add:ident, $acc:ident) => {{
+                let input: [$in; 2 * $n] = transmute(x);
+                let extra: [$out; $n] = transmute(y);
+                let sum: [$out; $n] = transmute($add(transmute(x)));
+                let acc: [$out; $n] = transmute($acc(transmute(y), transmute(x)));
+                for i in 0..$n {
+                    let pair = input[2*i] as $out + input[2*i + 1] as $out;
+                    assert_eq!(sum[i], pair);
+                    assert_eq!(acc[i], pair.wrapping_add(extra[i]));
+                }
+            }};
+        }
+        add_pairs!(u8, u16, 8, vpaddlq_u8, vpadalq_u8);
+        add_pairs!(u16, u32, 4, vpaddlq_u16, vpadalq_u16);
+        add_pairs!(u32, u64, 2, vpaddlq_u32, vpadalq_u32);
+        let lo: [u32; 4] = transmute(x);
+        let hi: [u32; 4] = transmute(y);
+        let sums: [u32; 2] = transmute(vpadd_u32(
+            vget_low_u32(vreinterpretq_u32_u8(a)), vget_high_u32(vreinterpretq_u32_u8(b))));
+        assert_eq!(sums, [lo[0].wrapping_add(lo[1]), hi[2].wrapping_add(hi[3])]);
+        let m: [u16; 8] = transmute(x);
+        let n: [u16; 8] = transmute(y);
+        let lanes: [u32; 4] = transmute(vmlal_u16(vdupq_n_u32(291),
+            vget_low_u16(vreinterpretq_u16_u8(a)), vget_low_u16(vreinterpretq_u16_u8(b))));
+        for i in 0..4 {
+            assert_eq!(lanes[i], 291 + u32::from(m[i]) * u32::from(n[i]));
+        }
+        assert_eq!(vaddlvq_u8(a), x.iter().map(|&v| v as u16).sum::<u16>());
+        assert_eq!(vaddlvq_u8(vdupq_n_u8(255)), 4080);
         assert_eq!(vaddvq_u8(a), x.iter().copied().fold(0u8, u8::wrapping_add));
         macro_rules! extract {
             ($($n:literal),*) => {$({
@@ -109,6 +139,16 @@ unsafe fn floats() {
 
 fn main() {
     unsafe { floats() };
+    if std::arch::is_aarch64_feature_detected!("aes") {
+        for (x, y) in [(0u64, 5u64), (7, 3), (1 << 63, 1 << 63), (u64::MAX, u64::MAX)] {
+            let (x,y) = black_box((x,y));
+            let mut expected = 0u128;
+            for i in 0..64 {
+                if (x >> i) & 1 == 1 { expected ^= u128::from(y) << i; }
+            }
+            assert_eq!(unsafe { vmull_p64(x, y) }, expected);
+        }
+    }
     let mut seed = 991u64;
     let mut bytes = || std::array::from_fn(|_| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);

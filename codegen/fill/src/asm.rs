@@ -113,6 +113,26 @@ impl<'tcx> Bx<'_, 'tcx> {
     #[cfg(target_arch = "aarch64")]
     pub fn arm_register_call(&mut self, op: &str, args: &[OperandRef<'tcx, Val>], result: T) -> Option<Val> {
         use rustc_codegen_ssa::mir::operand::OperandValue;
+        if op == "neon.uaddlv.i32.v16i8" {
+            let [arg] = args else { return None };
+            let OperandValue::Immediate(v) = arg.val else { return None };
+            if v.ty.machine() != Some(form::Ty::V128) || result.machine() != Some(form::Ty::I32) {
+                return None;
+            }
+            // UADDLV produces a halfword in h0. Return it zero-extended in w0.
+            return Some(self.arm_leaf(&[0x6e303800, 0x0e023c00], &[v], result));
+        }
+        if op == "neon.pmull64" {
+            let [a, b] = args else { return None };
+            let (OperandValue::Immediate(x), OperandValue::Immediate(y)) = (a.val, b.val) else {
+                return None;
+            };
+            if x.ty != T::I64 || y.ty != T::I64 || !matches!(result, T::Vector(_)) {
+                return None;
+            }
+            // PMULL takes two scalar inputs in vector registers and returns all of v0.
+            return Some(self.arm_leaf(&[0x9e670000, 0x9e670021, 0x0ee1e000], &[x, y], result));
+        }
         if let Some(kind) = op.strip_prefix("crc32") {
             use form::Ty::{I32, I64};
 
@@ -135,11 +155,15 @@ impl<'tcx> Bx<'_, 'tcx> {
             if result.machine() != Some(I32) || x.ty.machine() != Some(I32) || y.ty.machine() != Some(data) {
                 return None;
             }
-            return Some(self.arm_leaf(word, &[x, y], result));
+            return Some(self.arm_leaf(&[word], &[x, y], result));
         }
         // The AArch64 vector calling convention places operands in v0..v2
         // and returns v0, matching the destructive first operand.
         let word = match (op, args.len()) {
+            ("neon.addp.v2i32", 2) => 0x0ea1bc00,
+            ("neon.uaddlp.v8i16.v16i8", 1) => 0x6e202800,
+            ("neon.uaddlp.v4i32.v8i16", 1) => 0x6e602800,
+            ("neon.uaddlp.v2i64.v4i32", 1) => 0x6ea02800,
             ("crypto.sha256h", 3) => 0x5e024020,
             ("crypto.sha256h2", 3) => 0x5e025020,
             ("crypto.sha256su0", 2) => 0x5e282820,
@@ -161,12 +185,14 @@ impl<'tcx> Bx<'_, 'tcx> {
             }
             *r = v;
         }
-        Some(self.arm_leaf(word, &regs[..args.len()], result))
+        Some(self.arm_leaf(&[word], &regs[..args.len()], result))
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn arm_leaf(&mut self, word: u32, args: &[Val], result: T) -> Val {
-        let code = [0xa9bf7bfd, 0x910003fd, word, 0xa8c17bfd, 0xd65f03c0].into_iter().flat_map(u32::to_le_bytes).collect();
+    fn arm_leaf(&mut self, words: &[u32], args: &[Val], result: T) -> Val {
+        let code = [0xa9bf7bfd, 0x910003fd].into_iter()
+            .chain(words.iter().copied()).chain([0xa8c17bfd, 0xd65f03c0])
+            .flat_map(u32::to_le_bytes).collect();
         let name = self.raw_name(Raw { sym: 0, code, frame: Vec::new() });
         self.runtime(&name, args, result)
     }
@@ -242,6 +268,29 @@ impl<'tcx> Bx<'_, 'tcx> {
                 };
                 code.extend([0x3dc00400, 0x3dc00801, op, 0x3d800000]);
             }
+            (s, [Op::Out { place: None, .. }, a, b, Op::InOut { in_value, out_place: Some(p), .. }, yes, no])
+                if input(yes, 2) && input(no, 2) && in_value.layout.size.bytes() == 2
+                    && p.layout.size.bytes() == 2 =>
+            {
+                // Keep the branch-free select. The comparison width varies but
+                // only the low halfword of the chosen value is observable.
+                let Some((body, cond)) = s.rsplit_once(", ") else { return false };
+                let ne = match cond { "EQ" => 0, "NE" => 1 << 12, _ => return false };
+                let (load_a, load_b, xor, test, select) = match body {
+                    "eor {0:w}, {1:w}, {2:w}\ntst {0:w}, 0xffff\ncsel {3:w}, {4:w}, {5:w}"
+                        if input(a, 2) && input(b, 2) =>
+                        (0x79402009, 0x7940400a, 0x4a0a0129, 0x72003d3f, 0x1a8c016b),
+                    "eor {0:w}, {1:w}, {2:w}\ncmp {0:w}, 0\ncsel {3:w}, {4:w}, {5:w}"
+                        if input(a, 4) && input(b, 4) =>
+                        (0xb9401009, 0xb940200a, 0x4a0a0129, 0x7100013f, 0x1a8c016b),
+                    "eor {0:x}, {1:x}, {2:x}\ncmp {0:x}, 0\ncsel {3:x}, {4:x}, {5:x}"
+                        if input(a, 8) && input(b, 8) =>
+                        (0xf9400809, 0xf940100a, 0xca0a0129, 0xf100013f, 0x9a8c016b),
+                    _ => return false,
+                };
+                code.extend([load_a, load_b, 0x7940800b, 0x7940a00c, xor, test, select | ne, 0x7900600b]);
+            }
+            ("# {0}", [Op::In { .. }]) => {}
             _ if empty && operands.iter().all(|op| matches!(op, Op::In { .. } | Op::InOut { .. })) => {}
             _ => return false,
         }

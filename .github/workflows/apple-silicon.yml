@@ -119,8 +119,14 @@ jobs:
       - name: Check the remaining seven Linux benchmark projects on Apple Silicon
         if: matrix.suite == 'ecosystem'
         run: |
-          python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/ecosystem.jsonl" \
-            --projects bstr pest hyperfine StyLua dufs tokei mdBook --tasks check dev release --rounds 2
+          failed=0
+          for project in bstr pest hyperfine StyLua tokei mdBook dufs; do
+            log="$RUNNER_TEMP/$project.jsonl"
+            python3 scripts/apple/compare.py standalone "$log" --projects "$project" \
+              --tasks check dev release --rounds 2 || failed=1
+            if test -f "$log"; then cat "$log" >> "$RUNNER_TEMP/ecosystem.jsonl"; fi
+          done
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always() && matrix.suite == 'ecosystem'
         with:
