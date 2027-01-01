@@ -183,6 +183,9 @@ impl<'tcx> Bx<'_, 'tcx> {
                 if !empty && in_value.layout.size == place.layout.size =>
             {
                 code.extend(match (s, place.layout.size.bytes()) {
+                    ("fsqrt {0:h}, {0:h}", 2) => [0x7d400000, 0x1ee1c000, 0x7d000000],
+                    ("fsqrt {0:s}, {0:s}", 4) => [0xbd400000, 0x1e21c000, 0xbd000000],
+                    ("fsqrt {0:d}, {0:d}", 8) => [0xfd400000, 0x1e61c000, 0xfd000000],
                     ("frintn {0:h}, {0:h}", 2) => [0x7d400000, 0x1ee44000, 0x7d000000],
                     ("frintn {0:s}, {0:s}", 4) => [0xbd400000, 0x1e244000, 0xbd000000],
                     ("frintn {0:d}, {0:d}", 8) => [0xfd400000, 0x1e644000, 0xfd000000],

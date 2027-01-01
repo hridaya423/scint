@@ -8,6 +8,7 @@ unsafe fn compare(x: [u8; 16], y: [u8; 16]) {
     unsafe {
         let a: uint8x16_t = transmute(x);
         let b: uint8x16_t = transmute(y);
+        assert_eq!(vaddvq_u8(a), x.iter().copied().fold(0u8, u8::wrapping_add));
         let shuffled: [u8; 16] = transmute(vqtbl1q_u8(a, b));
         let pairs: [u8; 16] = transmute(vpmaxq_u8(a, b));
         let difference: [u8; 16] = transmute(vqsubq_u8(a, b));
