@@ -247,9 +247,7 @@ pub struct Compiler {
     pub frame_size: u32,
     /// Offset from function start to the end of the prologue.
     pub prologue: u32,
-    out_size: u32,
-    wait_base: u32,
-    wait_size: u32,
+    transfers: Vec<(u32, u32)>,
     uses: Vec<u32>,
     last: Vec<u32>,
     colors: colors::Colors,
@@ -463,23 +461,14 @@ impl Compiler {
         let n = b.insts.len();
         self.lifetimes(b);
         let mut out = 0u32;
-        let mut most = 0u32;
         for i in &b.insts {
             if matches!(i.op, Op::Call | Op::Invoke) {
                 let s = *b.sig(i);
                 let stack = places(b, &s, |_, _| {})?;
                 out = out.max(stack);
             }
-            if matches!(i.op, Op::Invoke | Op::Jump | Op::Branch | Op::Switch) {
-                b.edges(i, |_, args, _, _| most = most.max(args.len() as u32));
-            }
         }
-        let out_size = out.next_multiple_of(16);
-        let wait_size = most * 16;
-        self.out_size = out_size;
-        self.wait_base = out_size;
-        self.wait_size = wait_size;
-        let mut top = out_size + wait_size;
+        let mut top = out.next_multiple_of(16);
         self.home.clear();
         self.home.resize(n, NONE);
         self.args.clear();
@@ -2140,38 +2129,86 @@ impl Compiler {
             }
             false
         });
-        let wait_base = self.wait_base;
-        let wait = |k: usize| wait_base + 16 * k as u32;
-        if clash {
+        if !clash {
             for (k, &r) in args.iter().enumerate() {
-                let ty = b.insts.get(first as usize + k).map_or(Ty::I64, |x| x.result());
-                self.copy_ref_to(b, u, Ref(r), wait(k), ty);
+                let dst = first as usize + k;
+                self.copy_ref_to(b, u, Ref(r), self.home[dst], b.insts[dst].result());
+            }
+            return;
+        }
+        self.shuffle(b, u, first, args);
+    }
+
+    // Each pending copy reads at most one other destination. Peel the copies
+    // with no readers first. What remains is a set of disjoint cycles, each of
+    // which can be rotated with a single temporary (x14:x15 for a vector).
+    fn shuffle(&mut self, b: &Body, u: &Unit, first: u32, args: &[u32]) {
+        let mut regs = [NONE; 32];
+        self.transfers.clear();
+        self.transfers.resize(args.len(), (0, NONE));
+        for k in 0..args.len() {
+            if let Some(reg) = register(self.home[first as usize + k]) {
+                regs[reg as usize] = k as u32;
             }
         }
         for (k, &r) in args.iter().enumerate() {
-            if Ref(r) == Ref::value(first + k as u32) {
-                continue;
-            }
-            let ty = b.insts.get(first as usize + k).map_or(Ty::I64, |x| x.result());
-            let dst = self.home[first as usize + k] as i64;
-            if clash {
-                let src = wait(k) as i64;
-                if ty == Ty::V128 {
-                    self.load_at(Asz::X, X12, SP, src);
-                    self.load_at(Asz::X, X13, SP, src + 8);
-                    self.store_at(Asz::X, X12, SP, dst);
-                    self.store_at(Asz::X, X13, SP, dst + 8);
-                } else {
-                    self.load_at(Asz::X, X12, SP, src);
-                    self.put_raw(first + k as u32, X12);
+            if let Kind::Value(v) = Ref(r).kind() {
+                let src = match register(self.home[v as usize]) {
+                    Some(reg) => regs[reg as usize],
+                    None if v.wrapping_sub(first) < args.len() as u32 => v - first,
+                    None => NONE,
+                };
+                if src != NONE {
+                    self.transfers[k].1 = src;
+                    self.transfers[src as usize].0 += 1;
                 }
-            } else {
-                self.copy_ref_to(b, u, Ref(r), self.home[first as usize + k], ty);
+            }
+        }
+        for cycle in [false, true] {
+            for start in 0..args.len() {
+                let (readers, src) = self.transfers[start];
+                if readers == NONE || src == start as u32 || (!cycle && readers != 0) {
+                    continue;
+                }
+                if cycle {
+                    let v = first + start as u32;
+                    self.get(b, u, Ref::value(v), X14);
+                    if b.insts[v as usize].result() == Ty::V128 {
+                        self.load_at(Asz::X, X15R, SP, self.home[v as usize] as i64 + 8);
+                    }
+                }
+                let mut k = start;
+                loop {
+                    let dst = first + k as u32;
+                    let ty = b.insts[dst as usize].result();
+                    let home = self.home[dst as usize];
+                    let src = self.transfers[k].1;
+                    self.transfers[k].0 = NONE;
+                    if cycle && src == start as u32 {
+                        self.put_raw(dst, X14);
+                        if ty == Ty::V128 {
+                            self.store_at(Asz::X, X15R, SP, home as i64 + 8);
+                        }
+                        break;
+                    }
+                    self.copy_ref_to(b, u, Ref(args[k]), home, ty);
+                    if src == NONE {
+                        break;
+                    }
+                    k = src as usize;
+                    self.transfers[k].0 -= 1;
+                    if self.transfers[k].0 != 0 {
+                        break;
+                    }
+                }
             }
         }
     }
 
     fn copy_ref_to(&mut self, b: &Body, u: &Unit, r: Ref, dest: u32, ty: Ty) {
+        if matches!(r.kind(), Kind::Value(v) if self.home[v as usize] == dest) {
+            return;
+        }
         let d = dest as i64;
         if ty == Ty::V128 {
             if let Kind::Value(v) = r.kind() {
@@ -2181,13 +2218,11 @@ impl Compiler {
                 self.store_at(Asz::X, X12, SP, d);
                 self.store_at(Asz::X, X13, SP, d + 8);
             }
-        } else if !matches!(r.kind(), Kind::Value(v) if self.home[v as usize] == dest) {
-            if let Some(reg) = register(dest) {
-                self.get(b, u, r, reg);
-            } else {
-                let src = self.source(b, u, r, X12);
-                self.store_at(Asz::X, src, SP, d);
-            }
+        } else if let Some(reg) = register(dest) {
+            self.get(b, u, r, reg);
+        } else {
+            let src = self.source(b, u, r, X12);
+            self.store_at(Asz::X, src, SP, d);
         }
     }
 }

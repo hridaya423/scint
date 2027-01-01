@@ -2471,3 +2471,66 @@ int main(void) {
 }
 "#, false);
 }
+
+#[test]
+fn rotate_and_fan_out_across_registers_and_spills() {
+    let mut m = MachO::new();
+    let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+    let word = |v| Ref::int(v).unwrap();
+    let mut first = vec![1, 74, ps[0].0];
+    first.extend((1..=70).map(|i| word(i).0));
+    for x in [71, 73, 75] {
+        first.push(inst(&mut b, Op::Join, Ty::V128, 0, word(x), word(x + 1), 0).0);
+    }
+    let l = b.add_list(&first);
+    inst(&mut b, Op::Jump, Ty::None, 0, Ref::NONE, Ref::NONE, l);
+    b.end();
+    b.begin(false, false);
+    let count = param(&mut b, Ty::I64, 0);
+    let values: Vec<_> = (1..=70).map(|k| param(&mut b, Ty::I64, k)).collect();
+    let vectors: Vec<_> = (71..=73).map(|k| param(&mut b, Ty::V128, k)).collect();
+    let rest = inst(&mut b, Op::Sub, Ty::I64, 0, count, word(1), 0);
+    let more = inst(&mut b, Op::Cmp, Ty::I64, Cond::UGt as u16, count, word(1), 0);
+    let mut cycle = vec![1, 74, rest.0];
+    cycle.extend((0..64).map(|k| values[(k + 2) % 64].0));
+    for i in [65, 64, 65, 66, 68, 3] {
+        cycle.push(values[i].0);
+    }
+    cycle.extend([vectors[2].0, vectors[0].0, vectors[1].0, 2, 0]);
+    let l = b.add_list(&cycle);
+    inst(&mut b, Op::Branch, Ty::None, 0, more, Ref::NONE, l);
+    b.end();
+    b.begin(false, false);
+    let mut all = values;
+    for v in vectors {
+        for half in 0..2 {
+            all.push(inst(&mut b, Op::Half, Ty::I64, half, v, Ref::NONE, 0));
+        }
+    }
+    let mut hash = word(0);
+    for v in all {
+        let product = inst(&mut b, Op::Mul, Ty::I64, 0, hash, word(37), 0);
+        hash = inst(&mut b, Op::Add, Ty::I64, 0, product, v, 0);
+    }
+    ret_one(&mut b, hash);
+    form::verify::verify_final(&b).unwrap();
+    export(&mut m, 0, "rotate_words", &b);
+    link_run("shuffle", &m.finish().unwrap(), r#"
+#include <stdint.h>
+#include <string.h>
+extern uint64_t rotate_words(uint64_t);
+int main(void) {
+    uint64_t a[76], b[76];
+    for (int i = 0; i < 76; ++i) a[i] = i + 1;
+    for (int n = 1; n <= 100; ++n) {
+        uint64_t hash = 0;
+        for (int i = 0; i < 76; ++i) hash = hash * 37 + a[i];
+        if (rotate_words(n) != hash) return 1;
+        for (int i = 0; i < 64; ++i) b[i] = a[(i + 2) % 64];
+        int from[] = {65, 64, 65, 66, 68, 3, 74, 75, 70, 71, 72, 73};
+        for (int i = 0; i < 12; ++i) b[64 + i] = a[from[i]];
+        memcpy(a, b, sizeof a);
+    }
+}
+"#, false);
+}
