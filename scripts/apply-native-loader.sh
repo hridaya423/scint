@@ -15,6 +15,9 @@ case "$(uname -sm)" in
     'Linux x86_64') platform=linux ;;
     *) echo "Unsupported build host $(uname -sm)" >&2; exit 2 ;;
 esac
+if [[ $platform == macos && $1 == cargo ]]; then
+    git apply --index "$patches/native/cargo-apple.patch"
+fi
 tree=$(git write-tree)
 actual=$tree
 if [[ $1 == rustc ]]; then

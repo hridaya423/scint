@@ -1,0 +1,79 @@
+diff --git a/src/compiler/build_runner/mod.rs b/src/compiler/build_runner/mod.rs
+index 77ec6c4..361d977 100644
+--- a/src/compiler/build_runner/mod.rs
++++ b/src/compiler/build_runner/mod.rs
+@@ -1969,11 +1969,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+                 && let Some(path) = RegistryMessageProvenance::metadata_path(&outputs)
+                 && (!self.requires_macro_receipt(unit)
+                     || (self.may_reuse_macro_receipt(unit)
+-                        && self.macro_receipt_holds(
++                        && (self.macro_receipt_holds(
+                             unit,
+                             &provenance,
+                             self.bcx.ws.is_member(&unit.pkg),
+-                        )))
++                        ) || self.only_identity_attributes(unit, &expected_provenance))))
+             {
+                 compiler_search_directories
+                     .extend(provenance.compiler_search_directories.iter().cloned());
+@@ -2405,8 +2405,10 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+     }
+ 
+     pub(super) fn identity_source(&self, unit: &Unit) -> Option<String> {
+-        if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+-            || !matches!(unit.target.kind(), crate::workspace::TargetKind::Lib(kinds)
++        if !cfg!(any(
++            all(target_os = "linux", target_arch = "x86_64"),
++            all(target_os = "macos", target_arch = "aarch64"),
++        )) || !matches!(unit.target.kind(), crate::workspace::TargetKind::Lib(kinds)
+                 if kinds.contains(&CrateType::ProcMacro))
+             || !self.unit_deps(unit).is_empty()
+             || self.compilation.host_linker().is_some()
+@@ -2440,7 +2442,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+     ) -> Option<(String, PathBuf, String)> {
+         let mut libraries = outputs
+             .iter()
+-            .filter(|o| o.path.extension().is_some_and(|x| x == "so"));
++            .filter(|o| o.path.extension().is_some_and(|x| x == std::env::consts::DLL_EXTENSION));
+         let path = &libraries.next()?.path;
+         if libraries.next().is_some() {
+             return None;
+diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
+index 9dbef06..e273aa0 100644
+--- a/src/compiler/mod.rs
++++ b/src/compiler/mod.rs
+@@ -483,8 +483,10 @@ fn supports_transitive_check_hash(runner: &BuildRunner<'_, '_>, unit: &Unit) ->
+ /// Whether `check` may take a library whose macros `build` has expanded, if the receipt
+ /// allows it. A macro which looks at `RUST_BACKTRACE` has that in its receipt.
+ pub(crate) fn may_accept_macro_receipts(gctx: &GlobalContext) -> bool {
+-    cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))
+-        && gctx.get_env_os("CARGO_INCREMENTAL").is_none_or(|value| value != "0")
++    cfg!(any(
++        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
++        all(target_os = "macos", target_arch = "aarch64"),
++    )) && gctx.get_env_os("CARGO_INCREMENTAL").is_none_or(|value| value != "0")
+         && gctx.build_config().is_ok_and(|build| build.incremental != Some(false))
+ }
+ 
+diff --git a/src/util/rustc.rs b/src/util/rustc.rs
+index fbaca9d..14448b7 100644
+--- a/src/util/rustc.rs
++++ b/src/util/rustc.rs
+@@ -255,7 +255,7 @@ impl Rustc {
+         })
+     }
+ 
+-    const DEFAULT_PROBE_FLAGS: [&str; 8] = [
++    const DEFAULT_PROBE_FLAGS: [&str; 10] = [
+         "--scint=ohm-check-relink-inputs",
+         "--scint=ohm-caller-local-cgus",
+         "--scint=ohm-stable-cgu-merging",
+@@ -264,6 +264,8 @@ impl Rustc {
+         "--scint=ohm-prefer-full-crate-hash",
+         "--scint=ohm-terminal-check-hash",
+         "--scint=ohm-transitive-check-hash",
++        "--scint=macro-receipt",
++        "--scint=identity-crate-v1",
+     ];
+ 
+     #[cfg(target_os = "linux")]
