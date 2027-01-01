@@ -1792,6 +1792,37 @@ fn v128_ops() {
         decls.push_str(&format!("extern uint32_t {name}(v16i8);\n"));
         checks.push_str(&format!("{{ uint8_t a[16]; uint32_t want=0; for (int i=0;i<16;i++) {{ a[i]=(uint8_t)((i*7+1)<<7 | (i*13)); want |= (uint32_t)((a[i]>>7)&1)<<i; }} v16i8 va; memcpy(&va,a,16); if ({name}(va) != want) {{ printf(\"FAIL {name} got %u want %u\\n\", {name}(va), want); return 1; }} }}\n"));
     }
+    for (op, source, dest, min, max) in [
+        ("packssdw", "int32_t", "int16_t", -32768, 32767),
+        ("packsswb", "int16_t", "int8_t", -128, 127),
+        ("packuswb", "int16_t", "uint8_t", 0, 255),
+    ] {
+        let name = format!("t_v_{op}");
+        let (mut b, ps) = start(&[arg(Ty::V128), arg(Ty::V128)], &[arg(Ty::V128)]);
+        let v = inst(&mut b, Op::Vec, Ty::V128, form::vector::number(op), ps[0], ps[1], 0);
+        ret_one(&mut b, v);
+        form::verify::verify_final(&b).unwrap();
+        define(&mut m, &name, &b);
+        decls.push_str(&format!("extern v16i8 {name}(v16i8, v16i8);\n"));
+        checks.push_str(&format!(r#"{{
+            {source} src[32/sizeof({source})];
+            {dest} got[16/sizeof({dest})];
+            for (int i=0; i<sizeof(src)/sizeof(*src); ++i)
+                src[i] = (i-4)*({max}+1)/2 + (i&1);
+            v16i8 a,b;
+            memcpy(&a,src,16);
+            memcpy(&b,(char*)src+16,16);
+            v16i8 r = {name}(a,b);
+            memcpy(got,&r,16);
+            for (int i=0; i<sizeof(got)/sizeof(*got); ++i) {{
+                int v = src[i];
+                int want = v < {min} ? {min} : v > {max} ? {max} : v;
+                if (got[i] != want) {{ printf("FAIL {name} lane %d\n", i); return 1; }}
+            }}
+        }}
+"#));
+    }
+
     // Vector Select, identity argument/return, and call to a C vector function.
     {
         let name = "t_v_select";

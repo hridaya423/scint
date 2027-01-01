@@ -1945,9 +1945,13 @@ impl Compiler {
                 let size = match name.as_bytes()[7] { b'b' => 1, b'w' => 2, b'd' => 4, _ => 8 };
                 0x4e013800 | lane(size) | if name.as_bytes()[6] == b'h' { 0x4000 } else { 0 }
             }
-            "packuswb" => {
-                self.asm.word(0x2e212800);
-                0x6e212820
+            "packssdw" | "packsswb" | "packuswb" => {
+                // SQXTN or SQXTUN writes the low half, then the second
+                // instruction narrows v1 into the high half without clearing it.
+                let narrow = if name.starts_with("packss") { 0x0e214800 } else { 0x2e212800 };
+                let low = narrow | lane(if name.ends_with("dw") { 2 } else { 1 });
+                self.asm.word(low);
+                low | 0x40000020
             }
             "pshufb" => {
                 self.asm.word(0x4f04e5e2); // movi v2.16b, #0x8f
