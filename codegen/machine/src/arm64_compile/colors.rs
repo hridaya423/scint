@@ -1,7 +1,7 @@
 //! Reserve a register in every block between a definition and its uses.
 //! A range that stays clear of calls and the entry shuffle can use x2..x8 or x15,
 //! leaving more of x19..x28 for values that have to survive a call.
-use super::{Body, NONE, REGISTER};
+use super::{Body, NONE, REGISTER, Ty};
 
 const PRESERVED: u32 = (1 << 10) - 1;
 pub(super) const TEMP: [u8; 8] = [2, 3, 4, 5, 6, 7, 8, super::X15R];
@@ -46,12 +46,14 @@ pub(super) struct Colors {
     seen: Vec<u32>,
     live: Vec<usize>,
     pub(super) reserved: Vec<u32>,
+    vectors: Vec<u16>,
 }
 
 impl Colors {
     pub(super) fn reset(&mut self, b: &Body) {
         self.consumers.reset(b.insts.len());
         self.order.clear();
+        self.vectors.clear();
         self.reserved.clear();
         self.reserved.resize(b.blocks.len(), 0);
         // The entry shuffle must preserve all argument registers.
@@ -82,7 +84,11 @@ impl Colors {
         self.consumers.head[v] != NONE
     }
 
-    pub(super) fn assign(&mut self, b: &Body, uses: &[u32], home: &mut [u32]) -> usize {
+    pub(super) fn vectors(&self, k: usize) -> u16 {
+        self.vectors.get(k).copied().unwrap_or(0)
+    }
+
+    pub(super) fn assign(&mut self, b: &Body, uses: &[u32], last: &[u32], home: &mut [u32]) -> usize {
         if self.order.is_empty() {
             return 0;
         }
@@ -100,7 +106,18 @@ impl Colors {
         let mut budget = 12 * b.insts.len();
         let mut saved = 0;
         for &v in &self.order {
-            let mut free = VOLATILE | PRESERVED;
+            let vector = b.insts[v as usize].result() == Ty::V128;
+            let mut free = if vector {
+                if last[v as usize] == NONE {
+                    continue;
+                }
+                if self.vectors.is_empty() {
+                    self.vectors.resize(b.blocks.len(), 0);
+                }
+                u16::MAX as u32
+            } else {
+                VOLATILE | PRESERVED
+            };
             self.stack.clear();
             self.live.clear();
             self.consumers.push(v as usize, &mut self.stack);
@@ -115,7 +132,12 @@ impl Colors {
                 }
                 self.seen[k] = v;
                 self.live.push(k);
-                free &= !self.reserved[k];
+                if vector {
+                    // Darwin preserves neither half of v16..v31 across a call.
+                    free &= if self.call_free(k) { !self.vectors[k] as u32 } else { 0 };
+                } else {
+                    free &= !self.reserved[k];
+                }
                 if free == 0 {
                     break;
                 }
@@ -124,7 +146,13 @@ impl Colors {
                     self.predecessors.push(k, &mut self.stack);
                 }
             }
-            if free != 0 {
+            if free != 0 && vector {
+                let index = free.trailing_zeros();
+                for &k in &self.live {
+                    self.vectors[k] |= 1 << index;
+                }
+                home[v as usize] = REGISTER | (16 + index);
+            } else if free != 0 {
                 let index = if free & VOLATILE != 0 {
                     31 - free.leading_zeros()
                 } else {

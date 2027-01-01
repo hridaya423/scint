@@ -352,6 +352,10 @@ impl Compiler {
         });
     }
 
+    fn vector_result(op: Op) -> bool {
+        matches!(op, Op::Load | Op::Join | Op::Splat | Op::LaneCmp | Op::Vec | Op::And | Op::Or | Op::Xor)
+    }
+
     // The high bit of a last-use position means the value survives a clobber
     // or participates in a shuffle that writes argument registers.
     fn lifetimes(&mut self, b: &Body) {
@@ -377,7 +381,11 @@ impl Compiler {
                         let vector_slot = b.insts[v as usize].result() == Ty::V128
                             && !matches!(i.op, Op::Half | Op::Store | Op::Vec | Op::Tops |
                                 Op::LaneCmp | Op::And | Op::Or | Op::Xor);
-                        *last = n | if shuffle || v < start || vector_slot {
+                        if vector_slot || *last == NONE {
+                            *last = NONE;
+                            return;
+                        }
+                        *last = n | if shuffle || v < start {
                             REGISTER
                         } else {
                             *last & REGISTER
@@ -385,7 +393,9 @@ impl Compiler {
                         if v < q.start {
                             let def = b.insts[v as usize];
                             let ty = def.result();
-                            if (ty.is_int() || ty == Ty::Ptr) && def.op != Op::SlotAddr {
+                            if ((ty.is_int() || ty == Ty::Ptr) && def.op != Op::SlotAddr)
+                                || (ty == Ty::V128 && Self::vector_result(def.op))
+                            {
                                 self.colors.cross(v, k as u32);
                             }
                         }
@@ -402,7 +412,7 @@ impl Compiler {
     }
 
     fn allocate(&mut self, b: &Body) {
-        self.saved = self.colors.assign(b, &self.uses, &mut self.home);
+        self.saved = self.colors.assign(b, &self.uses, &self.last, &mut self.home);
         for (k, q) in b.blocks.iter().enumerate() {
             let volatile = self.colors.volatile(k);
             let mut occupied = [0; colors::TEMP.len()];
@@ -415,6 +425,11 @@ impl Compiler {
                 }
             }
             let mut vectors = [0; 16];
+            let mut held = self.colors.vectors(k);
+            while held != 0 {
+                vectors[held.trailing_zeros() as usize] = q.end;
+                held &= held - 1;
+            }
             let mut preserved = [0; 10];
             let reserved = self.colors.reserved[k];
             for id in q.start..q.end {
@@ -427,8 +442,7 @@ impl Compiler {
                 let t = i.result();
                 let last = self.last[v];
                 if t == Ty::V128 && last > id && last < q.end
-                    && matches!(i.op, Op::Load | Op::Join | Op::Splat | Op::LaneCmp |
-                        Op::Vec | Op::And | Op::Or | Op::Xor)
+                    && Self::vector_result(i.op)
                 {
                     // Keep adjacent producers in v0 when the consumer reads it first.
                     // v16..v31 are caller-saved and never used as scratch or arguments.

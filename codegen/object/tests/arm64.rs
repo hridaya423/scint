@@ -2514,14 +2514,34 @@ fn all_logical_immediates() {
 #[test]
 fn vector_halves_with_and_without_spills() {
     let mut m = MachO::new();
-    for (k, count) in [2, 21].into_iter().enumerate() {
+    let cases = [("small", 2), ("spilled", 21), ("across", 15), ("around", 2), ("overflow", 21)];
+    m.extern_symbol(42, "erase", SymKind::Function);
+    for (k, (name, count)) in cases.into_iter().enumerate() {
         let (mut b, ps) = start(&[arg(Ty::I64); 2], &[arg(Ty::I64)]);
+        if k >= 2 {
+            let list = b.add_list(&[1, 0]);
+            inst(&mut b, Op::Jump, Ty::None, 0, Ref::NONE, Ref::NONE, list);
+            b.end();
+            b.begin(false, false);
+        }
         let mut values = Vec::new();
         for lane in 0..count {
             let add = Ref::int(lane).unwrap();
             let low = inst(&mut b, Op::Add, Ty::I64, 0, ps[0], add, 0);
             let high = inst(&mut b, Op::Sub, Ty::I64, 0, ps[1], add, 0);
             values.push(inst(&mut b, Op::Join, Ty::V128, 0, low, high, 0));
+        }
+        if k >= 2 {
+            let list = b.add_list(&[2, 0]);
+            inst(&mut b, Op::Jump, Ty::None, 0, Ref::NONE, Ref::NONE, list);
+            b.end();
+            b.begin(false, false);
+        }
+        if name == "around" {
+            let callee = b.sym(Sym::Global(42));
+            let sig = add_func(&mut b, &[], &[]);
+            let list = b.add_list(&[]);
+            inst(&mut b, Op::Call, Ty::None, 0, callee, sig, list);
         }
         let mut x = values.pop().unwrap();
         for y in values {
@@ -2532,11 +2552,20 @@ fn vector_halves_with_and_without_spills() {
         let diff = inst(&mut b, Op::Sub, Ty::I64, 0, low, high, 0);
         ret_one(&mut b, diff);
         form::verify::verify_final(&b).unwrap();
-        export(&mut m, k as u32, if k == 0 { "small" } else { "spilled" }, &b);
+        if name == "across" {
+            let mut c = Compiler::default();
+            c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+            assert!(c.frame_size < 15 * 16, "all 15 vectors fit in caller-saved registers");
+        }
+        export(&mut m, k as u32, name, &b);
     }
     link_run("vector_pressure", &m.finish().unwrap(), r#"
 #include <stdint.h>
 extern uint64_t small(uint64_t, uint64_t), spilled(uint64_t, uint64_t);
+extern uint64_t across(uint64_t, uint64_t), around(uint64_t, uint64_t), overflow(uint64_t, uint64_t);
+void erase(void) {
+    __asm__ volatile("movi v16.16b, #0\n movi v17.16b, #1" ::: "v16", "v17");
+}
 int main(void) {
     for (uint64_t n = 0; n < 1024; ++n) {
         uint64_t a = n * 0x3141592653589793ULL, b = n * 0x243f6a8885a308d3ULL;
@@ -2544,9 +2573,10 @@ int main(void) {
         for (int k = 0; k < 21; ++k) {
             lo ^= a + k;
             hi ^= b - k;
-            if (k == 1 && small(a,b) != lo-hi) return 1;
+            if (k == 1 && (small(a,b) != lo-hi || around(a,b) != lo-hi)) return 1;
+            if (k == 14 && across(a,b) != lo-hi) return 3;
         }
-        if (spilled(a,b) != lo-hi) return 2;
+        if (spilled(a,b) != lo-hi || overflow(a,b) != lo-hi) return 2;
     }
     return 0;
 }
