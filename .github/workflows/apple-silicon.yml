@@ -13,6 +13,7 @@ permissions:
 jobs:
   reproduce:
     if: contains(github.event.head_commit.message, '[reproduce]')
+    needs: [cargo]
     permissions:
       actions: read
       contents: read
@@ -26,33 +27,33 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: 53200170273
-          pattern: apple-*
-          merge-multiple: true
-      - name: Reproduce the passive re-export on the runner
+          name: apple-driver
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-cargo
+      - name: Run old driver with the new Cargo
         run: |
           rustup toolchain install 1.100.0 --profile minimal --no-self-update
           tar -xzf apple-driver.tar.gz
           tar -xzf apple-cargo.tar.gz -C standalone/bin
-          xcodebuild -version
-          python3 - <<'PYTHON'
-          import pathlib
-          p = pathlib.Path("scripts/apple/receipts.py")
-          s = p.read_text().replace('passive = run("check")', """
-              shutil.copytree(root / "target/debug/build", Path("inspect"), symlinks=True)
-              passive = run("check", CARGO_LOG="cargo::compiler::build_runner=debug,cargo::compiler::fingerprint=debug")""")
-          p.write_text(s)
-          PYTHON
-          python3 -u scripts/apple/receipts.py standalone
-      - uses: actions/upload-artifact@v4
-        if: always()
+          python3 scripts/apple/receipts.py standalone
+  allocation:
+    if: contains(github.event.head_commit.message, '[reproduce]')
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: synthetic-receipts
-          path: |
-            inspect/*/*/out/libpm*.dylib
-            inspect/*/*/out/*.d
-            inspect/*/*/fingerprint/
-          include-hidden-files: true
-          retention-days: 1
+          persist-credentials: false
+      - name: Establish a baseline for registers saved across Invoke
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          if cargo +1.100.0 test --manifest-path codegen/object/Cargo.toml --test arm64 unwind_and_exceptions >before.log 2>&1; then
+            echo "No unnecessary saves"
+            exit 1
+          fi
+          tail -20 before.log
+          grep 'unnecessary saves' before.log
   backend:
     if: "!contains(github.event.head_commit.message, '[reproduce]')"
     runs-on: macos-26

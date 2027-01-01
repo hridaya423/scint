@@ -30,7 +30,7 @@ index c25da3f..45304a6 100644
  #[global_allocator]
  static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 diff --git a/src/compiler/build_runner/mod.rs b/src/compiler/build_runner/mod.rs
-index 77ec6c4..9a9d790 100644
+index 77ec6c4..5779050 100644
 --- a/src/compiler/build_runner/mod.rs
 +++ b/src/compiler/build_runner/mod.rs
 @@ -1969,11 +1969,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
@@ -47,7 +47,26 @@ index 77ec6c4..9a9d790 100644
              {
                  compiler_search_directories
                      .extend(provenance.compiler_search_directories.iter().cloned());
-@@ -2405,8 +2405,10 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -2338,6 +2338,10 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+         if matches!(stored.macros, MacroReceipt::Pure) {
+             return true;
+         }
++        // The Apple observer can certify a passive load. It cannot trace an invocation.
++        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
++            return false;
++        }
+         let Ok(rustc) = super::prepare_rustc(self, unit) else {
+             return false;
+         };
+@@ -2401,12 +2405,17 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+     fn may_reuse_macro_receipt(&self, unit: &Unit) -> bool {
+         unit.profile.name == "dev"
+             && super::may_accept_macro_receipts(self.bcx.gctx)
+-            && (unit.profile.incremental || !self.bcx.ws.is_member(&unit.pkg))
++            // A passive re-export runs no macro code and cannot observe an address.
++            && (unit.profile.incremental
++                || !self.bcx.ws.is_member(&unit.pkg)
++                || cfg!(all(target_os = "macos", target_arch = "aarch64")))
      }
 
      pub(super) fn identity_source(&self, unit: &Unit) -> Option<String> {
@@ -60,7 +79,7 @@ index 77ec6c4..9a9d790 100644
                  if kinds.contains(&CrateType::ProcMacro))
              || !self.unit_deps(unit).is_empty()
              || self.compilation.host_linker().is_some()
-@@ -2440,7 +2442,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -2440,7 +2449,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
      ) -> Option<(String, PathBuf, String)> {
          let mut libraries = outputs
              .iter()
@@ -69,7 +88,7 @@ index 77ec6c4..9a9d790 100644
          let path = &libraries.next()?.path;
          if libraries.next().is_some() {
              return None;
-@@ -3183,7 +3185,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -3183,7 +3192,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
      }
 
      fn is_early_start_candidate(&self, unit: &Unit) -> bool {

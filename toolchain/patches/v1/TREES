@@ -4,7 +4,7 @@ wild 684732ec6beef736c5a28667172bb524f855abaa
 codegen eea7c91db12de016
 codegen-features shipped
 cargo-macos 37ab83a46be5cffcd10cbd3578945e9638a325c1
-cargo-macos-loader e9bac4adbd0bad424771706b4fffe9e1ff64ce70
+cargo-macos-loader 71513e991345dfef9aeabc6422041c1abc1f60e7
 cargo-linux-loader b1eca4a2aeb1a70498b6e25e9d0acc44fff4c147
 rustc-linux-loader be5a9092950de15efcca3a8055f1e2c2827c0c52
 rustc-macos-loader dc2c538bedae8b8e2186a338cdb4ec69acc2bbc9

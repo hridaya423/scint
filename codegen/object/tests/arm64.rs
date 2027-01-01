@@ -2040,6 +2040,37 @@ fn unwind_and_exceptions() {
         decls.push_str("int64_t t_three(int64_t *, int64_t *, int64_t (*)(void));\n");
     }
 
+    // Keep the first argument for the normal edge and the flag for
+    // unwinding. The three other arguments die at the call.
+    {
+        let word = arg(Ty::I64);
+        let ptr = arg(Ty::Ptr);
+        let (mut b, ps) = start(&[word, word, word, word, ptr, ptr], &[word]);
+        let sig = b.add_sig(Conv::C, 0, &[word; 4], &[word]);
+        let l = b.add_list(&[4, ps[0].0, ps[1].0, ps[2].0, ps[3].0, 1, 1, ps[0].0, 2, 1, ps[4].0]);
+        inst(&mut b, Op::Invoke, Ty::None, 1, ps[5], sig, l);
+        b.end();
+        b.begin(false, false);
+        let res = param(&mut b, Ty::I64, 0);
+        let saved = param(&mut b, Ty::I64, 1);
+        let sum = inst(&mut b, Op::Add, Ty::I64, 0, res, saved, 0);
+        ret_one(&mut b, sum);
+        b.begin(false, false);
+        b.blocks.last_mut().unwrap().landing = form::CLEANUP;
+        let exc = param(&mut b, Ty::Ptr, 0);
+        let flag = param(&mut b, Ty::Ptr, 1);
+        inst(&mut b, Op::Store, Ty::I64, 3 << 8, flag, Ref::int(37).unwrap(), 0);
+        inst(&mut b, Op::Resume, Ty::None, 0, exc, Ref::NONE, 0);
+        b.end();
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+        assert!(c.frame_size <= 32, "unnecessary saves in a {}-byte frame", c.frame_size);
+        export(&mut m, key, "t_forward", &b);
+        key += 1;
+        decls.push_str("int64_t t_forward(int64_t, int64_t, int64_t, int64_t, int64_t *, int64_t (*)(int64_t, int64_t, int64_t, int64_t));\n");
+    }
+
     // Plain Call: an exception thrown below unwinds through this frame to our caller.
     {
         let name = "t_passthrough";
@@ -2065,6 +2096,10 @@ extern "C" _Unwind_Reason_Code rust_eh_personality(int version, _Unwind_Action a
 }}
 static int64_t normal() {{ return 123; }}
 static int64_t thrower() {{ throw 42; }}
+static int64_t combine(int64_t a, int64_t b, int64_t c, int64_t d) {{
+    if (a < 0) throw d;
+    return a + b*10 + c*100 + d*1000;
+}}
 static int left;
 static int64_t countdown() {{ if (--left == 0) throw 23; return 19; }}
 int main() {{
@@ -2078,6 +2113,10 @@ int main() {{
         }}
     }}
     int64_t flag = 0;
+    if (t_forward(1, 2, 3, 4, &flag, combine) != 4322 || flag) return 10;
+    try {{ t_forward(-1, 2, 3, 4, &flag, combine); return 11; }}
+    catch (int64_t d) {{ if (d != 4 || flag != 37) return 12; }}
+    flag = 0;
     if (t_cleanup(&flag, normal) != 124 || flag != 0) {{ printf("FAIL cleanup normal\n"); return 1; }}
     int caught = 0;
     try {{ t_cleanup(&flag, thrower); }} catch (int e) {{ caught = e; }}

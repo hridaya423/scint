@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-def test(toolchain, root, launcher=None, *, custom=False):
+def test(toolchain, root, launcher=None, *, custom=False, ci=False):
     home = root / "rustup"
     registry = home / "toolchains"
     registry.mkdir(parents=True)
@@ -15,6 +15,10 @@ def test(toolchain, root, launcher=None, *, custom=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RUST", "CARGO", "SCINT"))}
     env.update(RUSTUP_HOME=str(home), CARGO_HOME=str(root / ".cargo"), HOME=str(root),
                CARGO_TERM_COLOR="never", CARGO_TARGET_DIR=str(root / "target"))
+    if ci:
+        env["CI"] = "true"
+    else:
+        env["CARGO_INCREMENTAL"] = "1"
     if launcher is not None:
         env["PATH"] = f"{launcher}{os.pathsep}{env['PATH']}"
     for src in ("src", "pm/src"):
@@ -134,5 +138,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         target = Path(sys.argv[1]).resolve()
         root = Path(work).resolve()
+        test(target, root / "ci", ci=True)
         test(target, root / "system")
         wrapped(target, root)
