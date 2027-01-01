@@ -417,7 +417,11 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     if merge && form::switch("SAME").as_deref() != Ok("0") {
         let any = |f: &opt::unit::Func| matches!(unit.symbols[f.sym as usize].linkage, Some((Linkage::LinkOnceAny | Linkage::WeakAny, _)));
         let all: Vec<_> = (funcs.iter().zip(&alive).zip(&unit.functions))
-            .map(|((n, &alive), f)| crate::same::One { sym: f.sym, align: f.align, body: (alive && f.section.is_none() && !any(n)).then_some(&n.body), shown: !n.hidden, name: &unit.symbols[f.sym as usize].name })
+            .map(|((n, &alive), f)| {
+                // Mach-O has no alias emitter. Keep every name that can be referenced by another unit.
+                let candidate = alive && f.section.is_none() && !any(n) && (!cfg!(target_os = "macos") || n.hidden);
+                crate::same::One { sym: f.sym, align: f.align, body: candidate.then_some(&n.body), shown: !n.hidden, name: &unit.symbols[f.sym as usize].name }
+            })
             .collect();
         s.same = crate::same::same(&all, unit.symbols.len());
         names_left.extend(all.iter().filter(|f| f.shown && s.same[f.sym as usize] != f.sym).map(|f| f.sym));

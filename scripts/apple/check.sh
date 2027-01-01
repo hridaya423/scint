@@ -73,6 +73,22 @@ for force in no yes; do
         grep -q '0x04000000' unwind
     fi
 done
+"$tc/bin/rustc" "-Zcodegen-backend=$backend" -O -Ccodegen-units=1 -Cembed-bitcode=no --crate-type=lib --emit=obj "$here/folding.rs"
+cc -Wall -Werror -O2 folding.o -x c -o folding - <<'C'
+#include <stdint.h>
+extern uint64_t (*const TABLE[])(uint64_t);
+extern uint64_t first(uint64_t), second(uint64_t);
+int main(void) {
+    for (uint64_t i = 0; i < 4096; ++i) {
+        uint64_t n = i * UINT64_C(0xd262c1c1fd04287b);
+        uint64_t x = (n << 9) | (n >> 55);
+        if (first(n) != (x ^ 0x7eed) || second(n) != (x ^ 0x7eed) ||
+            TABLE[0](n) != first(n) || TABLE[1](n) != second(n) || TABLE[2](n) != (x ^ 0x7eee))
+            return 1;
+    }
+}
+C
+./folding
 cc -Wall -Werror -O2 -c "$here/aggregates.c" -o aggregates.o
 for level in 0 3; do
     FILL_LOG="$scratch/log" "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no first.rs

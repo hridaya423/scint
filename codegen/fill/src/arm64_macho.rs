@@ -223,10 +223,8 @@ impl Writer for MachWriter {
 }
 
 /// Emits an ARM64 Mach-O object for a filled unit. Unsupported units return an error so the caller falls back to LLVM.
-pub(crate) fn object(unit: crate::Unit, hidden: bool, level: rustc_session::config::OptLevel, _merge: bool, _alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
-    // Mach-O has no alias emitter or secondary backend. A refusal must
-    // propagate even when this is the final LTO output.
-    crate::emit::object_with::<Arm64>(unit, hidden, level, false, false, cost)
+pub(crate) fn object(unit: crate::Unit, hidden: bool, level: rustc_session::config::OptLevel, merge: bool, _alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
+    crate::emit::object_with::<Arm64>(unit, hidden, level, merge, false, cost)
 }
 
 /// ARM64 allocator stubs: a direct branch to the default implementation, and a `ret` for the no-op shim.
