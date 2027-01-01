@@ -24,6 +24,8 @@ jobs:
           cargo +1.100.0 fetch --locked --manifest-path codegen/fill/Cargo.toml
           root=$(rustc +1.100.0 --print sysroot)
           python3 toolchain/dist-opt/build-backend.py "$root" "$root/bin/cargo" backend --release --native-only
+      - name: Exercise register allocation, unwinding and Mach-O on native hardware
+        run: cargo +1.100.0 test --manifest-path codegen/object/Cargo.toml --test arm64 -- --test-threads=1
       - name: Verify target settings and generated code
         run: |
           bash scripts/apple/check.sh "$PWD"/backend/libscint_native-*.dylib
@@ -88,12 +90,15 @@ jobs:
           tar -xzf apple-driver.tar.gz
           tar -xzf apple-cargo.tar.gz -C standalone/bin
           codesign --verify standalone/bin/cargo
-          python3 scripts/apple/receipts.py standalone
       - name: Time paired builds and check their output
         run: |
+          sysctl -n machdep.cpu.brand_string
+          sysctl -n hw.logicalcpu
           python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/mac.jsonl" --rounds 2
       - uses: actions/upload-artifact@v4
         with:
           name: apple-samples
           path: ${{ runner.temp }}/mac.jsonl
           retention-days: 7
+      - name: Verify procedural macro invalidation and reuse
+        run: python3 scripts/apple/receipts.py standalone
