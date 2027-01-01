@@ -269,6 +269,7 @@ impl MachO {
         let debug = self.debug.take();
         let mut o = WObject::new(object_writer::BinaryFormat::MachO, object_writer::Architecture::Aarch64, object_writer::Endianness::Little);
         o.set_mangling(Mangling::MachO);
+        o.set_subsections_via_symbols();
         let mut version = MachOBuildVersion::default();
         version.platform = PLATFORM_MACOS;
         version.minos = 0x000b_0000;

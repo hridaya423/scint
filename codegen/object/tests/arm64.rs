@@ -2343,3 +2343,29 @@ int main(void) {
 }
 "#, false);
 }
+
+#[test]
+fn mach_o_dead_strip_keeps_roots() {
+    let mut m = MachO::new();
+    for (key, name) in ["used_add", "unused_add"].into_iter().enumerate() {
+        export(&mut m, key as u32, name, &binary_body(Ty::I32, Op::Add, 0));
+    }
+    m.data(2, "kept", Reach::Global, Place::Writable, 1, &[42], 1, &[]).unwrap();
+    m.keep(2).unwrap();
+    m.data(3, "gone", Reach::Global, Place::Writable, 1, &[83], 1, &[]).unwrap();
+    let d = tmpdir("dead_strip");
+    std::fs::write(d.join("add.o"), m.finish().unwrap()).unwrap();
+    std::fs::write(d.join("main.c"), "int used_add(int,int); int main(void){return used_add(2,3)!=5;}").unwrap();
+    let link = Command::new("xcrun").current_dir(&d)
+        .args(["clang", "main.c", "add.o", "-Wl,-dead_strip", "-o", "app"])
+        .output().unwrap();
+    assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));
+    assert!(Command::new(d.join("app")).status().unwrap().success());
+    let out = Command::new("nm").arg(d.join("app")).output().unwrap();
+    assert!(out.status.success());
+    let symbols = String::from_utf8(out.stdout).unwrap();
+    for (name, expected) in [("_used_add", true), ("_unused_add", false), ("_kept", true), ("_gone", false)] {
+        assert_eq!(symbols.split_whitespace().any(|s| s == name), expected, "{name}\n{symbols}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
