@@ -2403,3 +2403,29 @@ int main(void) {
 }
 "#, false);
 }
+
+#[test]
+fn all_logical_immediates() {
+    use machine::arm64::Asm;
+    for wide in [false, true] {
+        let size = if wide { 64 } else { 32 };
+        for width in [2, 4, 8, 16, 32, 64] {
+            if width > size { break; }
+            for count in 1..width {
+                let mut bits = 0;
+                for at in (0..size).step_by(width as usize) {
+                    bits |= ((1u64 << count) - 1) << at;
+                }
+                for rotation in 0..width {
+                    let imms = (if width == 64 { 0 } else { 64 - 2 * width }) + count - 1;
+                    let fields = ((width == 64) as u32) << 22 | rotation << 16 | imms << 10;
+                    assert_eq!(Asm::bitmask(bits, wide), Some(fields));
+                    bits = if wide { bits.rotate_right(1) } else { (bits as u32).rotate_right(1) as u64 };
+                }
+            }
+        }
+        for bits in [0, u64::MAX, 0x1234_5678, 0x3f00_0011, 0xaaaa_5555_aaaa_5555] {
+            assert_eq!(Asm::bitmask(bits, wide), None);
+        }
+    }
+}

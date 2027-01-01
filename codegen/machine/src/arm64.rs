@@ -209,6 +209,10 @@ impl Asm {
         let wide = is64 && v > u32::MAX as u64;
         let mask = if wide { u64::MAX } else { u32::MAX as u64 };
         let v = v & mask;
+        if rd != SP && let Some(mask) = Self::bitmask(v, wide) {
+            self.orr_mask(rd, XZR, mask, wide);
+            return;
+        }
         let chunks = if wide { 4 } else { 2 };
         let mut cost = 0;
         for k in 0..chunks {
@@ -364,6 +368,37 @@ impl Asm {
     /// ADD Xd, SP, Xm, UXTX.
     pub fn add_sp_base(&mut self, rd: u8, rm: u8) {
         self.addsub_ext_sp(false, rd, SP, rm);
+    }
+    /// N, immr and imms for a rotated run of ones repeated across the register.
+    pub fn bitmask(value: u64, is64: bool) -> Option<u32> {
+        let bits = if is64 { value } else { (value as u32 as u64) * 0x1_0000_0001 };
+        let start = (bits & !bits.rotate_left(1)).trailing_zeros();
+        if start == 64 {
+            return None;
+        }
+        let run = bits.rotate_right(start);
+        let ones = run.trailing_ones();
+        let width = ones + run.rotate_right(ones).trailing_zeros();
+        if !width.is_power_of_two() || bits.rotate_right(width) != bits {
+            return None;
+        }
+        let immr = start.wrapping_neg() & (width - 1);
+        let imms = ((2 * width).wrapping_neg() | (ones - 1)) & 63;
+        Some(((width == 64) as u32) << 22 | immr << 16 | imms << 10)
+    }
+
+    fn logical_mask(&mut self, op: u32, rd: u8, rn: u8, mask: u32, is64: bool) {
+        debug_assert_ne!(rd, SP);
+        self.word((is64 as u32) << 31 | op | mask | (rn as u32) << 5 | rd as u32);
+    }
+    pub fn and_mask(&mut self, rd: u8, rn: u8, mask: u32, is64: bool) {
+        self.logical_mask(0x1200_0000, rd, rn, mask, is64);
+    }
+    pub fn orr_mask(&mut self, rd: u8, rn: u8, mask: u32, is64: bool) {
+        self.logical_mask(0x3200_0000, rd, rn, mask, is64);
+    }
+    pub fn eor_mask(&mut self, rd: u8, rn: u8, mask: u32, is64: bool) {
+        self.logical_mask(0x5200_0000, rd, rn, mask, is64);
     }
     fn logical_reg(&mut self, op: u32, rd: u8, rn: u8, rm: u8, is64: bool, shift: u32, typ: u32) {
         debug_assert!(shift < if is64 { 64 } else { 32 });

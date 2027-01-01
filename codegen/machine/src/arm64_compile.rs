@@ -907,6 +907,22 @@ impl Compiler {
                     } else {
                         self.asm.add_imm(dst, x, value.unsigned_abs() as u32, w64);
                     }
+                } else if matches!(i.op, Op::And | Op::Or | Op::Xor)
+                    && let Some(value) = match i.b.kind() {
+                        Kind::Int(v) => Some(v as i64 as u64),
+                        Kind::Const(c) => match b.consts[c as usize] {
+                            Const::Bits(v) => Some(v),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                    && let Some(mask) = Asm::bitmask(value, w64)
+                {
+                    match i.op {
+                        Op::And => self.asm.and_mask(dst, x, mask, w64),
+                        Op::Or => self.asm.orr_mask(dst, x, mask, w64),
+                        _ => self.asm.eor_mask(dst, x, mask, w64),
+                    }
                 } else {
                     let y = self.source(b, u, i.b, X10);
                     match i.op {
