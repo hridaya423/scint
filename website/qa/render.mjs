@@ -61,7 +61,8 @@ try {
   const speedups=Object.values(commands.release).map(s=>median(s.stock)/median(s.scint))
   const average=(speedups.reduce((a,b)=>a*b,1)**(1/speedups.length)).toFixed(2)
   assert.equal(races[0].ratio,Math.max(...speedups).toPrecision(3))
-  assert.deepEqual(await page.locator('.pitch strong').allTextContents(),[races[0].ratio+'×',average+'×'])
+  assert.equal(await page.locator('.pitch p').innerText(),`Up to ${Math.round(Math.max(...speedups))}× faster cold builds`)
+  assert.ok((await page.locator('#result-0 .results-note').innerText()).includes(average+'×'))
   assert.equal(await page.locator('.instructions pre').first().textContent(),'curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh')
   assert.equal(await page.locator('footer .star').getAttribute('href'),'https://github.com/hridaya423/scint')
   const checkPixels=async name=>{
