@@ -4509,7 +4509,7 @@ impl Asm {
 
 /// Whether a table pays for these sorted cases: the number of the case it begins with, and the distance to its last one. It begins
 /// behind the widest gap, so numbers on both sides of zero are close to each other as well.
-fn dense(cases: &[(u64, Label)], mask: u64) -> Option<(usize, u64)> {
+pub(crate) fn dense<T>(cases: &[(u64, T)], mask: u64) -> Option<(usize, u64)> {
     let n = cases.len();
     if n < 5 {
         return None;

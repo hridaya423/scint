@@ -1599,6 +1599,69 @@ fn control_flow_and_symbols() {
         checks.push_str(&format!("if ({name}(1) != 10 || {name}(2) != 20 || {name}(3) != -1 || {name}(0) != -1) {{ printf(\"FAIL {name}\\n\"); return 1; }}\n"));
     }
 
+    // Signed cases straddle zero, arrive out of order and pass different
+    // values to the same target. Gaps and both limits use the default.
+    for (t, bits) in [(Ty::I8, 8), (Ty::I16, 16), (Ty::I32, 32), (Ty::I64, 64)] {
+        let name = format!("t_jump{bits}");
+        let (mut b, ps) = start(&[arg(t)], &[arg(Ty::I64)]);
+        let mut list = vec![1, 1, Ref::int(23).unwrap().0];
+        for x in [1, -6, 6, 2, -5, 3, -3, 4, 0, -2, 5, -1] {
+            list.extend([Ref::int(x).unwrap().0, 1, 1, Ref::int(7 * x).unwrap().0]);
+        }
+        let l = b.add_list(&list);
+        inst(&mut b, Op::Switch, t, 0, ps[0], Ref::NONE, l);
+        b.end();
+        b.begin(false, false);
+        let answer = param(&mut b, Ty::I64, 0);
+        ret_one(&mut b, answer);
+        form::verify::verify_final(&b).unwrap();
+        for tables in [true, false] {
+            if !tables {
+                b.sigs[0].flags |= form::NO_JUMP_TABLES;
+            }
+            let mut c = Compiler::default();
+            c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+            let jumps = c.asm.code.chunks_exact(4).filter(|ins| {
+                u32::from_le_bytes((*ins).try_into().unwrap()) & 0xffff_fc1f == 0xd61f_0000
+            }).count();
+            assert_eq!(jumps, usize::from(tables), "jump table for {name}");
+            let symbol = format!("{name}_{}", u8::from(tables));
+            add_fn(&mut m, &mut key, &symbol, &b);
+            decls.push_str(&format!("extern int64_t {symbol}(int{bits}_t);\n"));
+            checks.push_str(&format!(r#"
+                for (int v = -128; v < 128; ++v) {{
+                    int expected = v >= -6 && v <= 6 && v != -4 ? 7 * v : 23;
+                    if ({symbol}(v) != expected) {{ printf("FAIL {symbol} at %d\n", v); return 1; }}
+                }}
+                if ({symbol}(INT{bits}_MIN) != 23 || {symbol}(INT{bits}_MAX) != 23) return 2;
+            "#));
+        }
+    }
+
+    // Empty edges, nonzero bias, and bits above the low 32 of the scrutinee.
+    {
+        let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+        let mut list = vec![1, 0];
+        for k in 0..16 {
+            list.extend([b.int(0x1_0000_0000 + k).0, 2 + k as u32 % 3, 0]);
+        }
+        let l = b.add_list(&list);
+        inst(&mut b, Op::Switch, Ty::I64, 0, ps[0], Ref::NONE, l);
+        b.end();
+        for k in [-1, 0, 1, 2] {
+            b.begin(false, false);
+            ret_one(&mut b, Ref::int(k).unwrap());
+        }
+        form::verify::verify_final(&b).unwrap();
+        add_fn(&mut m, &mut key, "t_large_bias", &b);
+        decls.push_str("extern int64_t t_large_bias(int64_t);\n");
+        checks.push_str(r#"
+            for (int i = 0; i < 16; ++i) {
+                if (t_large_bias(i) != -1 || t_large_bias(0x100000000LL + i) != i % 3) return 3;
+            }
+        "#);
+    }
+
     // Indirect call through a function pointer parameter.
     {
         let name = "t_indirect";

@@ -1149,6 +1149,74 @@ impl Compiler {
         })
     }
 
+    fn switch_table(&mut self, b: &Body, u: &Unit, i: &Inst) -> bool {
+        if self.ways.len() <= 8 || b.sigs[0].flags & form::NO_JUMP_TABLES != 0 {
+            return false;
+        }
+        let mask = u64::MAX >> (64 - bytes(i.ty) * 8);
+        let mut cases = Vec::with_capacity(self.ways.len() - 1);
+        for k in 1..self.ways.len() {
+            let (_, offset, _, _) = self.ways[k];
+            let Some(v) = crate::compile::number(b, Ref(b.lists[offset as usize - 3])) else {
+                return false;
+            };
+            cases.push((v & mask, k));
+        }
+        cases.sort_unstable_by_key(|&(v, _)| v);
+        let Some((first, range)) = crate::compile::dense(&cases, mask) else { return false };
+        if range > 4095 || range as usize + 6 >= cases.len() * 2
+            || cases.windows(2).any(|w| w[0].0 == w[1].0)
+        {
+            return false;
+        }
+        let start = cases[first].0;
+        let other = self.asm.label();
+        let mut targets = vec![other; range as usize + 1];
+        let mut shuffles = Vec::new();
+        for (v, k) in cases {
+            let dest = if self.direct_edge(b, k) {
+                self.blocks[self.ways[k].0 as usize]
+            } else {
+                let l = self.asm.label();
+                shuffles.push((l, self.ways[k]));
+                l
+            };
+            targets[(v.wrapping_sub(start) & mask) as usize] = dest;
+        }
+        let x = self.source(b, u, i.a, X9);
+        let wide = is64(i.ty);
+        if start <= 4095 {
+            self.asm.sub_imm(X9, x, start as u32, wide);
+        } else {
+            self.asm.mov_imm(X10, start, wide);
+            self.asm.sub_reg(X9, x, X10, wide);
+        }
+        match i.ty {
+            Ty::I8 => self.asm.uxtb(X9, X9),
+            Ty::I16 => self.asm.uxth(X9, X9),
+            _ => {}
+        }
+        if range < mask {
+            self.asm.subs_imm(31, X9, range as u32, wide);
+            self.asm.b_cond(Ac::Hi, other);
+        }
+        // ADR points three instructions ahead. Four-byte B entries keep
+        // the table position independent with no data or relocations in text.
+        self.asm.word(0x10000060 | X10 as u32);
+        self.asm.add_reg_lsl(X10, X10, X9, 2, true);
+        self.asm.br(X10);
+        for l in targets {
+            self.asm.b(l);
+        }
+        for (l, (to, offset, len, before)) in shuffles {
+            self.asm.place(l);
+            self.edge(b, u, to, &b.lists[offset as usize..][..len as usize], before);
+            self.asm.b(self.blocks[to as usize]);
+        }
+        self.asm.place(other);
+        true
+    }
+
     fn zero_test(i: &Inst) -> bool {
         matches!(Cond::ALL[i.aux as usize], Cond::Eq | Cond::Ne)
             && matches!(i.b.kind(), Kind::Int(0))
@@ -1920,6 +1988,7 @@ impl Compiler {
                 self.collect_ways(b, &i);
                 match i.op {
                     Op::Jump => {}
+                    Op::Switch if direct && self.switch_table(b, u, &i) => {}
                     Op::Branch if direct && self.direct_edge(b, 1)
                         && (self.ways[0].0 == next || !self.direct_edge(b, 0)) =>
                     {
