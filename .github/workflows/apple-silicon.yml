@@ -81,3 +81,32 @@ jobs:
           name: apple-cargo
           path: apple-cargo.tar.gz
           retention-days: 3
+  compare:
+    needs: [backend, driver, cargo]
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-driver
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-cargo
+      - name: Verify the combined toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          tar -xzf apple-driver.tar.gz
+          tar -xzf apple-cargo.tar.gz -C standalone/bin
+          codesign --verify standalone/bin/cargo
+          python3 scripts/apple/receipts.py standalone
+      - name: Time paired builds and check their output
+        run: |
+          python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/mac.jsonl" --rounds 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-samples
+          path: ${{ runner.temp }}/mac.jsonl
+          retention-days: 7
