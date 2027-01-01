@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
+import apple_std
 from in_tree import generator
 
 HERE = Path(__file__).resolve().parent
@@ -52,10 +53,12 @@ def prepare(root):
     return rust
 
 
-def build(rust, target, jobs, *, profile=None, generate=None):
+def build(rust, target, jobs, *, profile=None, generate=None, native_std=False):
     key = generator(rust)
     tree = output("git", "-C", rust, "write-tree")
     identity = hashlib.sha256((tree + key).encode() + Path(__file__).read_bytes())
+    if native_std:
+        identity.update(Path(apple_std.__file__).read_bytes())
     if profile:
         with profile.open("rb") as f:
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
@@ -72,7 +75,7 @@ def build(rust, target, jobs, *, profile=None, generate=None):
         CFG_RELEASE_CHANNEL="stable",
         CFG_VER_DATE="2026-11-09",
         DOC_RUST_LANG_ORG_CHANNEL=VERSION,
-        CFG_VERSION=f"{VERSION} ({BASE[:9]} 2026-11-09)",
+        CFG_VERSION=f"{VERSION} ({(identity if native_std else BASE)[:9]} 2026-11-09)",
         CFG_DEFAULT_CODEGEN_BACKEND="scint",
         CFG_DISABLE_UNSTABLE_FEATURES="1",
         CFG_VER_HASH=identity,
@@ -104,18 +107,11 @@ def build(rust, target, jobs, *, profile=None, generate=None):
     return target / "release", identity, key
 
 
-def install(build_dir, base, dest):
+def install(build_dir, base, dest, *, rust=None, stock=None, jobs=1):
     dest.mkdir()
     (dest / "bin").mkdir()
     lib = Path("lib/rustlib") / HOST / "lib"
     (dest / lib).mkdir(parents=True)
-    for file in sorted((base / lib).iterdir()):
-        if file.suffix in {".rlib", ".rmeta"} or file.match("libstd-*.dylib"):
-            shutil.copy2(file, dest / lib / file.name)
-    for name in ("core", "std", "test", "proc_macro", "compiler_builtins"):
-        [archive] = (dest / lib).glob(f"lib{name}-*.rlib")
-        if not archive.with_suffix(".rmeta").is_file():
-            raise SystemExit(f"Missing metadata for {name}")
     tools = dest / lib.parent / "bin"
     tools.mkdir()
     shutil.copy2(HERE / "strip-apple.sh", tools / "rust-objcopy")
@@ -145,6 +141,13 @@ def install(build_dir, base, dest):
     compiler = dest / "bin/rustc"
     if Path(output(compiler, "--print", "sysroot")).resolve() != dest:
         raise SystemExit("Compiler selected the wrong standard library")
+    if base is None:
+        apple_std.standard_library(rust, stock, dest, jobs)
+    else:
+        for file in sorted((base / lib).iterdir()):
+            if file.suffix in {".rlib", ".rmeta"} or file.match("libstd-*.dylib"):
+                shutil.copy2(file, dest / lib / file.name)
+    apple_std.check_install(dest)
     with tempfile.TemporaryDirectory(dir=dest.parent) as probe:
         source = Path(probe) / "probe.rs"
         exe = source.with_suffix("")
@@ -159,7 +162,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="new build directory")
     parser.add_argument("dest", type=Path, help="new toolchain directory")
-    parser.add_argument("--base", required=True, type=Path, help="matching Scint bootstrap sysroot")
+    parser.add_argument("--base", type=Path, help="use a matching bootstrap sysroot for comparison")
     parser.add_argument("-j", type=int, default=os.cpu_count())
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--profile", type=Path, help="optimized IR profile from llvm-profdata merge")
@@ -170,8 +173,8 @@ def main():
     stock = Path(output("rustc", "+" + VERSION, "--print", "sysroot"))
     if f"commit-hash: {STOCK}" not in output(stock / "bin/rustc", "-vV").splitlines():
         parser.error(f"Expected stock Rust {VERSION}")
-    base = args.base.resolve()
-    if f"commit-hash: {BASE}" not in output(base / "bin/rustc", "-vV").splitlines():
+    base = args.base.resolve() if args.base else None
+    if base and f"commit-hash: {BASE}" not in output(base / "bin/rustc", "-vV").splitlines():
         parser.error(f"Expected the Scint bootstrap built at {BASE}")
     root, dest = args.root.resolve(), args.dest.resolve()
     if dest.exists():
@@ -181,16 +184,17 @@ def main():
         args.generate.mkdir(parents=True, exist_ok=True)
         os.environ["LLVM_PROFILE_FILE"] = str(args.generate.resolve() / "%4m.profraw")
     artifacts, identity, key = build(
-        rust, root / "target", args.j, profile=args.profile, generate=args.generate,
+        rust, root / "target", args.j, profile=args.profile, generate=args.generate, native_std=base is None,
     )
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         package = Path(temp) / "stage"
-        install(artifacts, base, package)
+        install(artifacts, base, package, rust=rust, stock=stock, jobs=args.j)
         package.rename(dest)
     if Path(output(dest / "bin/rustc", "--print", "sysroot")).resolve() != dest:
         raise SystemExit("Relocated compiler selected the wrong sysroot")
     run(dest / "bin/rustdoc", "-vV")
-    (dest / "lib/rustlib" / HOST / "scint-native").write_text(f"{BASE} {identity} {key}\n")
+    std = BASE if base else identity
+    (dest / "lib/rustlib" / HOST / "scint-native").write_text(f"{std} {identity} {key}\n")
 
 
 if __name__ == "__main__":
