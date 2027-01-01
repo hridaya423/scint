@@ -410,10 +410,17 @@ impl Compiler {
                     continue;
                 }
                 let call = matches!(i.op, Op::Call | Op::Invoke);
-                let shuffle = i.op == Op::Invoke || (i.op == Op::Return && b.sigs[0].results > 2);
+                let shuffle = i.op == Op::Return && b.sigs[0].results > 2;
                 if i.op == Op::Invoke {
                     // A pair of ABI results can be written as two halves of a slot.
-                    b.edges(i, |to, _, before, _| {
+                    b.edges(i, |to, args, before, _| {
+                        // Only the operands of the two edges must survive the call.
+                        // An argument used on either edge still needs a saved register.
+                        for &r in args {
+                            if let Kind::Value(v) = Ref(r).kind() {
+                                self.last[v as usize] |= REGISTER;
+                            }
+                        }
                         let first = b.blocks[to as usize].start;
                         for v in first..first + before {
                             if b.insts[v as usize].result() == Ty::V128 {
@@ -517,7 +524,7 @@ impl Compiler {
                     let end = b.insts[last as usize].op;
                     if !(end == Op::Return && b.sigs[0].results > 1)
                         && let Some(&(_, Where::Int(r))) = self.args.get(i.c as usize)
-                        && (end != Op::Call || target == r)
+                        && (!matches!(end, Op::Call | Op::Invoke) || target == r)
                     {
                         self.home[v] = REGISTER | r as u32;
                         if r >= 2 {
@@ -547,7 +554,7 @@ impl Compiler {
                             continue;
                         }
                     }
-                    let safe = if end.op == Op::Call {
+                    let safe = if matches!(end.op, Op::Call | Op::Invoke) {
                         (b.sig_args(b.sig(end)).len().clamp(2, 8) - 2)..6
                     } else {
                         0..occupied.len()
@@ -590,11 +597,12 @@ impl Compiler {
             if matches!(i.op, Op::Call | Op::Invoke) {
                 leaf = false;
                 let s = *b.sig(i);
+                let args = &b.list(i.c)[usize::from(i.op == Op::Invoke)..];
                 let stack = places(b, &s, |k, w| {
                     // Stack arguments are copied first. If a value is passed more than
                     // once, only the final register assignment may overwrite its source.
-                    if i.op == Op::Call && let Where::Int(r) = w
-                        && let Kind::Value(v) = Ref(b.list(i.c)[k]).kind()
+                    if let Where::Int(r) = w
+                        && let Kind::Value(v) = Ref(args[k]).kind()
                         && self.last[v as usize] == id as u32
                     {
                         self.outgoing[v as usize] = r;

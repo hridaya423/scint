@@ -11,51 +11,7 @@ on:
 permissions:
   contents: read
 jobs:
-  reproduce:
-    if: contains(github.event.head_commit.message, '[reproduce]')
-    needs: [cargo]
-    permissions:
-      actions: read
-      contents: read
-    runs-on: macos-26
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 53200170273
-          name: apple-driver
-      - uses: actions/download-artifact@v4
-        with:
-          name: apple-cargo
-      - name: Run old driver with the new Cargo
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal --no-self-update
-          tar -xzf apple-driver.tar.gz
-          tar -xzf apple-cargo.tar.gz -C standalone/bin
-          python3 scripts/apple/receipts.py standalone
-  allocation:
-    if: contains(github.event.head_commit.message, '[reproduce]')
-    runs-on: macos-26
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Establish a baseline for registers saved across Invoke
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal --no-self-update
-          if cargo +1.100.0 test --manifest-path codegen/object/Cargo.toml --test arm64 unwind_and_exceptions >before.log 2>&1; then
-            echo "No unnecessary saves"
-            exit 1
-          fi
-          tail -20 before.log
-          grep 'unnecessary saves' before.log
   backend:
-    if: "!contains(github.event.head_commit.message, '[reproduce]')"
     runs-on: macos-26
     timeout-minutes: 25
     steps:
