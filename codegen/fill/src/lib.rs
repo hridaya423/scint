@@ -174,7 +174,10 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (z.sanitizer != Default::default(), "whole crate: a sanitizer"),
         (o.debuginfo == rustc_session::config::DebugInfo::LineDirectivesOnly, "whole crate: debug info of line directives only"),
         // A final LTO step may optimize a library built at opt-level 0.
-        #[cfg(not(all(feature = "native-only", target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(not(all(feature = "native-only", any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64"),
+        ))))]
         (o.debuginfo == rustc_session::config::DebugInfo::Full && (lto && matches!(types, [CrateType::Rlib]) || o.optimize != OptLevel::No) && form::switch("FILL_VARS").as_deref() != Ok("1"), "whole crate: variables for a debugger in optimized code"),
         // After `--remap-path-prefix` or trim-paths: stock's reader puts the directory of the unit that inlined a file before that of the file,
         // and the one unit of a joined program cannot say both.

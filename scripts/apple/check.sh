@@ -89,6 +89,23 @@ int main(void) {
 }
 C
 ./folding
+cat > optimized.rs <<'RS'
+#[no_mangle]
+#[inline(never)]
+pub fn scale(factor: u32) -> u32 {
+    let mut product = factor * 3;
+    std::hint::black_box(&mut product);
+    product + 1
+}
+fn main() { assert_eq!(scale(std::hint::black_box(7)), 22); }
+RS
+"$tc/bin/rustc" "-Zcodegen-backend=$backend" -O -g -Ccodegen-units=1 -Cembed-bitcode=no --emit=obj,link optimized.rs
+./optimized
+xcrun dwarfdump --verify optimized.o
+xcrun dwarfdump --debug-info optimized.o > optimized.dwarf
+grep -q 'DW_AT_name.*"factor"' optimized.dwarf
+grep -A5 'DW_AT_name.*"product"' optimized.dwarf > product.dwarf
+grep -q 'DW_AT_location.*DW_OP_fbreg' product.dwarf
 cc -Wall -Werror -O2 -c "$here/aggregates.c" -o aggregates.o
 for level in 0 3; do
     FILL_LOG="$scratch/log" "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no first.rs
