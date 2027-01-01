@@ -1814,6 +1814,25 @@ fn control_flow_and_symbols() {
         checks.push_str(&format!("{{ int64_t a[8] = {{0,1,4,9,16,25,36,49}}; if ({name}(a + 2, 3) != 25 || {name}(a + 2, -2) != 0) {{ printf(\"FAIL {name}\\n\"); return 1; }} }}\n"));
     }
 
+    {
+        let byte = arg_h(Ty::I8, How::ZExt);
+        let (mut b, ps) = start(&[arg(Ty::Ptr), arg(Ty::I64), byte], &[byte]);
+        let dst = inst(&mut b, Op::Offset, Ty::Ptr, 1, ps[0], ps[1], 400);
+        inst(&mut b, Op::Store, Ty::I8, 0, dst, ps[2], 1);
+        let src = inst(&mut b, Op::Offset, Ty::Ptr, 1, ps[0], ps[1], 403);
+        let value = inst(&mut b, Op::Load, Ty::I8, 0, src, Ref::NONE, (-2i32) as u32);
+        ret_one(&mut b, value);
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+        let biased = c.asm.code.chunks_exact(4).filter(|ins| {
+            u32::from_le_bytes((*ins).try_into().unwrap()) & 0xffbf_fc00 == 0x3900_0000 | (401 << 10)
+        }).count();
+        assert_eq!(biased, 2, "expected both displacements in the memory instructions");
+        add_fn(&mut m, &mut key, "t_biased", &b);
+        decls.push_str("extern uint8_t t_biased(uint8_t *, int64_t, uint8_t);\n");
+        checks.push_str("{ uint8_t a[512] = {0}; if (t_biased(a, -7, 251) != 251 || a[387] != 251) return 1; }\n");
+    }
     for (ty, shift, bias, c_ty) in [
         (Ty::I8, 0, -1i32, "uint8_t"),
         (Ty::I16, 1, 0, "uint16_t"),

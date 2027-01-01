@@ -947,9 +947,6 @@ impl Compiler {
         matches!(access.op, Op::Load | Op::Store)
             && access.a == Ref::value(n) && access.ty != Ty::V128
             && access.aux & Bits::ORDER == 0 && addr.aux < 64
-            && (matches!(addr.b.kind(), Kind::Int(_))
-                || (addr.c as i32 as i64 + access.c as i32 as i64 == 0
-                    && (addr.aux == 0 || addr.aux == mem_size(access.ty) as u16)))
     }
 
     fn indexed_memory(&mut self, b: &Body, u: &Unit, n: u32, addr: &Inst, i: &Inst) {
@@ -963,17 +960,25 @@ impl Compiler {
         } else {
             self.source(b, u, i.b, X11)
         };
-        if let Kind::Int(k) = addr.b.kind() {
-            let bias = addr.c as i32 as i64 + i.c as i32 as i64;
-            let at = (k as i64).wrapping_shl(addr.aux as u32).wrapping_add(bias);
+        let bias = addr.c as i32 as i64 + i.c as i32 as i64;
+        let address = if let Kind::Int(k) = addr.b.kind() {
+            Some((base, (k as i64).wrapping_shl(addr.aux as u32).wrapping_add(bias)))
+        } else {
+            let index = self.source(b, u, addr.b, X10);
+            if bias == 0 && (addr.aux == 0 || addr.aux == size as u16) {
+                self.asm.indexed(load, reg, base, index, addr.aux, size);
+                None
+            } else {
+                self.asm.add_reg_lsl(X9, base, index, addr.aux as u32, true);
+                Some((X9, bias))
+            }
+        };
+        if let Some((base, at)) = address {
             if load {
                 self.load_at(size, reg, base, at);
             } else {
                 self.store_at(size, reg, base, at);
             }
-        } else {
-            let index = self.source(b, u, addr.b, X10);
-            self.asm.indexed(load, reg, base, index, addr.aux, size);
         }
         if load {
             self.put_raw(n, reg);
