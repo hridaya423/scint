@@ -45,10 +45,12 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
           TRAIN: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[pgo]') }}
+          THIN: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[lto]') }}
         run: |
           rustup toolchain install 1.100.0 --profile minimal --no-self-update --component llvm-tools
           profile=()
           if [[ "$TRAIN" == true ]]; then profile+=(--train); fi
+          if [[ "$THIN" == true ]]; then profile+=(--thin-lto); fi
           python3 toolchain/dist-opt/build-standalone-macos.py "$RUNNER_TEMP/boot" "$PWD/standalone" "${profile[@]}"
       - name: Pack the test compiler
         run: tar -czf apple-driver.tar.gz standalone
@@ -78,7 +80,7 @@ jobs:
   compare:
     needs: [backend, driver, cargo]
     runs-on: macos-26
-    timeout-minutes: 55
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,14 +98,20 @@ jobs:
           tar -xzf apple-cargo.tar.gz -C standalone/bin
           codesign --verify standalone/bin/cargo
       - name: Time paired builds and check their output
+        env:
+          ROUNDS: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[measure]')) && 6 || 2 }}
         run: |
           sysctl -n machdep.cpu.brand_string
           sysctl -n hw.logicalcpu
-          python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/mac.jsonl" --rounds 2
+          python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/mac.jsonl" --rounds "$ROUNDS" --samples "$RUNNER_TEMP/apps"
+      - name: Check generated programs against the stock builds
+        run: python3 scripts/apple/programs.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/programs.jsonl"
       - uses: actions/upload-artifact@v4
         with:
           name: apple-samples
-          path: ${{ runner.temp }}/mac.jsonl
+          path: |
+            ${{ runner.temp }}/mac.jsonl
+            ${{ runner.temp }}/programs.jsonl
           retention-days: 7
       - name: Verify procedural macro invalidation and reuse
         run: python3 scripts/apple/receipts.py standalone

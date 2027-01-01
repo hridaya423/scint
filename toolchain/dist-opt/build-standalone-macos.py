@@ -54,12 +54,14 @@ def prepare(root):
     return rust
 
 
-def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, key=None):
+def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, key=None, thin_lto=False):
     key = key or generator(rust)
     tree = output("git", "-C", rust, "write-tree")
     identity = hashlib.sha256((tree + key).encode() + Path(__file__).read_bytes())
     if native_std:
         identity.update(Path(apple_std.__file__).read_bytes())
+    if thin_lto:
+        identity.update(b"thin-lto")
     if profile:
         with profile.open("rb") as f:
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
@@ -89,6 +91,9 @@ def build(rust, target, jobs, *, profile=None, generate=None, native_std=False, 
         CARGO_TARGET_DIR=str(target),
         RUSTFLAGS="--cap-lints=allow -Zunstable-options -Zbinary-dep-depinfo -Cprefer-dynamic=no",
     )
+    if thin_lto:
+        env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = "1"
+        env["RUSTFLAGS"] += " -Zdylib-lto -Clto=thin -Cembed-bitcode=yes"
     if generate or profile:
         # Apple Clang and Rust can use incompatible profile record sizes. Only
         # instrument Rust code, otherwise the merged Mach-O section is unreadable.
@@ -221,6 +226,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="new build directory")
     parser.add_argument("dest", type=Path, help="new toolchain directory")
+    parser.add_argument("--thin-lto", action="store_true", help="optimize the driver across crate boundaries")
     parser.add_argument("--base", type=Path, help="use a matching bootstrap sysroot for comparison")
     parser.add_argument("-j", type=int, default=os.cpu_count())
     group = parser.add_mutually_exclusive_group()
@@ -249,7 +255,8 @@ def main():
         args.generate.mkdir(parents=True, exist_ok=True)
         os.environ["LLVM_PROFILE_FILE"] = str(args.generate.resolve() / "%4m.profraw")
     artifacts, identity, key = build(
-        rust, root / "target", args.j, profile=args.profile, generate=args.generate, native_std=base is None, key=key,
+        rust, root / "target", args.j, profile=args.profile, generate=args.generate, native_std=base is None,
+        key=key, thin_lto=args.thin_lto,
     )
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         package = Path(temp) / "stage"
