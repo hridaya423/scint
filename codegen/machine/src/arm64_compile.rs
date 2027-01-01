@@ -303,7 +303,8 @@ impl Compiler {
             self.asm.place(l);
             let q = b.blocks[k];
             let mut deferred = None;
-            for n in q.start + q.params as u32..q.end {
+            let mut instructions = q.start + q.params as u32..q.end;
+            while let Some(n) = instructions.next() {
                 let address = deferred.take();
                 let i = &b.insts[n as usize];
                 // A slot address is setup, not source work: without it the line starts at
@@ -324,6 +325,10 @@ impl Compiler {
                 }
                 if let Some(offset) = address {
                     self.indexed_memory(b, u, n, offset, i);
+                } else if matches!(i.op, Op::Load | Op::Store) && n + 1 < q.end
+                    && self.pair_memory(b, n)
+                {
+                    instructions.next();
                 } else if i.op == Op::Offset && self.uses[n as usize] == 1
                     && n + 1 < q.end && Self::can_index(n, i, &b.insts[n as usize + 1])
                 {
@@ -887,6 +892,51 @@ impl Compiler {
         self.get(b, u, r, scratch);
         scratch
     }
+    fn pair_memory(&mut self, b: &Body, n: u32) -> bool {
+        let k = n as usize;
+        let (i, j) = (&b.insts[k], &b.insts[k + 1]);
+        if i.op != j.op || i.a != j.a || !matches!(i.ty, Ty::I32 | Ty::I64 | Ty::Ptr)
+            || !matches!(j.ty, Ty::I32 | Ty::I64 | Ty::Ptr) || bytes(i.ty) != bytes(j.ty)
+            || (i.aux | j.aux) & (Bits::ORDER | Bits::VOLATILE) != 0
+            || b.place.get(k) != b.place.get(k + 1)
+        {
+            return false;
+        }
+        let step = bytes(i.ty) as i64;
+        let align = step.trailing_zeros() as u16;
+        if (i.aux >> Bits::ALIGN) & 15 < align || (j.aux >> Bits::ALIGN) & 15 < align {
+            return false;
+        }
+        let (x, y) = (i.c as i32 as i64, j.c as i32 as i64);
+        let off = x.min(y);
+        if (x - y).abs() != step || off % step != 0 || !(-64..64).contains(&(off / step)) {
+            return false;
+        }
+        let reg = |r: Ref| match r.kind() {
+            Kind::Value(v) => register(self.home[v as usize]),
+            Kind::Int(0) => Some(31),
+            _ => None,
+        };
+        let Some(base @ 0..=30) = reg(i.a) else { return false };
+        let load = i.op == Op::Load;
+        let (a, b) = if load {
+            if self.uses[k + 1] == 0 {
+                return false;
+            }
+            (self.destination(n, X11), self.destination(n + 1, X12))
+        } else {
+            let (Some(a), Some(b)) = (reg(i.b), reg(j.b)) else { return false };
+            (a, b)
+        };
+        let (lo, hi) = if x < y { (a, b) } else { (b, a) };
+        self.asm.pair(load, lo, hi, base, (off / step) as i8, step == 8);
+        if load {
+            self.put_raw(n, a);
+            self.put_raw(n + 1, b);
+        }
+        true
+    }
+
     fn can_index(n: u32, addr: &Inst, access: &Inst) -> bool {
         matches!(access.op, Op::Load | Op::Store)
             && access.a == Ref::value(n) && access.ty != Ty::V128

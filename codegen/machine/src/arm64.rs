@@ -559,6 +559,12 @@ impl Asm {
             _ => unreachable!(),
         }
     }
+    pub fn pair(&mut self, load: bool, rt: u8, rt2: u8, base: u8, words: i8, wide: bool) {
+        debug_assert!((-64..64).contains(&words) && (!load || rt != rt2));
+        self.word(0x2900_0000 | (wide as u32) << 31 | (load as u32) << 22
+            | (words as u32 & 127) << 15 | (rt2 as u32) << 10 | (base as u32) << 5 | rt as u32);
+    }
+
     pub fn pair_q(&mut self, load: bool, rt: u8, rt2: u8, base: u8, offset: u32) {
         debug_assert!(offset % 16 == 0 && offset < 64 * 16);
         let opcode = if load { 0xAD40_0000 } else { 0xAD00_0000 };

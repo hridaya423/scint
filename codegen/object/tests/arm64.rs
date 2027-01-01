@@ -1204,6 +1204,61 @@ fn load_store_body(ty: Ty, aux: u16, off: i32) -> Body {
 }
 
 #[test]
+fn adjacent_memory() {
+    let mut m = MachO::new();
+    let mut key = 0;
+    for (ty, step, suffix) in [(Ty::I32, 4i32, "w"), (Ty::I64, 8, "x")] {
+        for (tag, index, extra, paired) in [
+            ("low", -64, 0, true), ("high", 63, 0, true),
+            ("below", -65, 0, false), ("above", 64, 0, false),
+            ("volatile", 0, form::Mem::VOLATILE, false),
+            ("atomic", 0, form::order::RELAXED, false),
+        ] {
+            let (mut b, ps) = start(&[arg(Ty::Ptr), arg(Ty::Ptr)], &[arg(ty)]);
+            let offset = step * index;
+            let flags = (step.trailing_zeros() as u16) << form::Mem::ALIGN | extra;
+            let hi = inst(&mut b, Op::Load, ty, flags, ps[0], Ref::NONE, (offset + step) as u32);
+            let lo = inst(&mut b, Op::Load, ty, flags, ps[0], Ref::NONE, offset as u32);
+            inst(&mut b, Op::Store, ty, flags, ps[1], hi, offset as u32);
+            inst(&mut b, Op::Store, ty, flags, ps[1], lo, (offset + step) as u32);
+            let sum = inst(&mut b, Op::Add, ty, 0, lo, hi, 0);
+            ret_one(&mut b, sum);
+            form::verify::verify_final(&b).unwrap();
+            let mut c = Compiler::default();
+            c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+            let count = c.asm.code.chunks_exact(4).filter(|ins| {
+                let op = u32::from_le_bytes((*ins).try_into().unwrap());
+                op & 0x7f80_0000 == 0x2900_0000
+            }).count();
+            assert_eq!(count, if paired { 2 } else { 0 }, "{tag}_{suffix}");
+            export(&mut m, key, &format!("{tag}_{suffix}"), &b);
+            key += 1;
+        }
+    }
+    link_run("adjacent_memory", &m.finish().unwrap(), r#"
+#include <stdint.h>
+#define CHECK(name, type, off) do { \
+    extern type name(type *, type *); \
+    type a[134] = {0}, b[134] = {0}; \
+    a[66 + off] = (type)0x134fac001278e55ULL; \
+    a[67 + off] = (type)0x7c901abcdULL; \
+    type r = name(a + 66, b + 66); \
+    if (r != (type)(a[66 + off] + a[67 + off]) || b[66 + off] != a[67 + off] || \
+        b[67 + off] != a[66 + off] || b[65 + off] || b[68 + off]) return 1; \
+} while (0)
+int main(void) {
+    CHECK(low_w, uint32_t, -64);
+    CHECK(high_w, uint32_t, 63);
+    CHECK(low_x, uint64_t, -64);
+    CHECK(high_x, uint64_t, 63);
+    CHECK(above_x, uint64_t, 64);
+    CHECK(below_w, uint32_t, -65);
+    return 0;
+}
+"#, false);
+}
+
+#[test]
 fn memory_atomics() {
     use form::Change;
     let mut m = MachO::new();
