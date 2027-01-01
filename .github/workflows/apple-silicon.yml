@@ -79,6 +79,11 @@ jobs:
           retention-days: 3
   compare:
     needs: [backend, driver, cargo]
+    name: ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(contains(github.event.head_commit.message, '[ecosystem]') && '["compare", "ecosystem"]' || '["compare"]') }}
     runs-on: macos-26
     timeout-minutes: 105
     steps:
@@ -97,7 +102,19 @@ jobs:
           tar -xzf apple-driver.tar.gz
           tar -xzf apple-cargo.tar.gz -C standalone/bin
           codesign --verify standalone/bin/cargo
+      - name: Check the remaining seven Linux benchmark projects on Apple Silicon
+        if: matrix.suite == 'ecosystem'
+        run: |
+          python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/ecosystem.jsonl" \
+            --projects bstr pest hyperfine StyLua dufs tokei mdBook --tasks check dev release --rounds 2
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'ecosystem'
+        with:
+          name: apple-ecosystem
+          path: ${{ runner.temp }}/ecosystem.jsonl
+          retention-days: 7
       - name: Time paired builds and check their output
+        if: matrix.suite == 'compare'
         env:
           ROUNDS: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[measure]')) && 6 || 2 }}
         run: |
@@ -105,8 +122,10 @@ jobs:
           sysctl -n hw.logicalcpu
           python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/mac.jsonl" --rounds "$ROUNDS" --samples "$RUNNER_TEMP/apps"
       - name: Check generated programs against the stock builds
+        if: matrix.suite == 'compare'
         run: python3 scripts/apple/programs.py "$RUNNER_TEMP/apps" "$RUNNER_TEMP/programs.jsonl"
       - uses: actions/upload-artifact@v4
+        if: matrix.suite == 'compare'
         with:
           name: apple-samples
           path: |
@@ -114,8 +133,10 @@ jobs:
             ${{ runner.temp }}/programs.jsonl
           retention-days: 7
       - name: Verify procedural macro invalidation and reuse
+        if: matrix.suite == 'compare'
         run: python3 scripts/apple/receipts.py standalone
       - name: Check overlapping workspace builds, failures and repairs
+        if: matrix.suite == 'compare'
         env:
           JOBS: 1
           BODIES: 48
