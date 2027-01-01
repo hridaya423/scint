@@ -174,6 +174,14 @@ pub const LIST: &[Vector] = &[
     v("xtn64", One, 0, 4, 0, true, Sse2, false),
     #[cfg(target_arch = "aarch64")]
     v("ext16b", Two, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("psllb", One, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("psrlb", One, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("psrab", One, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("psraq", One, 0, 4, 0, true, Sse2, false),
 ];
 
 /// The number of an instruction by its name.
@@ -330,7 +338,7 @@ fn sixteen(i: &Vector, a: &[u8], b: &[u8], n: u8) -> Option<Vec<u8>> {
             "psra" => (sx(v, bytes) >> by.min(bits - 1)) as u64,
             _ => 0,
         };
-        Some(match bytes { 2 => lanes::<2>(a, a, |x, _| one(x)), 4 => lanes::<4>(a, a, |x, _| one(x)), _ => lanes::<8>(a, a, |x, _| one(x)) })
+        Some(match bytes { 1 => lanes::<1>(a, a, |x, _| one(x)), 2 => lanes::<2>(a, a, |x, _| one(x)), 4 => lanes::<4>(a, a, |x, _| one(x)), _ => lanes::<8>(a, a, |x, _| one(x)) })
     };
     let f4 = |f: fn(f32, f32) -> f32| lanes::<4>(a, b, |x, y| f(f32::from_bits(x as u32), f32::from_bits(y as u32)).to_bits() as u64);
     let f8 = |f: fn(f64, f64) -> f64| lanes::<8>(a, b, |x, y| f(f64::from_bits(x), f64::from_bits(y)).to_bits());
@@ -395,7 +403,10 @@ fn sixteen(i: &Vector, a: &[u8], b: &[u8], n: u8) -> Option<Vec<u8>> {
         "shufps" => (0..4).flat_map(|k| (if k < 2 { a } else { b })[4 * (n >> (2 * k) & 3) as usize..][..4].to_vec()).collect(),
         // At 256 bits the upper half has two bits of its own; `verify` keeps the four the same.
         "shufpd" => join(&a[8 * (n & 1) as usize..][..8], &b[8 * (n >> 1 & 1) as usize..][..8]),
-        "psllw" | "psrlw" | "psraw" => shift(2, n as u64)?, "pslld" | "psrld" | "psrad" => shift(4, n as u64)?, "psllq" | "psrlq" => shift(8, n as u64)?,
+        "psllb" | "psrlb" | "psrab" => shift(1, n as u64)?,
+        "psllw" | "psrlw" | "psraw" => shift(2, n as u64)?,
+        "pslld" | "psrld" | "psrad" => shift(4, n as u64)?,
+        "psllq" | "psrlq" | "psraq" => shift(8, n as u64)?,
         "psllw_v" | "psrlw_v" | "psraw_v" => shift(2, distance)?, "pslld_v" | "psrld_v" | "psrad_v" => shift(4, distance)?, "psllq_v" | "psrlq_v" => shift(8, distance)?,
         "pslldq" => (0..16).map(|k| if k >= n as usize { a[k - n as usize] } else { 0 }).collect(),
         "psrldq" => (0..16).map(|k| *a.get(k + n as usize).unwrap_or(&0)).collect(),

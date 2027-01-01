@@ -26,6 +26,23 @@ unsafe fn compare(x: [u8; 16], y: [u8; 16]) {
         let equal: [u8; 16] = transmute(vceqq_u8(a, b));
         let mask: [u8; 16] = transmute(vcgtq_u8(a, b));
         let packed: [u8; 16] = transmute(vshrq_n_u8::<3>(a));
+        macro_rules! shifts {
+            ($ty:ty, $int:ty, $lanes:literal, $left:ident, $right:ident, $signed:ident, $bits:literal) => {{
+                let input: [$ty; $lanes] = transmute(x);
+                let left: [$ty; $lanes] = transmute($left::<$bits>(transmute(x)));
+                let right: [$ty; $lanes] = transmute($right::<$bits>(transmute(x)));
+                let signed: [$int; $lanes] = transmute($signed::<$bits>(transmute(x)));
+                for i in 0..$lanes {
+                    assert_eq!(left[i], input[i] << $bits);
+                    assert_eq!(right[i], input[i] >> $bits);
+                    assert_eq!(signed[i], (input[i] as $int) >> $bits);
+                }
+            }};
+        }
+        shifts!(u8, i8, 16, vshlq_n_u8, vshrq_n_u8, vshrq_n_s8, 7);
+        shifts!(u16, i16, 8, vshlq_n_u16, vshrq_n_u16, vshrq_n_s16, 11);
+        shifts!(u32, i32, 4, vshlq_n_u32, vshrq_n_u32, vshrq_n_s32, 21);
+        shifts!(u64, i64, 2, vshlq_n_u64, vshrq_n_u64, vshrq_n_s64, 53);
         let bytes: [u8; 8] = transmute(vshrn_n_u16::<4>(vreinterpretq_u16_u8(a)));
         let halfs: [i16; 4] = transmute(vshrn_n_s32::<13>(vreinterpretq_s32_u8(a)));
         let words: [u32; 2] = transmute(vshrn_n_u64::<32>(vreinterpretq_u64_u8(a)));

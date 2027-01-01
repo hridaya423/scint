@@ -2043,8 +2043,9 @@ impl Compiler {
                 let base = if name.starts_with("lsar") { 0x4e214400 } else { 0x6e214400 };
                 base | lane(width)
             }
-            "psllw" | "pslld" | "psllq" | "psrlw" | "psrld" | "psrlq" | "psraw" | "psrad" => {
-                let bits = match name.as_bytes()[4] { b'w' => 16, b'd' => 32, _ => 64 };
+            "psllb" | "psllw" | "pslld" | "psllq" | "psrlb" | "psrlw" | "psrld" | "psrlq" |
+            "psrab" | "psraw" | "psrad" | "psraq" => {
+                let bits = match name.as_bytes()[4] { b'b' => 8, b'w' => 16, b'd' => 32, _ => 64 };
                 if imm == 0 { return Ok(()); }
                 if imm >= bits && !name.starts_with("psra") {
                     0x4f00e400

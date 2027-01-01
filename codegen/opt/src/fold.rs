@@ -867,6 +867,23 @@ pub fn fold(o: &mut Out, mut i: Inst) -> Fold {
             }
             Keep(i)
         }
+        #[cfg(target_arch = "aarch64")]
+        Op::Vec if i.ty == Ty::V128 => {
+            let Some(by) = def(o.body, i.b).filter(|d| d.op == Op::Splat) else { return Keep(i) };
+            let Some(amount) = known(o.body, by.a) else { return Keep(i) };
+            let (width, immediate) = match vector::LIST[i.aux as usize].name {
+                "lshl8" => (1, "psllb"), "lshr8" => (1, "psrlb"), "lsar8" => (1, "psrab"),
+                "lshl16" => (2, "psllw"), "lshr16" => (2, "psrlw"), "lsar16" => (2, "psraw"),
+                "lshl32" => (4, "pslld"), "lshr32" => (4, "psrld"), "lsar32" => (4, "psrad"),
+                "lshl64" => (8, "psllq"), "lshr64" => (8, "psrlq"), "lsar64" => (8, "psraq"),
+                _ => return Keep(i),
+            };
+            if by.from().bytes() != width || amount > 255 {
+                return Keep(i);
+            }
+            if amount == 0 { return Same(i.a); }
+            Keep(Inst { aux: vector::number(immediate), b: i.a, c: amount as u32, ..i })
+        }
         Op::Join => match group(o.body, &i) {
             Some(l) => Same(o.push(Op::Load, Ty::V128, l.aux, l.a, NONE, l.c)),
             None => Keep(i),
