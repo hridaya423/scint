@@ -32,16 +32,16 @@ function median(samples, count=rounds){
   return (sorted[count/2-1]+sorted[count/2])/2
 }
 const duration = t => t >= 1000 ? (t/1000).toFixed(2)+' s' : ms(t)+' ms'
-function task(id,name,description){
-  const samples=commands[id].ripgrep
+function task(id,project,name,description){
+  const samples=commands[id][project]
   const scint=median(samples.scint), stock=median(samples.stock)
   return {id,name,description,scint,stock,n:rounds,t:[ms(scint),ms(stock)],
     rust:duration(stock),duration:duration(scint),r:(stock/scint).toPrecision(3)}
 }
-const check=task('check-after-build','Check after a build','Run cargo check on ripgrep right after compiling it.')
-const repeat=task('repeat-check','Repeat check','Check ripgrep again with no edits.')
-const release=task('release','Cold builds','Build ripgrep from scratch with an empty cache.')
-const tasks=[release,task('edit-dev','Rebuild after an edit','Change one line of code in ripgrep and build it again.'),check,repeat]
+const check=task('check-after-build','ripgrep','Check after a build','Run cargo check on ripgrep right after compiling it.')
+const repeat=task('repeat-check','ripgrep','Repeat check','Check ripgrep again with no edits.')
+const release=task('release','just','Cold builds','Building “just” from scratch gave us our biggest speedup.')
+const tasks=[release,task('edit-dev','ripgrep','Rebuild after an edit','Change one line of code in ripgrep and build it again.'),check,repeat]
 const buttons=tasks.map(({name},i)=>
   `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><span>${name}</span><span>${['Cold build','Rebuild','Check','Recheck'][i]}</span></button>`
 ).join('\n    ')
@@ -56,7 +56,7 @@ const race=timings(text('benchmarks/benchmarks.html'),release)
 const snapshot = process.env.SCINT_STAR_COUNT
 const support = text('src/support.html').trim().replace('{{starCount}}', /^\d+$/.test(snapshot) ? Number(snapshot).toLocaleString('en-US',{notation:'compact',maximumSignificantDigits:3}) : '')
 const source = text('src/flight.html')
-  .replace('{{coldRatio}}',coldRatio)
+  .replace('{{peakRatio}}',Math.round(release.stock/release.scint))
   .replaceAll('{{support}}',support)
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)

@@ -23,7 +23,7 @@ function comparison(samples,metric,baseline,tool){
   return (100*Math.abs(change)).toFixed(1)+'% '+(change>0?'more':'less')
 }
 const races=['release','edit-dev','check-after-build','repeat-check'].map(key=>{
-  const {scint,stock}=commands[key].ripgrep
+  const {scint,stock}=commands[key][key==='release'?'just':'ripgrep']
   const a=median(scint),b=median(stock)
   return {
     reach:a/b, times:[ms(a),ms(b)], labels:[b,a].map(t=>t>=1000?(t/1000).toFixed(2)+' s':ms(t)+' ms'),
@@ -58,7 +58,11 @@ try {
   await page.waitForTimeout(390)
   await page.evaluate(()=>document.fonts.load("14px Departure"))
   assert.ok(await page.evaluate(()=>[...document.fonts].filter(font=>font.status==='loaded' && /^(Flight|Pixel|Departure)$/.test(font.family)).length===3))
-  assert.match(await page.locator('.pitch p').innerText(),/clean release builds 2\.69× as fast as stock Rust/)
+  const speedups=Object.values(commands.release).map(s=>median(s.stock)/median(s.scint))
+  const average=(speedups.reduce((a,b)=>a*b,1)**(1/speedups.length)).toFixed(2)
+  assert.equal(races[0].ratio,Math.max(...speedups).toPrecision(3))
+  assert.equal(await page.locator('.pitch p').innerText(),`Up to ${Math.round(Math.max(...speedups))}× faster cold builds`)
+  assert.ok((await page.locator('#result-0 .results-note').innerText()).includes(average+'×'))
   assert.equal(await page.locator('.instructions pre').first().textContent(),'curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh')
   assert.equal(await page.locator('footer .star').getAttribute('href'),'https://github.com/hridaya423/scint')
   const checkPixels=async name=>{
@@ -164,6 +168,7 @@ try {
     const {labels,ratio}=races[i]
     const button=page.locator('[data-task="'+i+'"]')
     await button.click()
+    assert.match(await page.locator('.bm-sub').innerText(),i===0?/“just”/:/ripgrep/)
     assert.deepEqual(await page.locator('[data-time]').allTextContents(),labels)
     assert.equal(await page.locator('[data-ratio]').innerText(),ratio)
     assert.equal(await page.locator('#result-select').inputValue(),'result-'+[0,2,6,8][i])

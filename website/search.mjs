@@ -29,6 +29,7 @@ function document(html, path, name, description, entities) {
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Scint rocket lifting off. Faster Rust builds with Cargo.">
 <meta name="twitter:card" content="summary_large_image">
+<script defer src="/analytics.js"></script>
 <script type="application/ld+json">${schema}</script>`
   return html.replace(/<link rel="canonical"[^>]*>|<meta name="description"[^>]*>/g,'')
     .replace(/<title>[^<]*<\/title>/,()=>tags)
@@ -97,6 +98,7 @@ export function publishSearch(median,ram,coldRatio,pages) {
     }
     return
   }
+  copyFileSync('src/analytics.js','dist/analytics.js')
   copyFileSync('art/social.png','dist/social.png')
   const home = read('dist/index.html')
   const faq = home.slice(home.indexOf('id="faq"'),home.indexOf('id="get-started"'))

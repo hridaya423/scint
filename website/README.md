@@ -11,11 +11,20 @@ npm ci
 npm run build
 npm test
 npm run build:pages
+node qa/analytics.mjs
 ```
 
 Open `qa/output/liftoff.html` for a self-contained local preview. The checks save screenshots in `qa/output`. The Pages build puts the public site in `dist`, with a separate 3D bundle and video.
 
 The hosted site fetches the star count from GitHub. To include a count in an offline preview, set `SCINT_STAR_COUNT` to the repository’s current star count before building.
+
+## Website analytics
+
+The production homepage and four guides send cookieless events to PostHog. The [tracker](src/analytics.js) skips previews, automated browsers, Global Privacy Control and Do Not Track. It sends canonical paths and groups referring domains into known sources, Other or Direct. It never sends query strings, fragments, command text or clipboard contents. It writes no cookies or browser storage.
+
+PostHog uses the request IP, browser user agent and hostname to estimate visitors with a daily hash. It strips the IP and raw user agent before storing the event. Leave **Enable cookieless tracking** on in the project's Web analytics settings. The dashboard counts clicks on the install command. It cannot tell whether someone installed or ran Scint. The installer and compiler contain no website tracking.
+
+The [browser test](qa/analytics.mjs) intercepts all requests and checks the event payloads and storage without sending test traffic.
 
 ## Work on the site
 
