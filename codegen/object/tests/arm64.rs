@@ -2276,3 +2276,32 @@ int main(void) {
 }
 "#, false);
 }
+
+#[test]
+fn immediate_width_and_stack_offsets() {
+    let mut m = MachO::new();
+    let mut driver = String::from("#include <stdint.h>\nint main(void) {\n");
+    let chunks = [0u16, 1, 0xffff, 0x8001];
+    for k in 0..256 {
+        let mut value = 0u64;
+        for i in 0..4 {
+            value |= (chunks[(k >> (2 * i)) & 3] as u64) << (16 * i);
+        }
+        let (mut b, _) = start(&[], &[arg(Ty::I64)]);
+        let c = b.int(value as i64);
+        ret_one(&mut b, c);
+        export(&mut m, k as u32, &format!("mask{k}"), &b);
+        driver.push_str(&format!("extern uint64_t mask{k}(void); if (mask{k}() != 0x{value:x}ULL) return 1;\n"));
+    }
+    let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+    b.slots.push(form::Slot { size: form::Const::Bits(24), align: form::Const::Bits(8) });
+    let p = inst(&mut b, Op::SlotAddr, Ty::Ptr, 0, Ref::NONE, Ref::NONE, 0);
+    inst(&mut b, Op::Store, Ty::I64, 3 << 8, p, ps[0], 16);
+    let v = inst(&mut b, Op::Load, Ty::I64, 3 << 8, p, Ref::NONE, 16);
+    let v = inst(&mut b, Op::AShr, Ty::I64, 0, v, Ref::int(7).unwrap(), 0);
+    ret_one(&mut b, v);
+    form::verify::verify_final(&b).unwrap();
+    export(&mut m, 256, "stack_shift", &b);
+    driver.push_str("extern int64_t stack_shift(int64_t); return stack_shift(-1234567) != -9646; }");
+    link_run("imm_width", &m.finish().unwrap(), &driver, false);
+}

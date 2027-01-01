@@ -142,8 +142,7 @@ impl Asm {
     }
     /// Patches every local branch. Call once the function's code is complete.
     pub fn resolve(&mut self) {
-        let patches = core::mem::take(&mut self.patches);
-        for (at, p) in patches {
+        for (at, p) in self.patches.drain(..) {
             let (l, kind) = match p {
                 Patch::B(l) => (l, 0),
                 Patch::Cond(l, c) => (l, 1u8 + c as u8),
@@ -194,16 +193,33 @@ impl Asm {
     }
     /// Materialises all bits of `v` in `rd`. With `is64 == false`, the upper 32 bits are cleared by the W write.
     pub fn mov_imm(&mut self, rd: u8, v: u64, is64: bool) {
-        let chunks = if is64 { 4 } else { 2 };
-        let v = if is64 { v } else { v & 0xffff_ffff };
-        let mut first = true;
+        if v <= u16::MAX as u64 {
+            self.movz(rd, v as u16, 0, is64);
+            return;
+        }
+        // A write to Wd clears the high word, including for MOVN.
+        let wide = is64 && v > u32::MAX as u64;
+        let mask = if wide { u64::MAX } else { u32::MAX as u64 };
+        let v = v & mask;
+        let chunks = if wide { 4 } else { 2 };
+        let mut cost = 0;
         for k in 0..chunks {
-            let c = ((v >> (16 * k)) & 0xffff) as u16;
-            if first {
-                self.movz(rd, c, 16 * k, is64);
-                first = false;
-            } else if c != 0 {
-                self.movk(rd, c, 16 * k, is64);
+            match (v >> (16 * k)) as u16 {
+                0 => cost += 1,
+                u16::MAX => cost -= 1,
+                _ => {}
+            }
+        }
+        let bits = if cost < 0 { !v & mask } else { v };
+        let shift = if bits == 0 { 0 } else { bits.trailing_zeros() & !15 };
+        if cost < 0 {
+            self.movn(rd, (bits >> shift) as u16, shift, wide);
+        } else {
+            self.movz(rd, (bits >> shift) as u16, shift, wide);
+        }
+        for k in (shift / 16 + 1)..chunks {
+            if (bits >> (16 * k)) as u16 != 0 {
+                self.movk(rd, (v >> (16 * k)) as u16, 16 * k, wide);
             }
         }
     }
