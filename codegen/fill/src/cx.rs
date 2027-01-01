@@ -156,7 +156,7 @@ pub struct Cx<'tcx> {
     pub raw: RefCell<Vec<Raw>>,
     pub tcx: TyCtxt<'tcx>,
     pub unit: &'tcx CodegenUnit<'tcx>,
-    #[cfg(feature = "native-only")]
+    #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
     target_needs: u32,
     #[cfg(feature = "native-only")]
     pub counters: RefCell<FxHashMap<Instance<'tcx>, u32>>,
@@ -255,7 +255,7 @@ impl<'tcx> Cx<'tcx> {
         Cx {
             tcx,
             unit,
-            #[cfg(feature = "native-only")]
+            #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
             target_needs: tcx.sess.internal_target_features.iter().fold(0, |n, f| n | crate::vectors::needs(f.as_str())),
             #[cfg(feature = "native-only")]
             counters: RefCell::default(),
@@ -538,7 +538,7 @@ impl<'tcx> Cx<'tcx> {
             }
             f.draft.clear();
             f.draft.body.needs = self.needs.borrow().get(&sym).copied().unwrap_or(0);
-            #[cfg(feature = "native-only")]
+            #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
             { f.draft.body.needs |= self.target_needs; }
             f.sigs.clear();
             let flags = if self.tcx.sess.opts.cg.jump_tables { s.flags } else { s.flags | form::NO_JUMP_TABLES };
@@ -655,18 +655,26 @@ impl<'tcx> Cx<'tcx> {
     fn arm64_darwin(&self) -> bool {
         self.tcx.sess.target.arch.desc() == "aarch64" && self.tcx.sess.target.is_like_darwin
     }
-    /// The Darwin ARM64 backend only handles a single integer-unit cast; aggregate casts can change
-    /// register grouping, and the form does not carry the grouping needed to split them safely.
-    fn simple_arm64_cast(&self, cast: &CastTarget) -> bool {
+    fn arm64_cast(&self, cast: &CastTarget, args: &mut [Arg]) -> Result<(), &'static str> {
         let (unit, total) = (cast.rest.unit.size.bytes(), cast.rest.total.bytes());
-        cast.prefix.is_empty()
-            && cast.rest_offset.is_none()
-            && !cast.rest.is_consecutive
-            && cast.rest.unit.kind == RegKind::Integer
-            && unit > 0
-            && unit <= 8
-            && total > 0
-            && total <= unit
+        if !cast.prefix.is_empty() || cast.rest_offset.is_some() || total == 0 || args.is_empty() {
+            return Err("a nonuniform aggregate cast on arm64-darwin");
+        }
+        match cast.rest.unit.kind {
+            RegKind::Integer if matches!(unit, 1..=8 | 16) && total <= 16 && args.len() <= 2 => {}
+            RegKind::Float if matches!(unit, 4 | 8) && total % unit == 0 && total / unit <= 4 => {
+                for a in args.iter_mut().filter(|a| a.ty == form::Ty::V128) {
+                    a.size = (unit * 2) as u32;
+                    a.flags |= form::ARM_FLOAT_PAIR;
+                }
+            }
+            RegKind::Vector { .. } if matches!(unit, 8 | 16) && total == unit => {}
+            _ => return Err("an unsupported aggregate cast on arm64-darwin"),
+        }
+        for a in &mut args[1..] {
+            a.flags |= form::ARM_CONTINUATION;
+        }
+        Ok(())
     }
     fn fill_signature(&self, abi: &FnAbi<'tcx, Ty<'tcx>>, s: &mut Signature) -> Result<(), &'static str> {
         // A refused function is still filled to its end, so its parameters need their types.
@@ -695,9 +703,6 @@ impl<'tcx> Cx<'tcx> {
         }
         let flag = |on: bool, f: u8| if on { f } else { 0 };
         s.flags = flag(!abi.can_unwind, NO_UNWIND) | flag(abi.c_variadic, VARIADIC) | flag(abi.ret.layout.is_uninhabited(), NO_RETURN);
-        if strict && abi.c_variadic {
-            refuse(&mut bad, "a variadic signature on arm64-darwin");
-        }
         let how = |a: &ArgAttributes| match a.arg_ext {
             ArgExtension::None => How::Plain,
             ArgExtension::Zext => How::ZExt,
@@ -751,11 +756,11 @@ impl<'tcx> Cx<'tcx> {
                 bad = bad.and(self.registers_of(t[1], how(b), &mut s.results));
             }
             PassMode::Cast { cast, .. } => {
-                if strict && !self.simple_arm64_cast(cast) {
-                    refuse(&mut bad, "an aggregate cast return on arm64-darwin");
-                }
                 s.ret = self.cast_backend_type(cast);
                 bad = bad.and(self.registers_of(s.ret, How::Plain, &mut s.results));
+                if strict {
+                    bad = bad.and(self.arm64_cast(cast, &mut s.results));
+                }
             }
             PassMode::Indirect { attrs, .. } => {
                 s.params.push(T::Ptr);
@@ -764,11 +769,13 @@ impl<'tcx> Cx<'tcx> {
                 s.args.push(Arg { ty: form::Ty::Ptr, how: How::Result, align, flags: promises(attrs), size });
             }
         }
-        if s.results.iter().map(|a| a.ty.words()).sum::<usize>() > 2 {
+        if s.results.len() > 2 || (s.results.iter().map(|a| a.ty.words()).sum::<usize>() > 2
+            && !(strict && s.results[0].flags & form::ARM_FLOAT_PAIR != 0)) {
             bad = bad.and(Err("more than two results in registers"));
         }
         // At a call through C's `...` these are all arguments of that call, so each such call has a signature of its own.
-        for arg in &abi.args {
+        for (index, arg) in abi.args.iter().enumerate() {
+            let from = s.args.len();
             match &arg.mode {
                 PassMode::Ignore => {}
                 PassMode::Direct(a) => {
@@ -807,12 +814,13 @@ impl<'tcx> Cx<'tcx> {
                     if *pad_i32_count > 0 {
                         return Err("padding between arguments");
                     }
-                    if strict && !self.simple_arm64_cast(cast) {
-                        refuse(&mut bad, "an aggregate cast argument on arm64-darwin");
-                    }
                     let t = self.cast_backend_type(cast);
                     s.params.push(t);
+                    let start = s.args.len();
                     bad = bad.and(self.registers_of(t, How::Plain, &mut s.args));
+                    if strict {
+                        bad = bad.and(self.arm64_cast(cast, &mut s.args[start..]));
+                    }
                 }
                 PassMode::Indirect { attrs, meta_attrs, mode, .. } => {
                     s.params.push(T::Ptr);
@@ -843,6 +851,9 @@ impl<'tcx> Cx<'tcx> {
                         bad = bad.and(self.registers_of(t, How::Plain, &mut s.args));
                     }
                 }
+            }
+            if strict && abi.c_variadic && index >= abi.fixed_count as usize && s.args.len() > from {
+                s.args[from].flags |= form::ARM_VARIADIC;
             }
         }
         bad
@@ -1056,6 +1067,16 @@ impl<'tcx> LayoutTypeCodegenMethods<'tcx> for Cx<'tcx> {
         }
         at = c.rest_offset.map_or(at, |o| o.bytes() as u32);
         let (unit, total) = (c.rest.unit.size.bytes(), c.rest.total.bytes());
+        // The form represents up to two results. Pack adjacent HFA lanes in
+        // memory order, retaining their physical register count in the ABI.
+        if cfg!(target_arch = "aarch64") && c.rest.is_consecutive && c.rest.unit.kind == RegKind::Float
+            && matches!(unit, 4 | 8) && matches!(total / unit, 3 | 4) && total % unit == 0
+        {
+            let scalar = self.reg_backend_type(&c.rest.unit);
+            let pair = self.vector(scalar, 2);
+            let last = if total == 4 * unit { pair } else { scalar };
+            return self.shape(Shape::Parts([(0, pair), (2 * unit as u32, last)].into(), total as u32));
+        }
         if unit > 0 {
             for _ in 0..total / unit {
                 parts.push((at, self.reg_backend_type(&c.rest.unit)));

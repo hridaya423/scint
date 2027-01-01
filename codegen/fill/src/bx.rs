@@ -1459,6 +1459,19 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
             }
         };
         let word = Align::from_bytes(8).unwrap();
+        if cfg!(target_arch = "aarch64") {
+            let mut arg = self.load(T::Ptr, list, word);
+            let wide = matches!(t, T::Int(128) | T::F128);
+            if wide {
+                let addr = self.ptrtoint(arg, T::I64);
+                let rounded = self.binary(Op::Add, addr, Val::bits(T::I64, 15));
+                let aligned = self.binary(Op::And, rounded, Val::bits(T::I64, !15u64 as u128));
+                arg = self.inttoptr(aligned, T::Ptr);
+            }
+            let next = self.step(arg, if wide { 16 } else { 8 });
+            self.store(next, list, word);
+            return self.load(t, arg, word);
+        }
         let dword = Align::from_bytes(4).unwrap();
         let loc = self.step(list, cursor);
         let off = self.load(T::Int(32), loc, dword);

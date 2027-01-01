@@ -50,6 +50,7 @@ fn fp_code(t: Ty) -> u8 {
 enum Where {
     Int(u8),
     Float(u8),
+    Pair(u8, u8),
     Stack(u32),
     Bytes(u32, u32),
     Result,
@@ -64,12 +65,53 @@ pub struct Row {
 
 /// Argument placement for the Darwin AArch64 ABI (AAPCS64 + Darwin PCS extensions decided by rustc's FnAbi).
 fn places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<u32, Refusal> {
-    if s.flags & VARIADIC != 0 {
-        return Err("a variadic signature needs fixed-count ABI information");
-    }
     let (mut ints, mut floats, mut stack) = (0usize, 0usize, 0u32);
     let mut rest: Option<bool> = None;
-    for (k, a) in b.sig_args(s).iter().enumerate() {
+    let args = b.sig_args(s);
+    for (k, a) in args.iter().enumerate() {
+        if s.flags & VARIADIC != 0 && a.flags & form::ARM_VARIADIC != 0 {
+            ints = 8;
+            floats = 8;
+            stack = stack.next_multiple_of(8);
+        }
+        if a.flags & form::ARM_CONTINUATION != 0 {
+            continue;
+        }
+        if args.get(k + 1).is_some_and(|x| x.flags & form::ARM_CONTINUATION != 0) {
+            let group = &args[k..k+2];
+            if is_float(a.ty) {
+                let width = |x: &form::Arg| if x.flags & form::ARM_FLOAT_PAIR != 0 { 2 } else { 1 };
+                let count = width(a) + width(&group[1]);
+                if floats + count > 8 {
+                    floats = 8;
+                }
+                for (offset, x) in group.iter().enumerate() {
+                    let lanes = width(x);
+                    let size = if lanes == 2 { x.size } else { bytes(x.ty) };
+                    let lane_size = size / lanes as u32;
+                    if floats == 8 {
+                        stack = stack.next_multiple_of(lane_size);
+                        f(k + offset, Where::Stack(stack));
+                        stack += size;
+                    } else {
+                        let loc = if lanes == 2 { Where::Pair(floats as u8, lane_size.trailing_zeros() as u8) } else { Where::Float(floats as u8) };
+                        f(k + offset, loc);
+                        floats += lanes;
+                    }
+                }
+            } else if ints + 2 <= 8 {
+                f(k, Where::Int(ints as u8));
+                f(k + 1, Where::Int(ints as u8 + 1));
+                ints += 2;
+            } else {
+                ints = 8;
+                stack = stack.next_multiple_of(if a.align == 4 { 16 } else { 8 });
+                f(k, Where::Stack(stack));
+                f(k + 1, Where::Stack(stack + 8));
+                stack += 16;
+            }
+            continue;
+        }
         if a.how == How::Result {
             f(k, Where::Result);
             continue;
@@ -129,6 +171,19 @@ fn places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<u32, Ref
 
 fn result_places(b: &Body, s: &Sig, mut f: impl FnMut(usize, Where)) -> Result<(), Refusal> {
     let results = b.sig_results(s);
+    if results.first().is_some_and(|a| a.flags & form::ARM_FLOAT_PAIR != 0) {
+        let mut fp = 0;
+        for (k, a) in results.iter().enumerate() {
+            if a.flags & form::ARM_FLOAT_PAIR != 0 {
+                f(k, Where::Pair(fp, (a.size / 2).trailing_zeros() as u8));
+                fp += 2;
+            } else {
+                f(k, Where::Float(fp));
+                fp += 1;
+            }
+        }
+        return Ok(());
+    }
     if s.conv == Conv::C {
         // What clang makes of a C aggregate with up to two words: an HFA of identical
         // floats uses d0/d1; every other pair is returned as two integer words in x0/x1.
@@ -195,6 +250,9 @@ pub struct Compiler {
     blocks: Vec<Label>,
     calls: Vec<Row>,
     line_at: Vec<(u32, u32)>,
+    args: Vec<(usize, Where)>,
+    ways: Vec<(u32, u32, u32, u32)>,
+    results: Vec<(usize, Where)>,
 }
 
 impl Compiler {
@@ -244,9 +302,18 @@ impl Compiler {
             }
         }
         self.asm.resolve();
-        self.rows = self.calls.clone();
-        self.lines = self.line_at.clone();
+        std::mem::swap(&mut self.rows, &mut self.calls);
+        std::mem::swap(&mut self.lines, &mut self.line_at);
         Ok(0)
+    }
+
+    fn collect_ways(&mut self, b: &Body, i: &Inst) {
+        self.ways.clear();
+        let ways = &mut self.ways;
+        b.edges(i, |to, args, before, _| {
+            let start = b.lists.subslice_range(args).unwrap().start;
+            ways.push((to, start as u32, args.len() as u32, before));
+        });
     }
 
     fn arrange(&mut self, b: &Body) -> Result<(), Refusal> {
@@ -331,18 +398,19 @@ impl Compiler {
             self.asm.add_imm(SP, X10, 0, true);
         }
         self.prologue = self.asm.len();
-        let mut all = vec![];
-        places(b, &b.sigs[0], |k, w| all.push((k, w)))?;
+        self.args.clear();
+        places(b, &b.sigs[0], |k, w| self.args.push((k, w)))?;
         let first = b.blocks[0].start;
         let params = b.blocks[0].params as u32;
         for n in first..first + params {
             let inst = b.insts[n as usize];
             let (c, t) = (inst.c, inst.ty);
-            let (_, w) = all.get(c as usize).copied().ok_or("a parameter without an argument")?;
+            let (_, w) = self.args.get(c as usize).copied().ok_or("a parameter without an argument")?;
             let off = self.home[n as usize] as i64;
             let arg = &b.sig_args(&b.sigs[0])[c as usize];
             match w {
                 Where::Int(r) => self.store_at(Asz::X, r, SP, off),
+                Where::Pair(fp, code) => self.put_pair(n, fp, code),
                 Where::Float(fp) => {
                     if arg.ty == Ty::V128 {
                         let code = if arg.size == 8 { 3 } else { 4 };
@@ -531,6 +599,22 @@ impl Compiler {
         }
         self.store_at(Asz::X, reg, SP, off as i64);
     }
+    fn put_pair(&mut self, v: u32, fp: u8, code: u8) {
+        let off = self.home[v as usize];
+        if off != NONE {
+            self.store_fp_at(code, fp, SP, off as i64);
+            self.store_fp_at(code, fp + 1, SP, off as i64 + (1 << code));
+        }
+    }
+
+    fn get_pair(&mut self, r: Ref, fp: u8, code: u8) -> Result<(), Refusal> {
+        let Kind::Value(v) = r.kind() else { return Err("a constant vector") };
+        let off = self.home[v as usize] as i64;
+        self.load_fp_at(code, fp, SP, off);
+        self.load_fp_at(code, fp + 1, SP, off + (1 << code));
+        Ok(())
+    }
+
     fn put_float(&mut self, v: u32, t: Ty, fp: u8) {
         let off = self.home[v as usize];
         if off == NONE {
@@ -1232,6 +1316,11 @@ impl Compiler {
                 }
             }
             Op::Pause => self.asm.yield_insn(),
+            Op::VaList => {
+                let fixed = places(b, &b.sigs[0], |_, _| {})?;
+                self.addr_into(29, 16 + fixed.next_multiple_of(8) as i64, X9);
+                self.put_int(n, Ty::Ptr, X9);
+            }
             Op::Live | Op::Dead | Op::Watch => {}
             Op::Call => {
                 self.call(b, u, &i, b.list(i.c))?;
@@ -1240,41 +1329,41 @@ impl Compiler {
             Op::Invoke => {
                 let l = b.list(i.c);
                 self.call(b, u, &i, &l[1..1 + l[0] as usize])?;
-                let mut ways = vec![];
-                b.edges(&i, |to, args, before, _| ways.push((to, args.to_vec(), before)));
-                let (to, args, before) = &ways[0];
-                self.edge(b, u, *to, args, *before);
-                let mut given = vec![];
-                result_places(b, b.sig(&i), |k, w| given.push((k, w)))?;
-                let base = b.blocks[*to as usize].start;
-                for (k, w) in given {
+                self.collect_ways(b, &i);
+                let (to, start, len, before) = self.ways[0];
+                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                self.results.clear();
+                result_places(b, b.sig(&i), |k, w| self.results.push((k, w)))?;
+                let base = b.blocks[to as usize].start;
+                for k in 0..self.results.len() {
+                    let (k, w) = self.results[k];
                     let v = base + k as u32;
                     if (v as usize) < self.home.len() {
                         let ty = b.insts[v as usize].ty;
                         match w {
                             Where::Int(reg) => self.put_int(v, ty, reg),
                             Where::Float(fp) => self.put_float(v, ty, fp),
+                            Where::Pair(fp, code) => self.put_pair(v, fp, code),
                             _ => {}
                         }
                     }
                 }
-                let normal = self.blocks[*to as usize];
+                let normal = self.blocks[to as usize];
                 self.asm.b(normal);
                 let pad = self.asm.len();
-                let (to, args, before) = &ways[1];
-                let catches = b.blocks[*to as usize].landing == 2;
+                let (to, start, len, before) = self.ways[1];
+                let catches = b.blocks[to as usize].landing == 2;
                 self.calls.last_mut().unwrap().pad = Some((pad, catches));
-                self.edge(b, u, *to, args, *before);
-                let first = b.blocks[*to as usize].start;
+                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                let first = b.blocks[to as usize].start;
                 if (first as usize) < self.home.len() {
                     let ty = b.insts[first as usize].ty;
                     self.put_int(first, ty, X0R);
                 }
-                self.jump(*to, next);
+                self.jump(to, next);
             }
             Op::Jump | Op::Branch | Op::Switch => {
-                let mut ways = vec![];
-                b.edges(&i, |to, args, before, _| ways.push((to, args.to_vec(), before)));
+                self.collect_ways(b, &i);
                 match i.op {
                     Op::Jump => {}
                     Op::Branch => {
@@ -1282,12 +1371,12 @@ impl Compiler {
                         self.asm.subs_imm(31, X9, 0, false);
                         let l = self.asm.label();
                         self.asm.b_cond(Ac::Eq, l);
-                        let (to, args, before) = &ways[0];
-                        self.edge(b, u, *to, args, *before);
-                        let yes = self.blocks[*to as usize];
+                        let (to, start, len, before) = self.ways[0];
+                        self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                        let yes = self.blocks[to as usize];
                         self.asm.b(yes);
                         self.asm.place(l);
-                        ways.swap(0, 1);
+                        self.ways.swap(0, 1);
                     }
                     _ => {
                         let l = b.list(i.c);
@@ -1300,33 +1389,36 @@ impl Compiler {
                             _ => {}
                         };
                         maskop(self, X9);
-                        for (to, args, before) in &ways[1..] {
+                        for k in 1..self.ways.len() {
+                            let (to, start, len, before) = self.ways[k];
                             self.get(b, u, Ref(l[at]), X10);
-                            at += 3 + args.len();
+                            at += 3 + len as usize;
                             maskop(self, X10);
                             self.asm.cmp_reg(X9, X10, w64);
                             let other = self.asm.label();
                             self.asm.b_cond(Ac::Ne, other);
-                            self.edge(b, u, *to, args, *before);
-                            let yes = self.blocks[*to as usize];
+                            self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                            let yes = self.blocks[to as usize];
                             self.asm.b(yes);
                             self.asm.place(other);
                         }
                     }
                 }
-                let (to, args, before) = &ways[0];
-                self.edge(b, u, *to, args, *before);
-                self.jump(*to, next);
+                let (to, start, len, before) = self.ways[0];
+                self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
+                self.jump(to, next);
             }
             Op::Return => {
                 let own = b.sigs[0];
-                let mut to = vec![];
-                result_places(b, &own, |k, w| to.push((k, w)))?;
-                for (k, w) in to {
+                self.results.clear();
+                result_places(b, &own, |k, w| self.results.push((k, w)))?;
+                for k in 0..self.results.len() {
+                    let (k, w) = self.results[k];
                     let r = Ref(b.list(i.c)[k]);
                     let arg = b.sig_results(&own)[k];
                     match w {
                         Where::Int(x) => self.argument(b, u, r, arg, x),
+                        Where::Pair(fp, code) => self.get_pair(r, fp, code)?,
                         Where::Float(x) => {
                             if arg.ty == Ty::V128 {
                                 let Kind::Value(v) = r.kind() else { return Err("a constant vector") };
@@ -1542,6 +1634,7 @@ impl Compiler {
             let r = Ref(args[k]);
             match w {
                 Where::Int(to) => self.argument(b, u, r, a[k], to),
+                Where::Pair(fp, code) => self.get_pair(r, fp, code)?,
                 Where::Float(fp) => {
                     if a[k].ty == Ty::V128 {
                         let Kind::Value(v) = r.kind() else { return Err("a constant vector") };
@@ -1581,6 +1674,7 @@ impl Compiler {
             match w {
                 Where::Int(reg) => self.put_int(v, ty, reg),
                 Where::Float(fp) => self.put_float(v, ty, fp),
+                Where::Pair(fp, code) => self.put_pair(v, fp, code),
                 _ => {}
             }
         }

@@ -320,6 +320,13 @@ pub const NOT_KEPT: u8 = 2;
 /// After the call nobody writes the memory through a copy that the callee kept, but somebody may read it.
 pub const KEPT_TO_READ: u8 = 4;
 
+/// The Darwin ABI assigns all parts of an aggregate together.
+pub const ARM_CONTINUATION: u8 = 8;
+/// One 64- or 128-bit form value in two consecutive s or d registers.
+pub const ARM_FLOAT_PAIR: u8 = 16;
+/// Unnamed arguments to a Darwin C function start on the stack.
+pub const ARM_VARIADIC: u8 = 32;
+
 /// The signature of a call, or of the function itself. Its arguments, then its results, stand in `Body::args` from `first`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Sig {

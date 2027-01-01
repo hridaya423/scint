@@ -775,6 +775,11 @@ impl Tables {
                     self.refer(Entry::Type(g.ty));
                     if let Some(split) = &mut self.split {
                         split.global(&mut self.info, sym, g.thread);
+                    } else if g.thread && cfg!(target_os = "macos") {
+                        // Mach-O uses the TLV descriptor address with DW_OP_form_tls_address.
+                        self.info.extend_from_slice(&[10, 0x0e]);
+                        self.address(sym, 0);
+                        self.info.push(0x9b);
                     } else if g.thread {
                         // The offset in the thread's block, then the operation that finds the block.
                         self.info.extend_from_slice(&[10, 0x0e]);

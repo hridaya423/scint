@@ -160,6 +160,9 @@ pub trait Around {
 /// Runs a final body in memory that it shares with others.
 pub fn run_in(b: &Body, args: &[u64], m: &mut Memory, around: &mut dyn Around, steps: &mut u64) -> Result<End, String> {
     let bits = |c: Const| if let Const::Bits(v) = c { Ok(v) } else { Err("a template cannot run".to_string()) };
+    if cfg!(target_arch = "aarch64") && b.sigs.iter().any(|s| b.sig_results(s).iter().map(|a| a.ty.words()).sum::<usize>() > 2) {
+        return Err("the interpreter only models two return words".into());
+    }
     let slots = m.pieces.len();
     for s in &b.slots {
         m.pieces.push(vec![None; bits(s.size)? as usize]);

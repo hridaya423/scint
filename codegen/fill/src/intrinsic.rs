@@ -406,7 +406,11 @@ impl<'tcx> IntrinsicCallBuilderMethods<'tcx> for Bx<'_, 'tcx> {
         }
         let start = self.emit(Op::VaList, form::Ty::Ptr, 0, form::Ref::NONE, form::Ref::NONE, 0);
         let align = Align::from_bytes(8).unwrap();
-        self.memcpy(list, align, Val::at(T::Ptr, start), align, self.const_usize(24), MemFlags::empty(), None);
+        if cfg!(target_arch = "aarch64") {
+            self.store(Val::at(T::Ptr, start), list, align);
+        } else {
+            self.memcpy(list, align, Val::at(T::Ptr, start), align, self.const_usize(24), MemFlags::empty(), None);
+        }
     }
     fn retag_mem(&mut self, _: Val, _: &RetagInfo<Val>) {}
     fn retag_reg(&mut self, p: Val, _: &RetagInfo<Val>) -> Val {

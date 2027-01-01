@@ -53,7 +53,8 @@ pub fn verify(b: &Body) -> Result<(), String> {
         return Err("no such kind of landing block".into());
     }
     for s in &b.sigs {
-        if s.first as usize + s.args as usize + s.results as usize > b.args.len() || s.results > 2 || b.sig_results(s).iter().map(|a| a.ty.words()).sum::<usize>() > 2 {
+        if s.first as usize + s.args as usize + s.results as usize > b.args.len() || s.results > 2 || (b.sig_results(s).iter().map(|a| a.ty.words()).sum::<usize>() > 2
+            && !(cfg!(target_arch = "aarch64") && b.sig_results(s)[0].flags & crate::ARM_FLOAT_PAIR != 0)) {
             return Err("a damaged signature".into());
         }
     }

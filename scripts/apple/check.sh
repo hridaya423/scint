@@ -2,6 +2,7 @@
 set -euo pipefail
 [[ $(uname -sm) == 'Darwin arm64' && $# == 1 && -f $1 ]]
 backend=$1
+here=$(cd "$(dirname "$0")" && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export RUSTC_BOOTSTRAP=1
@@ -28,10 +29,13 @@ fn main() {
 }
 RS
 cd "$scratch"
+cc -Wall -Werror -O2 -c "$here/aggregates.c" -o aggregates.o
 for level in 0 3; do
     FILL_LOG="$scratch/log" "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no first.rs
     ./first
     grep -q $'\tours$' log
     if grep -v $'\tours$' log; then exit 1; fi
+    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no -Clink-arg=aggregates.o "$here/aggregates.rs"
+    ./aggregates
     rm log
 done
