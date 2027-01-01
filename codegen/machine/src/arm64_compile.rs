@@ -352,8 +352,9 @@ impl Compiler {
         });
     }
 
-    fn vector_result(op: Op) -> bool {
-        matches!(op, Op::Load | Op::Join | Op::Splat | Op::LaneCmp | Op::Vec | Op::And | Op::Or | Op::Xor)
+    fn vector_result(op: Op, entry: bool) -> bool {
+        (op == Op::Param && !entry)
+            || matches!(op, Op::Load | Op::Join | Op::Splat | Op::LaneCmp | Op::Vec | Op::And | Op::Or | Op::Xor)
     }
 
     // The high bit of a last-use position means the value survives a clobber
@@ -373,14 +374,26 @@ impl Compiler {
                 }
                 let call = matches!(i.op, Op::Call | Op::Invoke);
                 let shuffle = i.op == Op::Invoke || (i.op == Op::Return && b.sigs[0].results > 2);
+                if i.op == Op::Invoke {
+                    // A pair of ABI results can be written as two halves of a slot.
+                    b.edges(i, |to, _, before, _| {
+                        let first = b.blocks[to as usize].start;
+                        for v in first..first + before {
+                            if b.insts[v as usize].result() == Ty::V128 {
+                                self.last[v as usize] = NONE;
+                            }
+                        }
+                    });
+                }
                 b.inputs(i, |r| {
                     if let Kind::Value(v) = r.kind() {
                         self.uses[v as usize] += 1;
                         let last = &mut self.last[v as usize];
-                        // ABI shuffles and control-flow edges address vector slots directly.
+                        // ABI shuffles still address vector slots directly.
                         let vector_slot = b.insts[v as usize].result() == Ty::V128
                             && !matches!(i.op, Op::Half | Op::Store | Op::Vec | Op::Tops |
-                                Op::LaneCmp | Op::And | Op::Or | Op::Xor);
+                                Op::LaneCmp | Op::And | Op::Or | Op::Xor |
+                                Op::Jump | Op::Branch | Op::Switch);
                         if vector_slot || *last == NONE {
                             *last = NONE;
                             return;
@@ -394,7 +407,7 @@ impl Compiler {
                             let def = b.insts[v as usize];
                             let ty = def.result();
                             if ((ty.is_int() || ty == Ty::Ptr) && def.op != Op::SlotAddr)
-                                || (ty == Ty::V128 && Self::vector_result(def.op))
+                                || (ty == Ty::V128 && Self::vector_result(def.op, v < b.blocks[0].end))
                             {
                                 self.colors.cross(v, k as u32);
                             }
@@ -442,12 +455,12 @@ impl Compiler {
                 let t = i.result();
                 let last = self.last[v];
                 if t == Ty::V128 && last > id && last < q.end
-                    && Self::vector_result(i.op)
+                    && Self::vector_result(i.op, k == 0)
                 {
                     // Keep adjacent producers in v0 when the consumer reads it first.
                     // v16..v31 are caller-saved and never used as scratch or arguments.
                     let next = &b.insts[last as usize];
-                    if last == id + 1 && (next.a == Ref::value(id) || next.op == Op::Store) {
+                    if i.op != Op::Param && last == id + 1 && (next.a == Ref::value(id) || next.op == Op::Store) {
                         self.home[v] = REGISTER;
                     } else if let Some(r) = vectors.iter().position(|&end| end <= id) {
                         self.home[v] = REGISTER | (16 + r as u32);
@@ -1938,13 +1951,16 @@ impl Compiler {
 
     fn vector_input(&mut self, r: Ref, fp: u8) -> Result<(), Refusal> {
         let Kind::Value(v) = r.kind() else { return Err("a non-register vector") };
-        let home = self.home[v as usize];
+        self.move_vector(self.home[v as usize], fp);
+        Ok(())
+    }
+
+    fn move_vector(&mut self, home: u32, fp: u8) {
         if let Some(src) = register(home) {
             self.asm.mov_vector(fp, src);
         } else {
             self.load_fp_at(4, fp, SP, home as i64);
         }
-        Ok(())
     }
 
     // Canonical inputs v0 and v1, output v0. Shift counts are full unsigned
@@ -2316,19 +2332,24 @@ impl Compiler {
         Ok(())
     }
 
+    fn move_register(&self, b: &Body, v: usize) -> Option<usize> {
+        let reg = register(self.home[v])?;
+        Some(reg as usize + if b.insts[v].result() == Ty::V128 { 32 } else { 0 })
+    }
+
     fn edge(&mut self, b: &Body, u: &Unit, to: u32, args: &[u32], before: u32) {
         let first = b.blocks[to as usize].start + before;
         // A move into a block parameter can overwrite a later source even
         // when the two SSA names differ but share a physical register.
-        let mut written = 0u32;
+        let mut written = 0u64;
         let clash = args.iter().enumerate().any(|(k, &r)| {
             if let Kind::Value(v) = Ref(r).kind()
                 && ((v >= first && v < first + k as u32)
-                    || register(self.home[v as usize]).is_some_and(|r| written & (1 << r) != 0))
+                    || self.move_register(b, v as usize).is_some_and(|r| written & (1 << r) != 0))
             {
                 return true;
             }
-            if let Some(dst) = register(self.home[first as usize + k]) {
+            if let Some(dst) = self.move_register(b, first as usize + k) {
                 written |= 1 << dst;
             }
             false
@@ -2345,20 +2366,21 @@ impl Compiler {
 
     // Each pending copy reads at most one other destination. Peel the copies
     // with no readers first. What remains is a set of disjoint cycles, each of
-    // which can be rotated with a single temporary (x14:x11 for a vector).
+    // which can be rotated with a single temporary. Keep v0..v3 intact for
+    // results of an invoke until its normal edge has been shuffled.
     fn shuffle(&mut self, b: &Body, u: &Unit, first: u32, args: &[u32]) {
-        let mut regs = [NONE; 32];
+        let mut regs = [NONE; 64];
         self.transfers.clear();
         self.transfers.resize(args.len(), (0, NONE));
         for k in 0..args.len() {
-            if let Some(reg) = register(self.home[first as usize + k]) {
-                regs[reg as usize] = k as u32;
+            if let Some(reg) = self.move_register(b, first as usize + k) {
+                regs[reg] = k as u32;
             }
         }
         for (k, &r) in args.iter().enumerate() {
             if let Kind::Value(v) = Ref(r).kind() {
-                let src = match register(self.home[v as usize]) {
-                    Some(reg) => regs[reg as usize],
+                let src = match self.move_register(b, v as usize) {
+                    Some(reg) => regs[reg],
                     None if v.wrapping_sub(first) < args.len() as u32 => v - first,
                     None => NONE,
                 };
@@ -2376,9 +2398,10 @@ impl Compiler {
                 }
                 if cycle {
                     let v = first + start as u32;
-                    self.get(b, u, Ref::value(v), X14);
                     if b.insts[v as usize].result() == Ty::V128 {
-                        self.load_at(Asz::X, X11, SP, self.home[v as usize] as i64 + 8);
+                        self.move_vector(self.home[v as usize], 7);
+                    } else {
+                        self.get(b, u, Ref::value(v), X14);
                     }
                 }
                 let mut k = start;
@@ -2389,9 +2412,10 @@ impl Compiler {
                     let src = self.transfers[k].1;
                     self.transfers[k].0 = NONE;
                     if cycle && src == start as u32 {
-                        self.put_raw(dst, X14);
                         if ty == Ty::V128 {
-                            self.store_at(Asz::X, X11, SP, home as i64 + 8);
+                            self.put_float(dst, ty, 7);
+                        } else {
+                            self.put_raw(dst, X14);
                         }
                         break;
                     }
@@ -2416,11 +2440,16 @@ impl Compiler {
         let d = dest as i64;
         if ty == Ty::V128 {
             if let Kind::Value(v) = r.kind() {
-                let s = self.home[v as usize] as i64;
-                self.load_at(Asz::X, X12, SP, s);
-                self.load_at(Asz::X, X13, SP, s + 8);
-                self.store_at(Asz::X, X12, SP, d);
-                self.store_at(Asz::X, X13, SP, d + 8);
+                let src = self.home[v as usize];
+                if let Some(fp) = register(dest) {
+                    self.move_vector(src, fp);
+                } else {
+                    let fp = register(src).unwrap_or_else(|| {
+                        self.move_vector(src, 6);
+                        6
+                    });
+                    self.store_fp_at(4, fp, SP, d);
+                }
             }
         } else if let Some(reg) = register(dest) {
             self.get(b, u, r, reg);

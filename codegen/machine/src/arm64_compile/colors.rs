@@ -57,7 +57,7 @@ impl Colors {
         self.reserved.clear();
         self.reserved.resize(b.blocks.len(), 0);
         // The entry shuffle must preserve all argument registers.
-        self.clobber(0);
+        self.reserved[0] = VOLATILE;
     }
 
     pub(super) fn clobber(&mut self, block: usize) {
@@ -65,7 +65,7 @@ impl Colors {
     }
 
     pub(super) fn call_free(&self, block: usize) -> bool {
-        self.reserved[block] & CLOBBER == 0
+        block != 0 && self.reserved[block] & CLOBBER == 0
     }
 
     pub(super) fn volatile(&self, block: usize) -> u32 {
@@ -134,7 +134,7 @@ impl Colors {
                 self.live.push(k);
                 if vector {
                     // Darwin preserves neither half of v16..v31 across a call.
-                    free &= if self.call_free(k) { !self.vectors[k] as u32 } else { 0 };
+                    free &= if self.reserved[k] & CLOBBER == 0 { !self.vectors[k] as u32 } else { 0 };
                 } else {
                     free &= !self.reserved[k];
                 }
