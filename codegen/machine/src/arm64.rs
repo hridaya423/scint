@@ -394,6 +394,10 @@ impl Asm {
     pub fn asrv(&mut self, rd: u8, rn: u8, rm: u8, is64: bool) {
         self.shift_var(0x1AC0_2800, rd, rn, rm, is64);
     }
+    pub fn ror_imm(&mut self, rd: u8, rn: u8, shift: u32, is64: bool) {
+        let base = if is64 { 0x93C0_0000 } else { 0x1380_0000 };
+        self.word(base | (rn as u32) << 16 | shift << 10 | (rn as u32) << 5 | rd as u32);
+    }
     pub fn rorv(&mut self, rd: u8, rn: u8, rm: u8, is64: bool) {
         self.shift_var(0x1AC0_2C00, rd, rn, rm, is64);
     }

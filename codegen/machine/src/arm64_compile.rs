@@ -266,6 +266,10 @@ pub struct Compiler {
 
 impl Compiler {
     pub fn compile(&mut self, b: &Body, u: &Unit) -> Result<u32, Refusal> {
+        self.emit(b, u, true)
+    }
+
+    fn emit(&mut self, b: &Body, u: &Unit, direct: bool) -> Result<u32, Refusal> {
         self.asm.clear();
         self.rows.clear();
         self.lines.clear();
@@ -310,8 +314,13 @@ impl Compiler {
                 {
                     continue;
                 }
-                self.one(b, u, n, k as u32 + 1)?;
+                self.one(b, u, n, k as u32 + 1, direct)?;
             }
+        }
+        // AArch64 conditional jumps have a 19-bit signed word displacement.
+        // Re-emit giant functions with local skips and long unconditional jumps.
+        if direct && self.asm.len() > 1 << 20 {
+            return self.emit(b, u, false);
         }
         self.asm.resolve();
         std::mem::swap(&mut self.rows, &mut self.calls);
@@ -829,7 +838,49 @@ impl Compiler {
             && b.insts.get(n as usize + 1).is_some_and(|j| j.op == Op::Branch && j.a == Ref::value(n))
     }
 
-    fn one(&mut self, b: &Body, u: &Unit, n: u32, next: u32) -> Result<(), Refusal> {
+    fn direct_edge(&self, b: &Body, k: usize) -> bool {
+        let (to, start, len, before) = self.ways[k];
+        let first = b.blocks[to as usize].start + before;
+        b.lists[start as usize..][..len as usize].iter().enumerate().all(|(j, &arg)| {
+            matches!(Ref(arg).kind(), Kind::Value(v)
+                if self.home[v as usize] == self.home[first as usize + j])
+        })
+    }
+
+    fn zero_test(i: &Inst) -> bool {
+        matches!(Cond::ALL[i.aux as usize], Cond::Eq | Cond::Ne)
+            && matches!(i.b.kind(), Kind::Int(0))
+    }
+
+    fn test_jump(&mut self, b: &Body, u: &Unit, n: u32, target: Label, yes: bool) {
+        let (src, t, nonzero) = if n > 0 && self.branch_uses_flags(b, n - 1) {
+            let i = &b.insts[n as usize - 1];
+            let cond = Cond::ALL[i.aux as usize];
+            if !Self::zero_test(i) {
+                let test = int_cond(cond);
+                self.asm.b_cond(if yes { test } else { test.invert() }, target);
+                return;
+            }
+            (i.a, i.ty, yes == (cond == Cond::Ne))
+        } else {
+            (b.insts[n as usize].a, Ty::I8, yes)
+        };
+        let mut reg = self.source(b, u, src, X9);
+        if t == Ty::I8 {
+            self.asm.uxtb(X9, reg);
+            reg = X9;
+        } else if t == Ty::I16 {
+            self.asm.uxth(X9, reg);
+            reg = X9;
+        }
+        if nonzero {
+            self.asm.cbnz(reg, target, is64(t));
+        } else {
+            self.asm.cbz(reg, target, is64(t));
+        }
+    }
+
+    fn one(&mut self, b: &Body, u: &Unit, n: u32, next: u32, direct: bool) -> Result<(), Refusal> {
         let i = b.insts[n as usize];
         let (t, c) = (i.ty, Ref(i.c));
         let w64 = is64(t);
@@ -929,6 +980,22 @@ impl Compiler {
                     _ => self.asm.asrv(X9, X9, X11, w64),
                 }
                 self.put_int(n, t, X9);
+            }
+            Op::RotL | Op::RotR if matches!(t, Ty::I32 | Ty::I64) => {
+                let src = self.source(b, u, i.a, X9);
+                let dst = self.destination(n, X9);
+                if let Kind::Int(k) = i.b.kind() {
+                    let k = if i.op == Op::RotL { k.wrapping_neg() } else { k };
+                    self.asm.ror_imm(dst, src, k as u32 & (bytes(t) * 8 - 1), w64);
+                } else {
+                    let mut amount = self.source(b, u, i.b, X11);
+                    if i.op == Op::RotL {
+                        self.asm.sub_reg(X11, 31, amount, w64);
+                        amount = X11;
+                    }
+                    self.asm.rorv(dst, src, amount, w64);
+                }
+                self.put_raw(n, dst);
             }
             Op::RotL | Op::RotR => {
                 let width = bytes(t) * 8;
@@ -1216,6 +1283,9 @@ impl Compiler {
             }
             Op::Cmp => {
                 let cond = Cond::ALL[i.aux as usize];
+                if Self::zero_test(&i) && self.branch_uses_flags(b, n) {
+                    return Ok(());
+                }
                 if matches!(t, Ty::I8 | Ty::I16) {
                     if matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
                         self.get_signed(b, u, i.a, t, X9);
@@ -1532,15 +1602,18 @@ impl Compiler {
                 self.collect_ways(b, &i);
                 match i.op {
                     Op::Jump => {}
+                    Op::Branch if direct && self.direct_edge(b, 1)
+                        && (self.ways[0].0 == next || !self.direct_edge(b, 0)) =>
+                    {
+                        self.test_jump(b, u, n, self.blocks[self.ways[1].0 as usize], false);
+                    }
+                    Op::Branch if direct && self.direct_edge(b, 0) => {
+                        self.test_jump(b, u, n, self.blocks[self.ways[0].0 as usize], true);
+                        self.ways.swap(0, 1);
+                    }
                     Op::Branch => {
                         let l = self.asm.label();
-                        if n > 0 && self.branch_uses_flags(b, n - 1) {
-                            let cond = Cond::ALL[b.insts[n as usize - 1].aux as usize];
-                            self.asm.b_cond(int_cond(cond).invert(), l);
-                        } else {
-                            self.get_zero(b, u, i.a, Ty::I8, X9);
-                            self.asm.cbz(X9, l, false);
-                        }
+                        self.test_jump(b, u, n, l, false);
                         let (to, start, len, before) = self.ways[0];
                         self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
                         let yes = self.blocks[to as usize];
@@ -1551,20 +1624,28 @@ impl Compiler {
                     _ => {
                         let l = b.list(i.c);
                         let mut at = 2 + l[1] as usize;
-                        self.get_zero(b, u, i.a, t, X9);
-                        let maskop = |s: &mut Self, r: u8| match t {
-                            Ty::I8 => s.asm.uxtb(r, r),
-                            Ty::I16 => s.asm.uxth(r, r),
-                            Ty::I32 => s.asm.mov(r, r, false),
-                            _ => {}
+                        let x = if matches!(t, Ty::I8 | Ty::I16) {
+                            self.get_zero(b, u, i.a, t, X9);
+                            X9
+                        } else {
+                            self.source(b, u, i.a, X9)
                         };
-                        maskop(self, X9);
                         for k in 1..self.ways.len() {
                             let (to, start, len, before) = self.ways[k];
-                            self.get(b, u, Ref(l[at]), X10);
+                            let case = Ref(l[at]);
                             at += 3 + len as usize;
-                            maskop(self, X10);
-                            self.asm.cmp_reg(X9, X10, w64);
+                            if let Kind::Int(v @ 0..=4095) = case.kind()
+                                && (t != Ty::I8 || v <= 255)
+                            {
+                                self.asm.subs_imm(31, x, v as u32, w64);
+                            } else {
+                                self.get_zero(b, u, case, t, X10);
+                                self.asm.cmp_reg(x, X10, w64);
+                            }
+                            if direct && self.direct_edge(b, k) {
+                                self.asm.b_cond(Ac::Eq, self.blocks[to as usize]);
+                                continue;
+                            }
                             let other = self.asm.label();
                             self.asm.b_cond(Ac::Ne, other);
                             self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);

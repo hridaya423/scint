@@ -2369,3 +2369,37 @@ fn mach_o_dead_strip_keeps_roots() {
     }
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn conditional_branch_span_and_rotate() {
+    let mut m = MachO::new();
+    for (k, count) in [1, 1 << 18].into_iter().enumerate() {
+        let (mut b, ps) = start(&[arg(Ty::I64); 2], &[arg(Ty::I64)]);
+        let zero = Ref::int(0).unwrap();
+        let test = inst(&mut b, Op::Cmp, Ty::I64, Cond::Ne as u16, ps[0], zero, 0);
+        let l = b.add_list(&[1, 0, 2, 0]);
+        inst(&mut b, Op::Branch, Ty::None, 0, test, Ref::NONE, l);
+        b.end();
+        b.begin(false, false);
+        let mut x = ps[1];
+        for _ in 0..count {
+            x = inst(&mut b, Op::Add, Ty::I64, 0, x, Ref::int(1).unwrap(), 0);
+        }
+        ret_one(&mut b, x);
+        b.begin(false, false);
+        let x = inst(&mut b, Op::RotL, Ty::I64, 0, ps[1], Ref::int(69).unwrap(), 0);
+        ret_one(&mut b, x);
+        form::verify::verify_final(&b).unwrap();
+        export(&mut m, k as u32, if k == 0 { "near_edge" } else { "far_edge" }, &b);
+    }
+    link_run("branch_span", &m.finish().unwrap(), r#"
+#include <stdint.h>
+extern uint64_t near_edge(uint64_t, uint64_t), far_edge(uint64_t, uint64_t);
+int main(void) {
+    uint64_t x = 0x9000000000000003ULL;
+    if (near_edge(0, x) != 0x72 || far_edge(0, x) != 0x72) return 1;
+    if (near_edge(1ULL << 32, x) != x + 1 || far_edge(1ULL << 32, x) != x + (1 << 18)) return 2;
+    return 0;
+}
+"#, false);
+}
