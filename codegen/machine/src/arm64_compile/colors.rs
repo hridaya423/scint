@@ -61,9 +61,13 @@ impl Colors {
         self.reserved[block] |= CLOBBER | VOLATILE;
     }
 
+    pub(super) fn call_free(&self, block: usize) -> bool {
+        self.reserved[block] & CLOBBER == 0
+    }
+
     pub(super) fn volatile(&self, block: usize) -> u32 {
         let used = self.reserved[block] & VOLATILE;
-        if self.reserved[block] & CLOBBER != 0 { 0 } else { used >> 10 }
+        if self.call_free(block) { used >> 10 } else { 0 }
     }
 
     pub(super) fn cross(&mut self, v: u32, block: u32) {

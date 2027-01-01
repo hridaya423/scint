@@ -400,6 +400,7 @@ impl Compiler {
         for (k, q) in b.blocks.iter().enumerate() {
             let volatile = self.colors.volatile(k);
             let mut occupied = [0; 7];
+            let mut result_regs = [0; 2];
             if volatile != 0 {
                 for (r, until) in occupied.iter_mut().enumerate() {
                     if volatile & (1 << r) != 0 {
@@ -453,7 +454,7 @@ impl Compiler {
                         continue;
                     }
                 } else if last & REGISTER == 0 {
-                    // x0 and x1 carry results. x9..x17 are scratch and Apple reserves x18.
+                    // x9..x17 are scratch and Apple reserves x18.
                     // On calls avoid all outgoing arguments and x8 (indirect result).
                     let end = &b.insts[last as usize];
                     let safe = if end.op == Op::Call {
@@ -464,6 +465,16 @@ impl Compiler {
                     if let Some(r) = safe.into_iter().find(|&r| occupied[r] <= id) {
                         self.home[v] = REGISTER | (r as u32 + 2);
                         occupied[r] = last;
+                        continue;
+                    }
+                    // The entry shuffle, invoke edges and multi-value returns
+                    // need x0:x1 before all their operands have been read.
+                    if self.colors.call_free(k) && i.op != Op::Param
+                        && !(end.op == Op::Return && b.sigs[0].results > 1)
+                        && let Some(r) = result_regs.iter().position(|&until| until <= id)
+                    {
+                        self.home[v] = REGISTER | r as u32;
+                        result_regs[r] = last;
                         continue;
                     }
                 }
