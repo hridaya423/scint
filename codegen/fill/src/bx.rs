@@ -1097,6 +1097,10 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
     }
     fn atomic_load(&mut self, t: T, p: Val, o: AtomicOrdering, volatile: bool, size: Size) -> Val {
         if size.bytes() > 8 {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if t == T::Int(128) && size.bytes() == 16 {
+                return self.atomic_pair(p, crate::arm64_atomic::Pair::Load);
+            }
             self.refuse("an atomic of 128 bits");
             return Val::undef(t);
         }
@@ -1167,6 +1171,12 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
     }
     fn atomic_store(&mut self, v: Val, p: Val, o: AtomicOrdering, volatile: bool, size: Size) {
         if size.bytes() > 8 {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if v.ty == T::Int(128) && size.bytes() == 16 {
+                let v = if v.v == V::Undef { Val::bits(v.ty, 0) } else { v };
+                self.atomic_pair(p, crate::arm64_atomic::Pair::Update(Change::Xchg, v));
+                return;
+            }
             return self.refuse("an atomic of 128 bits");
         }
         // An undefined value is stored too: the store itself has a meaning for other threads.
@@ -1579,6 +1589,11 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
 
     fn atomic_cmpxchg(&mut self, p: Val, old: Val, new: Val, o: AtomicOrdering, failed: AtomicOrdering, weak: bool) -> (Val, Val) {
         let Some(m) = old.ty.machine() else {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if old.ty == T::Int(128) {
+                let value = self.atomic_pair(p, crate::arm64_atomic::Pair::Compare(old, new));
+                return (value, self.icmp(IntPredicate::IntEQ, value, old));
+            }
             self.refuse("an atomic of 128 bits");
             return (Val::undef(old.ty), Val::undef(T::BOOL));
         };
@@ -1603,6 +1618,10 @@ impl<'a, 'tcx> BuilderMethods<'a, 'tcx> for Bx<'a, 'tcx> {
             AtomicRmwBinOp::AtomicUMin => Change::UMin,
         };
         let Some(m) = v.ty.machine() else {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if v.ty == T::Int(128) && !ret_ptr {
+                return self.atomic_pair(p, crate::arm64_atomic::Pair::Update(how, v));
+            }
             self.refuse("an atomic of 128 bits");
             return Val::undef(v.ty);
         };

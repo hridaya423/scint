@@ -25,6 +25,8 @@ extern crate rustc_target;
 
 mod asm;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod arm64_atomic;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod arm64_macho;
 mod assembler;
 mod bx;

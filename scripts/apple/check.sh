@@ -50,5 +50,9 @@ for level in 0 3; do
     ./neon
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no "$here/instructions.rs"
     ./instructions
+    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no --edition=2021 "$here/atomics.rs"
+    ./atomics
+    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no --edition=2021 "$here/unsized.rs"
+    ./unsized
     rm log
 done

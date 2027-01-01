@@ -836,9 +836,6 @@ impl<'tcx> Cx<'tcx> {
                         }
                         _ => return Err("an unusual way to pass an argument"),
                     };
-                    if strict && meta_attrs.is_some() {
-                        refuse(&mut bad, "an indirect argument with metadata on arm64-darwin");
-                    }
                     if strict && matches!(mode, IndirectMode::OnStack) {
                         refuse(&mut bad, "an argument passed on the stack on arm64-darwin");
                     }

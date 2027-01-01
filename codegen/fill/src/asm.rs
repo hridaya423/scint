@@ -93,7 +93,7 @@ impl<'tcx> Bx<'_, 'tcx> {
         self.raw_call(raw, operands)
     }
 
-    fn raw_name(&mut self, mut raw: Raw) -> String {
+    pub(crate) fn raw_name(&mut self, mut raw: Raw) -> String {
         let known = self.cx.raw.borrow().iter().find(|r| r.code == raw.code).map(|r| r.sym);
         let sym = known.unwrap_or_else(|| {
             let name = format!(".Lasm.{}", self.cx.raw.borrow().len());
