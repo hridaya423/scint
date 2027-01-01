@@ -38,9 +38,8 @@ jobs:
           import pathlib
           p = pathlib.Path("scripts/apple/receipts.py")
           s = p.read_text().replace('passive = run("check")', """
-              print(run("check", CARGO_LOG="cargo::compiler::build_runner=debug,cargo::compiler::fingerprint=debug"))
-              shutil.copytree(root / "target/debug", Path("inspect"), symlinks=True)
-              passive = run("check")""")
+              shutil.copytree(root / "target/debug/build", Path("inspect"), symlinks=True)
+              passive = run("check", CARGO_LOG="cargo::compiler::build_runner=debug,cargo::compiler::fingerprint=debug")""")
           p.write_text(s)
           PYTHON
           python3 -u scripts/apple/receipts.py standalone
@@ -49,9 +48,9 @@ jobs:
         with:
           name: synthetic-receipts
           path: |
-            inspect/deps/libpm*.dylib
-            inspect/deps/*.d
-            inspect/.fingerprint/
+            inspect/*/*/out/libpm*.dylib
+            inspect/*/*/out/*.d
+            inspect/*/*/fingerprint/
           include-hidden-files: true
           retention-days: 1
   backend:
