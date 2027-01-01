@@ -39,7 +39,7 @@ index 77ec6c4..361d977 100644
          if libraries.next().is_some() {
              return None;
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
-index 9dbef06..e273aa0 100644
+index 9dbef06..d543417 100644
 --- a/src/compiler/mod.rs
 +++ b/src/compiler/mod.rs
 @@ -483,8 +483,10 @@ fn supports_transitive_check_hash(runner: &BuildRunner<'_, '_>, unit: &Unit) ->
@@ -55,6 +55,71 @@ index 9dbef06..e273aa0 100644
          && gctx.build_config().is_ok_and(|build| build.incremental != Some(false))
  }
  
+@@ -2061,8 +2063,12 @@ fn rustc(
+     let keeps_state = shows_warnings && unit.profile.incremental;
+     let frontend_requested = bcx.gctx.get_env("SCINT_FRONTEND_THREADS").is_ok();
+     let jobs = build_runner.bcx.jobs() as usize;
++    let adaptive_host = cfg!(any(
++        all(target_os = "linux", target_arch = "x86_64"),
++        all(target_os = "macos", target_arch = "aarch64"),
++    ));
+     let adapts_to_load = !frontend_requested
+-        && cfg!(all(target_os = "linux", target_arch = "x86_64"))
++        && adaptive_host
+         && adapts_threads(bcx.gctx);
+     let chains_threads = bcx
+         .gctx
+@@ -2081,7 +2087,7 @@ fn rustc(
+         // A small incremental check spends more time coordinating frontend workers
+         // than checking in parallel. The last successful dep-info is a cheap size hint.
+         let small_check = requested.is_none()
+-            && cfg!(all(target_os = "linux", target_arch = "x86_64"))
++            && adaptive_host
+             && bcx.ws.is_member(&unit.pkg)
+             && unit.kind == CompileKind::Host
+             && unit.profile.root == ProfileRoot::Debug
+@@ -2093,7 +2099,7 @@ fn rustc(
+         // Avoid parallel frontend startup on small cross builds. Source size is
+         // only a scheduling hint and never participates in freshness decisions.
+         let small_cross = requested.is_none()
+-            && cfg!(all(target_os = "linux", target_arch = "x86_64"))
++            && adaptive_host
+             && matches!(bcx.target_data.requested_kinds(), [CompileKind::Target(t)]
+                 if t.rustc_target() != bcx.rustc().host)
+             && (!unit.kind.is_host() || unit.target.is_custom_build())
+@@ -2107,7 +2113,7 @@ fn rustc(
+         // On short host builds, let Cargo parallelize units before rustc
+         // parallelizes a single frontend.
+         let small_graph = requested.is_none()
+-            && cfg!(all(target_os = "linux", target_arch = "x86_64"))
++            && adaptive_host
+             && bcx.unit_graph.len() <= 16
+             && matches!(bcx.target_data.requested_kinds(), [CompileKind::Host])
+             && unit.kind == CompileKind::Host
+@@ -2128,7 +2134,7 @@ fn rustc(
+             })
+         });
+         let small_unit = requested.is_none()
+-            && cfg!(all(target_os = "linux", target_arch = "x86_64"))
++            && adaptive_host
+             && adapts_threads(bcx.gctx)
+             && unit.target.src_path().path().is_some_and(|source| {
+                 let limit = bcx
+diff --git a/src/compiler/thread_budget.rs b/src/compiler/thread_budget.rs
+index 3529da7..779ebdf 100644
+--- a/src/compiler/thread_budget.rs
++++ b/src/compiler/thread_budget.rs
+@@ -135,6 +135,10 @@ fn others_leave_room(cores: usize, needs_free_core: bool) -> bool {
+     if cores <= 2 || needs_free_core && compiling >= cores {
+         return false;
+     }
++    // On Darwin the jobserver and this build's active compilers are our load signal.
++    if cfg!(target_os = "macos") {
++        return true;
++    }
+     let Ok(stat) = fs::read_to_string("/proc/stat") else {
+         return true;
+     };
 diff --git a/src/util/rustc.rs b/src/util/rustc.rs
 index fbaca9d..14448b7 100644
 --- a/src/util/rustc.rs
