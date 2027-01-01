@@ -1,0 +1,219 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index c02111894..18754a11d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4466,6 +4466,7 @@ dependencies = [
+  "bitflags",
+  "libc",
+  "libloading",
++ "object 0.39.1",
+  "odht",
+  "rustc_abi",
+  "rustc_ast",
+diff --git a/compiler/rustc_metadata/Cargo.toml b/compiler/rustc_metadata/Cargo.toml
+index 878957e87..58d0a406e 100644
+--- a/compiler/rustc_metadata/Cargo.toml
++++ b/compiler/rustc_metadata/Cargo.toml
+@@ -38,7 +38,12 @@ tracing = "0.1"
+ twox-hash = { version = "2", default-features = false, features = ["xxhash3_128", "std"] }
+ # tidy-alphabetical-end
+
+-[target.'cfg(target_os = "aix")'.dependencies]
++[target.'cfg(any(target_os = "aix", target_os = "macos"))'.dependencies]
+ # tidy-alphabetical-start
+ libc = "0.2"
+ # tidy-alphabetical-end
++
++[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies.object]
++version = "0.39.1"
++default-features = false
++features = ["read_core", "macho", "unaligned"]
+diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
+index bf18887ee..d5a2b63d4 100644
+--- a/compiler/rustc_metadata/src/creader.rs
++++ b/compiler/rustc_metadata/src/creader.rs
+@@ -796,7 +796,11 @@ fn register_crate<'tcx>(
+                 None => (&source, &crate_root),
+             };
+             let dlsym_dylib = dlsym_source.dylib.as_ref().expect("no dylib for a proc-macro crate");
+-            Some(self.dlsym_proc_macros(dlsym_dylib, dlsym_root.stable_crate_id())?)
++            Some(self.dlsym_proc_macros(
++                dlsym_dylib,
++                dlsym_root.stable_crate_id(),
++                tcx.sess.opts.unstable_opts.macro_receipt,
++            )?)
+         } else {
+             None
+         };
+@@ -1178,8 +1182,9 @@ fn dlsym_proc_macros(
+         &self,
+         path: &Path,
+         stable_crate_id: StableCrateId,
++        macro_receipt: bool,
+     ) -> Result<&'static [ProcMacroClient], CrateError> {
+-        Ok(crate::host_dylib::dlsym_proc_macros(path, stable_crate_id)?)
++        Ok(crate::host_dylib::dlsym_proc_macros(path, stable_crate_id, macro_receipt)?)
+     }
+
+     fn inject_panic_runtime(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
+diff --git a/compiler/rustc_metadata/src/host_dylib.rs b/compiler/rustc_metadata/src/host_dylib.rs
+index 663b1968e..872c34f1d 100644
+--- a/compiler/rustc_metadata/src/host_dylib.rs
++++ b/compiler/rustc_metadata/src/host_dylib.rs
+@@ -106,12 +106,23 @@ fn from(err: DylibError) -> CrateError {
+ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     path: &Path,
+     sym_name: &str,
++) -> Result<T, DylibError> {
++    unsafe { load_symbol(path, sym_name, false) }
++}
++
++#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++mod passive;
++
++unsafe fn load_symbol<T: Copy>(
++    path: &Path,
++    sym_name: &str,
++    _macro_receipt: bool,
+ ) -> Result<T, DylibError> {
+     // Make sure the path contains a / or the linker will search for it.
+     let path = try_canonicalize(path).unwrap();
+     let lib =
+         load_dylib(&path, 5).map_err(|err| DylibError::DlOpen(path.display().to_string(), err))?;
+-    #[cfg(unix)]
++    #[cfg(all(unix, not(all(target_os = "macos", target_arch = "aarch64"))))]
+     let lib = {
+         let handle = libloading::os::unix::Library::from(lib).into_raw();
+         // SAFETY: the library is never closed.
+@@ -129,6 +140,12 @@ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     // Intentionally leak the dynamic library. We can't ever unload it
+     // since the library can make things that will live arbitrarily long.
+     let sym = unsafe { sym.into_raw() };
++    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++    if !_macro_receipt
++        || passive::loaded(&path, sym_name, sym.clone().as_raw_ptr()).is_none()
++    {
++        rustc_session::macro_observer::give_up();
++    }
+     std::mem::forget(lib);
+
+     Ok(*sym)
+@@ -137,13 +154,14 @@ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+ pub(crate) fn dlsym_proc_macros(
+     path: &Path,
+     stable_crate_id: StableCrateId,
++    macro_receipt: bool,
+ ) -> Result<&'static [ProcMacroClient], DylibError> {
+     let sym_name = rustc_session::generate_proc_macro_decls_symbol(stable_crate_id);
+     debug!("trying to dlsym proc_macros {} for symbol `{}`", path.display(), sym_name);
+
+     unsafe {
+         // FIXME(bjorn3) this depends on the unstable slice memory layout
+-        let result = crate::load_symbol_from_dylib::<*const &[ProcMacroClient]>(path, &sym_name);
++        let result = load_symbol::<*const &[ProcMacroClient]>(path, &sym_name, macro_receipt);
+         match result {
+             Ok(result) => {
+                 debug!("loaded dlsym proc_macros {} for symbol `{}`", path.display(), sym_name);
+diff --git a/compiler/rustc_metadata/src/host_dylib/passive.rs b/compiler/rustc_metadata/src/host_dylib/passive.rs
+new file mode 100644
+index 000000000..8c53fde54
+--- /dev/null
++++ b/compiler/rustc_metadata/src/host_dylib/passive.rs
+@@ -0,0 +1,84 @@
++use std::ffi::{CStr, OsStr, c_void};
++use std::os::unix::ffi::OsStrExt;
++use std::path::Path;
++
++use object::macho;
++use object::read::macho::{ExportData, MachOFile64};
++use object::{Object, ObjectSection, SectionFlags, U32};
++
++// A proc-macro crate can be loaded solely for a re-export. Even in that case
++// dyld can run constructors, load other images or resolve code on lookup.
++// Recognize only the ordinary Rust image with passive exports and libSystem.
++fn declaration(data: &[u8], symbol: &[u8]) -> Option<u64> {
++    let file = MachOFile64::<object::LittleEndian>::parse(data).ok()?;
++    let e = file.endian();
++    if file.kind() != object::ObjectKind::Dynamic || file.architecture() != object::Architecture::Aarch64 {
++        return None;
++    }
++    let mut trie = None;
++    let mut loads = file.macho_load_commands().ok()?;
++    while let Some(cmd) = loads.next().ok()? {
++        match cmd.cmd() {
++            macho::LC_LOAD_DYLIB => {
++                let lib = cmd.dylib().ok()??;
++                if cmd.string(e, lib.dylib.name).ok()? != b"/usr/lib/libSystem.B.dylib" {
++                    return None;
++                }
++            }
++            macho::LC_DYLD_INFO_ONLY if trie.is_none() => {
++                let info = cmd.dyld_info().ok()??;
++                trie = Some(macho::LinkeditDataCommand {
++                    cmd: U32::new(e, macho::LC_DYLD_EXPORTS_TRIE),
++                    cmdsize: U32::new(e, 16),
++                    dataoff: info.export_off,
++                    datasize: info.export_size,
++                });
++            }
++            macho::LC_DYLD_EXPORTS_TRIE if trie.is_none() => trie = Some(*cmd.data().ok()?),
++            macho::LC_SEGMENT_64 | macho::LC_ID_DYLIB | macho::LC_SYMTAB | macho::LC_DYSYMTAB
++            | macho::LC_UUID | macho::LC_BUILD_VERSION | macho::LC_SOURCE_VERSION
++            | macho::LC_FUNCTION_STARTS | macho::LC_DATA_IN_CODE | macho::LC_CODE_SIGNATURE
++            | macho::LC_DYLD_CHAINED_FIXUPS => {}
++            _ => return None,
++        }
++    }
++    for section in file.sections() {
++        let SectionFlags::MachO { flags } = section.flags() else { return None };
++        if !matches!(flags & macho::SECTION_TYPE, macho::S_REGULAR | macho::S_ZEROFILL
++            | macho::S_COALESCED | macho::S_CSTRING_LITERALS | macho::S_NON_LAZY_SYMBOL_POINTERS
++            | macho::S_LAZY_SYMBOL_POINTERS | macho::S_SYMBOL_STUBS
++            | macho::S_THREAD_LOCAL_REGULAR | macho::S_THREAD_LOCAL_ZEROFILL
++            | macho::S_THREAD_LOCAL_VARIABLES)
++            || section.name_bytes().ok()?.starts_with(b"__objc")
++        {
++            return None;
++        }
++    }
++    let mut exports = trie?.exports_trie(e, data).ok()?;
++    let mut result = None;
++    while let Some(entry) = exports.next().ok()? {
++        let ExportData::Regular { address } = entry.data() else { return None };
++        if entry.flags() != 0 {
++            return None;
++        }
++        if entry.name().strip_prefix(b"_") == Some(symbol) {
++            result = Some(*address);
++        }
++    }
++    result
++}
++
++pub(super) fn loaded(path: &Path, symbol: &str, address: *mut c_void) -> Option<()> {
++    let mut info = std::mem::MaybeUninit::uninit();
++    // SAFETY: the caller holds the image open while we inspect its dladdr result.
++    let loaded = unsafe {
++        if libc::dladdr(address, info.as_mut_ptr()) == 0 { return None; }
++        let info = info.assume_init();
++        if info.dli_fname.is_null() || info.dli_fbase.is_null() { return None; }
++        let name = OsStr::from_bytes(CStr::from_ptr(info.dli_fname).to_bytes());
++        if std::fs::canonicalize(name).ok()? != path { return None; }
++        address.addr().checked_sub(info.dli_fbase.addr())?
++    };
++    let bytes = std::fs::read(path).ok()?;
++    (declaration(&bytes, symbol.as_bytes())? == loaded as u64).then_some(())
++}
+diff --git a/compiler/rustc_metadata/src/locator.rs b/compiler/rustc_metadata/src/locator.rs
+index 34cbac939..1ae6ba506 100644
+--- a/compiler/rustc_metadata/src/locator.rs
++++ b/compiler/rustc_metadata/src/locator.rs
+@@ -1047,7 +1047,7 @@ pub fn get_proc_macros(
+     .map_err(|err| io::Error::other(err.to_string()))?;
+     let stable_crate_id = metadata.get_root().stable_crate_id();
+
+-    let clients = crate::host_dylib::dlsym_proc_macros(path, stable_crate_id).map_err(|err| {
++    let clients = crate::host_dylib::dlsym_proc_macros(path, stable_crate_id, false).map_err(|err| {
+         let (crate::DylibError::DlOpen(path, err) | crate::DylibError::DlSym(path, err)) = err;
+         io::Error::other(format!("{path}{err}"))
+     })?;

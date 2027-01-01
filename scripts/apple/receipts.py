@@ -77,6 +77,29 @@ pub fn keep(_: TokenStream, item: TokenStream) -> TokenStream { item }
 }'''))
     run("check", "macro changed")
     print("Identity reuse, dynamic environment and source invalidation passed")
+    if launcher is not None:
+        return
+    (root / "src/main.rs").write_text("pub use pm::keep;\nfn main() {}\n")
+    run("build")
+    passive = run("check")
+    macro.write_text(macro.read_text() + """
+#[used]
+#[link_section = "__DATA,__mod_init_func"]
+static INIT: extern "C" fn() = observe;
+extern "C" fn observe() {
+    if let Some(p) = std::env::var_os("PM_MARKER") {
+        std::fs::write(p, "loaded").unwrap();
+    }
+}
+""")
+    run("build")
+    witness = root / "witness"
+    active = run("check", PM_MARKER=str(witness))
+    if not witness.exists() or "Checking caller " not in active:
+        raise RuntimeError(f"Did not observe the macro's initializer\n{active}")
+    if "Checking caller " in passive:
+        raise RuntimeError(f"Passive re-export was rechecked\n{passive}")
+    print("Reused passive re-export and reran a library initializer")
 
 
 def wrapped(toolchain, root):
