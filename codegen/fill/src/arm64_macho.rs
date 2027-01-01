@@ -29,7 +29,7 @@ impl Backend for Arm64 {
             code: self.compiler.asm.code[..].into(),
             relocs: self.compiler.asm.relocs[..].into(),
             rows: self.compiler.rows.iter().map(|r| RowOut { start: r.start, end: r.end, pad: r.pad }).collect::<Vec<_>>().into(),
-            frame: Vec::new().into(),
+            frame: self.compiler.frame[..].into(),
             lines: self.compiler.lines[..].into(),
             registers: Box::default(),
             slots: self.compiler.slot_at[..].into(),
@@ -155,11 +155,14 @@ impl Writer for MachWriter {
         if section.is_some() {
             return Err("a function in a section of its own on arm64-darwin".into());
         }
-        if !frame.is_empty() {
-            return Err("a changing frame on arm64-darwin".into());
+        for (k, &(_, change)) in frame.iter().enumerate() {
+            if !matches!(change, Change::Saved(r, n) if r as usize == k + 19 && n as usize == 24 + 8 * k) {
+                return Err("unsupported frame on arm64-darwin".into());
+            }
         }
         let reach = self.reach(sym)?;
         self.o.function(sym, name, reach, align, code, rels, calls)?;
+        self.o.saved_integers(sym, frame.len())?;
         if let Some(d) = debug {
             self.o.set_function_debug(sym, FunctionDebug {
                 routine: d.routine,

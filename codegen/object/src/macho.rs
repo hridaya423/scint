@@ -117,6 +117,7 @@ struct Function {
     code: Vec<u8>,
     relocs: Vec<Reloc>,
     calls: Vec<Call>,
+    saved_pairs: u32,
     debug: Option<FunctionDebug>,
 }
 
@@ -220,7 +221,17 @@ impl MachO {
 
     pub fn function(&mut self, key: u32, name: &str, reach: Reach, align: u32, code: &[u8], relocs: &[Reloc], calls: &[Call]) -> Result<(), String> {
         self.claim(key, Some(self.funcs.len()))?;
-        self.funcs.push(Function { key, name: name.to_string(), reach, align, code: code.to_vec(), relocs: relocs.to_vec(), calls: calls.to_vec(), debug: None });
+        self.funcs.push(Function { key, name: name.to_string(), reach, align, code: code.to_vec(), relocs: relocs.to_vec(), calls: calls.to_vec(), saved_pairs: 0, debug: None });
+        Ok(())
+    }
+
+    /// Contiguous pairs saved below x29, starting with x19 and x20.
+    pub fn saved_integers(&mut self, key: u32, count: usize) -> Result<(), String> {
+        if count > 10 || count % 2 != 0 {
+            return Err("invalid Darwin saved register count".into());
+        }
+        let index = self.defined.get(&key).and_then(|&i| i).ok_or_else(|| format!("unknown function key {key}"))?;
+        self.funcs[index].saved_pairs = (1 << (count / 2)) - 1;
         Ok(())
     }
 
@@ -428,7 +439,7 @@ impl MachO {
             for (k, f) in self.funcs.iter().enumerate() {
                 let at = k * 32;
                 rows[at + 8..at + 12].copy_from_slice(&(f.code.len() as u32).to_le_bytes());
-                let encoding: u32 = 0x0400_0000 | if spans[k].is_some() { 0x4000_0000 } else { 0 };
+                let encoding: u32 = 0x0400_0000 | f.saved_pairs | if spans[k].is_some() { 0x4000_0000 } else { 0 };
                 rows[at + 12..at + 16].copy_from_slice(&encoding.to_le_bytes());
             }
             let compact_off = o.append_section_data(compact, &rows, 8);

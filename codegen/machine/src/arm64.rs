@@ -179,6 +179,14 @@ impl Asm {
         self.relocs.push(Reloc { at, sym, add, fix });
     }
 
+    /// Darwin compact unwind expects x19 at fp-8, x20 at fp-16, and so on.
+    pub fn frame_pair(&mut self, index: u8, load: bool) {
+        debug_assert!(index < 10 && index % 2 == 0);
+        let imm7 = 128 - (2 + index as u32);
+        let first = 19 + index as u32;
+        self.word(0xa900_0000 | (load as u32) << 22 | imm7 << 15 | first << 10 | 29 << 5 | (first + 1));
+    }
+
     // ---- Moves, constants and bitfields ----
     pub fn movz(&mut self, rd: u8, imm: u16, shift: u32, is64: bool) {
         debug_assert!(shift % 16 == 0 && shift < if is64 { 64 } else { 32 });

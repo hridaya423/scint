@@ -1,8 +1,9 @@
-//! AArch64 lowering for Apple Silicon. Short-lived scalar values stay in caller-saved
-//! registers. Cross-block values and arguments shuffled by calls retain fixed stack homes.
-//! The fp/lr prologue matches the compact-unwind FRAME entry emitted by the object writer.
+//! AArch64 lowering for Apple Silicon. Local values prefer caller-saved registers.
+//! Live-through values use x19..x28 with the corresponding compact-unwind records.
+mod colors;
+
 use crate::arm64::{Asm, Cond as Ac, Fix, Label, Size as Asz, SP, X9, X10, X11, X12, X13, X14, X16, X17};
-use crate::compile::Unit;
+use crate::compile::{Frame, Unit};
 use form::{Atomic, Body, Change, Cond, Const, Conv, How, Inst, Kind, Mem as Bits, Op, Ref, Sig, Sym, Ty, VARIADIC, order};
 
 
@@ -251,6 +252,9 @@ pub struct Compiler {
     wait_size: u32,
     uses: Vec<u32>,
     last: Vec<u32>,
+    colors: colors::Colors,
+    saved: usize,
+    pub frame: Vec<(u32, Frame)>,
     home: Vec<u32>,
     blocks: Vec<Label>,
     calls: Vec<Row>,
@@ -324,16 +328,17 @@ impl Compiler {
         });
     }
 
-    // A register dies at its last read. A use from a different block, or on
-    // the far side of a clobber, pins the value to memory even on a back edge.
+    // The high bit of a last-use position means the value survives a clobber
+    // or participates in a shuffle that writes argument registers.
     fn lifetimes(&mut self, b: &Body) {
         self.uses.clear();
         self.uses.resize(b.insts.len(), 0);
         self.last.clear();
         self.last.resize(b.insts.len(), 0);
-        for q in &b.blocks {
-            let mut start = q.start + q.params as u32;
-            for n in start..q.end {
+        self.colors.reset(b);
+        for (k, q) in b.blocks.iter().enumerate() {
+            let mut start = q.start;
+            for n in q.start + q.params as u32..q.end {
                 let i = &b.insts[n as usize];
                 if i.op == Op::Watch {
                     continue;
@@ -344,10 +349,13 @@ impl Compiler {
                     if let Kind::Value(v) = r.kind() {
                         self.uses[v as usize] += 1;
                         let last = &mut self.last[v as usize];
-                        if shuffle || v < start || v >= n {
-                            *last = NONE;
-                        } else if *last != NONE {
-                            *last = n;
+                        *last = n | if shuffle || v < start { REGISTER } else { *last & REGISTER };
+                        if v < q.start {
+                            let def = b.insts[v as usize];
+                            let ty = def.result();
+                            if (ty.is_int() || ty == Ty::Ptr) && def.op != Op::SlotAddr {
+                                self.colors.cross(v, k as u32);
+                            }
                         }
                     }
                 });
@@ -358,6 +366,64 @@ impl Compiler {
                 }
             }
         }
+    }
+
+    fn allocate(&mut self, b: &Body) {
+        self.saved = self.colors.assign(b, &self.uses, &mut self.home);
+        for (k, q) in b.blocks.iter().enumerate() {
+            let mut occupied = [0; 7];
+            let mut preserved = [0; 10];
+            let reserved = self.colors.reserved[k];
+            for id in q.start..q.end {
+                let v = id as usize;
+                let i = b.insts[v];
+                if i.op == Op::SlotAddr && matches!(b.slots[i.c as usize].align, Const::Bits(1..=16)) {
+                    self.home[v] = STACK_ADDRESS | i.c;
+                    continue;
+                }
+                let t = i.result();
+                let last = self.last[v];
+                if last == 0 || !(t.is_int() || t == Ty::Ptr) || self.colors.global(v)
+                    || matches!(i.op, Op::Invoke | Op::SlotAddr)
+                {
+                    continue;
+                }
+                if last & REGISTER == 0 && i.op == Op::Param {
+                    // Incoming integer arguments already have a register. Keep it
+                    // until the first call, unless the final read shuffles results.
+                    let end = b.insts[last as usize].op;
+                    if k == 0 && end != Op::Call && !(end == Op::Return && b.sigs[0].results > 1)
+                        && let Some(&(_, Where::Int(r))) = self.args.get(i.c as usize)
+                    {
+                        self.home[v] = REGISTER | r as u32;
+                        if r >= 2 {
+                            occupied[r as usize - 2] = last;
+                        }
+                        continue;
+                    }
+                } else if last & REGISTER == 0 {
+                    // x0 and x1 carry results. x9..x17 are scratch and Apple reserves x18.
+                    // On calls avoid all outgoing arguments and x8 (indirect result).
+                    let end = &b.insts[last as usize];
+                    let safe = if end.op == Op::Call {
+                        (b.sig_args(b.sig(end)).len().clamp(2, 8) - 2)..6
+                    } else {
+                        0..7
+                    };
+                    if let Some(r) = safe.into_iter().find(|&r| occupied[r] <= id) {
+                        self.home[v] = REGISTER | (r as u32 + 2);
+                        occupied[r] = last;
+                        continue;
+                    }
+                }
+                if let Some(r) = (0..10).find(|&r| reserved & (1 << r) == 0 && preserved[r] <= id) {
+                    self.home[v] = REGISTER | (r as u32 + 19);
+                    preserved[r] = last & !REGISTER;
+                    self.saved = self.saved.max(r + 1);
+                }
+            }
+        }
+        self.saved = self.saved.next_multiple_of(2);
     }
 
     fn arrange(&mut self, b: &Body) -> Result<(), Refusal> {
@@ -383,37 +449,16 @@ impl Compiler {
         let mut top = out_size + wait_size;
         self.home.clear();
         self.home.resize(n, NONE);
-        // x0 and x1 carry results. x9..x17 are scratch and Apple reserves x18.
-        let mut occupied = [0; 7];
+        self.args.clear();
+        places(b, &b.sigs[0], |k, w| self.args.push((k, w)))?;
+        self.allocate(b);
         for (v, i) in b.insts.iter().enumerate() {
             let t = i.result();
-            if t == Ty::None {
+            if t == Ty::None || self.home[v] != NONE {
                 continue;
             }
             if t == Ty::V256 {
                 return Err("a vector of 32 bytes");
-            }
-            if i.op == Op::SlotAddr && matches!(b.slots[i.c as usize].align, Const::Bits(1..=16)) {
-                self.home[v] = STACK_ADDRESS | i.c;
-                continue;
-            }
-            let last = self.last[v];
-            if last != 0 && last != NONE && (t.is_int() || t == Ty::Ptr)
-                && !matches!(i.op, Op::Param | Op::Invoke)
-            {
-                // Call operands can stay in registers above the outgoing arguments.
-                // Reserve x8 for indirect returns regardless of the signature.
-                let end = &b.insts[last as usize];
-                let safe = if end.op == Op::Call {
-                    (b.sig_args(b.sig(end)).len().clamp(2, 8) - 2)..6
-                } else {
-                    0..7
-                };
-                if let Some(k) = safe.into_iter().find(|&k| occupied[k] <= v as u32) {
-                    self.home[v] = REGISTER | (k as u32 + 2);
-                    occupied[k] = last;
-                    continue;
-                }
             }
             let big = t == Ty::V128;
             if big {
@@ -434,7 +479,10 @@ impl Compiler {
             self.slot_at.push(top);
             top = top.checked_add(size as u32 + if align > 16 { align as u32 } else { 0 }).ok_or("a frame of more than 1 GB")?;
         }
-        self.frame_size = top.next_multiple_of(16);
+        if top > (1 << 30) - 96 {
+            return Err("a frame of more than 1 GB");
+        }
+        self.frame_size = top.next_multiple_of(16) + self.saved as u32 * 8;
         Ok(())
     }
 
@@ -465,9 +513,15 @@ impl Compiler {
             self.asm.load(31, X10, 0, Asz::X);
             self.asm.add_imm(SP, X10, 0, true);
         }
+        self.frame.clear();
+        for pair in (0..self.saved as u8).step_by(2) {
+            self.asm.frame_pair(pair, false);
+            let at = self.asm.len();
+            for k in [pair, pair + 1] {
+                self.frame.push((at, Frame::Saved(19 + k, 24 + 8 * k as u32)));
+            }
+        }
         self.prologue = self.asm.len();
-        self.args.clear();
-        places(b, &b.sigs[0], |k, w| self.args.push((k, w)))?;
         let first = b.blocks[0].start;
         let params = b.blocks[0].params as u32;
         for n in first..first + params {
@@ -480,7 +534,7 @@ impl Compiler {
             let off = self.home[n as usize] as i64;
             let arg = &b.sig_args(&b.sigs[0])[c as usize];
             match w {
-                Where::Int(r) => self.store_at(Asz::X, r, SP, off),
+                Where::Int(r) => self.put_raw(n, r),
                 Where::Pair(fp, code) => self.put_pair(n, fp, code),
                 Where::Float(fp) => {
                     if arg.ty == Ty::V128 {
@@ -506,21 +560,26 @@ impl Compiler {
                         self.store_fp_at(code, 0, SP, off);
                     } else {
                         self.load_at(mem_size(t), X10, X9, 0);
-                        self.store_at(Asz::X, X10, SP, off);
+                        self.put_raw(n, X10);
                     }
                 }
                 Where::Bytes(o, _) => {
                     self.addr_into(29, 16 + o as i64, X9);
-                    self.store_at(Asz::X, X9, SP, off);
+                    self.put_raw(n, X9);
                 }
-                Where::Result => self.store_at(Asz::X, X8R, SP, off),
+                Where::Result => self.put_raw(n, X8R),
             }
         }
         Ok(())
     }
 
     fn epilogue(&mut self) {
-        self.asm.add_imm(SP, 29, 0, true); // mov sp, x29
+        for pair in (0..self.saved as u8).step_by(2) {
+            self.asm.frame_pair(pair, true);
+        }
+        if self.frame_size != 0 {
+            self.asm.add_imm(SP, 29, 0, true);
+        }
         self.asm.word(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
         self.asm.ret();
     }
@@ -1911,10 +1970,21 @@ impl Compiler {
 
     fn edge(&mut self, b: &Body, u: &Unit, to: u32, args: &[u32], before: u32) {
         let first = b.blocks[to as usize].start + before;
-        let clash = args
-            .iter()
-            .enumerate()
-            .any(|(k, &r)| matches!(Ref(r).kind(), Kind::Value(v) if v >= first && v < first + k as u32));
+        // A move into a block parameter can overwrite a later source even
+        // when the two SSA names differ but share a physical register.
+        let mut written = 0u32;
+        let clash = args.iter().enumerate().any(|(k, &r)| {
+            if let Kind::Value(v) = Ref(r).kind()
+                && ((v >= first && v < first + k as u32)
+                    || register(self.home[v as usize]).is_some_and(|r| written & (1 << r) != 0))
+            {
+                return true;
+            }
+            if let Some(dst) = register(self.home[first as usize + k]) {
+                written |= 1 << dst;
+            }
+            false
+        });
         let wait_base = self.wait_base;
         let wait = |k: usize| wait_base + 16 * k as u32;
         if clash {
@@ -1938,7 +2008,7 @@ impl Compiler {
                     self.store_at(Asz::X, X13, SP, dst + 8);
                 } else {
                     self.load_at(Asz::X, X12, SP, src);
-                    self.store_at(Asz::X, X12, SP, dst);
+                    self.put_raw(first + k as u32, X12);
                 }
             } else {
                 self.copy_ref_to(b, u, Ref(r), self.home[first as usize + k], ty);
@@ -1957,8 +2027,12 @@ impl Compiler {
                 self.store_at(Asz::X, X13, SP, d + 8);
             }
         } else if !matches!(r.kind(), Kind::Value(v) if self.home[v as usize] == dest) {
-            let src = self.source(b, u, r, X12);
-            self.store_at(Asz::X, src, SP, d);
+            if let Some(reg) = register(dest) {
+                self.get(b, u, r, reg);
+            } else {
+                let src = self.source(b, u, r, X12);
+                self.store_at(Asz::X, src, SP, d);
+            }
         }
     }
 }

@@ -114,7 +114,8 @@ fn compile_object(b: &Body, local: &dyn Fn(u64) -> bool, key: u32, name: &str, m
             AFix::Abs64 => Fix::Abs64,
         },
     }).collect();
-    m.function(key, name, Reach::Global, 16, &c.asm.code, &rels, &rows_to_calls(&c.rows))
+    m.function(key, name, Reach::Global, 16, &c.asm.code, &rels, &rows_to_calls(&c.rows))?;
+    m.saved_integers(key, c.frame.len())
 }
 
 fn tmpdir(tag: &str) -> PathBuf {
@@ -2304,4 +2305,41 @@ fn immediate_width_and_stack_offsets() {
     export(&mut m, 256, "stack_shift", &b);
     driver.push_str("extern int64_t stack_shift(int64_t); return stack_shift(-1234567) != -9646; }");
     link_run("imm_width", &m.finish().unwrap(), &driver, false);
+}
+
+#[test]
+fn carried_values_and_parallel_moves() {
+    let mut m = MachO::new();
+    let (mut b, ps) = start(&[arg(Ty::I64); 4], &[arg(Ty::I64)]);
+    let l = b.add_list(&[1, 3, ps[0].0, ps[1].0, ps[2].0]);
+    inst(&mut b, Op::Jump, Ty::None, 0, Ref::NONE, Ref::NONE, l);
+    b.end();
+
+    b.begin(false, false);
+    let x = param(&mut b, Ty::I64, 0);
+    let y = param(&mut b, Ty::I64, 1);
+    let left = param(&mut b, Ty::I64, 2);
+    let one = Ref::int(1).unwrap();
+    let rest = inst(&mut b, Op::Sub, Ty::I64, 0, left, one, 0);
+    let more = inst(&mut b, Op::Cmp, Ty::I64, Cond::UGt as u16, left, one, 0);
+    let l = b.add_list(&[1, 3, y.0, x.0, rest.0, 2, 0]);
+    inst(&mut b, Op::Branch, Ty::None, 0, more, Ref::NONE, l);
+    b.end();
+
+    b.begin(false, false);
+    let v = inst(&mut b, Op::Mul, Ty::I64, 0, x, ps[3], 0);
+    let r = inst(&mut b, Op::Add, Ty::I64, 0, v, y, 0);
+    ret_one(&mut b, r);
+    form::verify::verify_final(&b).unwrap();
+    export(&mut m, 0, "swap_loop", &b);
+    let obj = m.finish().unwrap();
+    link_run("carry", &obj, r#"
+#include <stdint.h>
+extern uint64_t swap_loop(uint64_t, uint64_t, uint64_t, uint64_t);
+int main(void) {
+    for (int i = 1; i < 200; ++i)
+        if (swap_loop(7, 4, i, 100) != (i % 2 ? 704 : 407)) return 1;
+    return 0;
+}
+"#, false);
 }
