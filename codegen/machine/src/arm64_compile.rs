@@ -1765,6 +1765,16 @@ impl Compiler {
                 if imm > 8 * bytes { return Err("invalid narrowing shift"); }
                 if imm == 0 { 0x0e212800 | lane(bytes) } else { 0x0f008400 | ((16 * bytes - imm) << 16) }
             }
+            "addps" => 0x4e21d400,
+            "addpd" => 0x4e61d400,
+            "subps" => 0x4ea1d400,
+            "subpd" => 0x4ee1d400,
+            "mulps" => 0x6e21dc00,
+            "mulpd" => 0x6e61dc00,
+            "divps" => 0x6e21fc00,
+            "divpd" => 0x6e61fc00,
+            "sqrtps" => 0x6ea1f800,
+            "sqrtpd" => 0x6ee1f800,
             "psadbw" => {
                 self.asm.word(0x6e217400); // uabd v0.16b, v0.16b, v1.16b
                 self.asm.word(0x6e202800); // uaddlp v0.8h, v0.16b

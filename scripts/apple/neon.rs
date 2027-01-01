@@ -48,7 +48,39 @@ unsafe fn compare(x: [u8; 16], y: [u8; 16]) {
     }
 }
 
+#[inline(never)]
+unsafe fn floats() {
+    macro_rules! exercise {
+        ($vector:ty, $ty:ty, $input:expr, $other:expr, $add:ident, $sub:ident, $mul:ident, $div:ident, $sqrt:ident) => {{
+            let x = black_box($input);
+            let y = black_box($other);
+            let a: $vector = transmute(x);
+            let b: $vector = transmute(y);
+            let results = [
+                $add(a, b), $sub(a, b), $mul(a, b), $div(a, b), $sqrt(a),
+            ];
+            for i in 0..x.len() {
+                let x = x[i];
+                let y = y[i];
+                let expected = [x + y, x - y, x * y, x / y, x.sqrt()];
+                for (n, value) in results.iter().enumerate() {
+                    let lanes: [$ty; $input.len()] = transmute(*value);
+                    if expected[n].is_nan() {
+                        assert!(lanes[i].is_nan());
+                    } else {
+                        assert_eq!(lanes[i].to_bits(), expected[n].to_bits());
+                    }
+                }
+            }
+        }};
+    }
+    exercise!(float64x2_t, f64, [9.0f64, -0.0], [2.5f64, -3.5], vaddq_f64, vsubq_f64, vmulq_f64, vdivq_f64, vsqrtq_f64);
+    exercise!(float32x4_t, f32, [2.0f32, 0.25, -4.0, 0.0], [3.0f32, 2.5, -0.125, 0.0],
+        vaddq_f32, vsubq_f32, vmulq_f32, vdivq_f32, vsqrtq_f32);
+}
+
 fn main() {
+    unsafe { floats() };
     let mut seed = 991u64;
     let mut bytes = || std::array::from_fn(|_| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
