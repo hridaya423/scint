@@ -1,0 +1,112 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 66352ef94..c02111894 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4001,6 +4001,7 @@ dependencies = [
+ name = "rustc_driver"
+ version = "0.0.0"
+ dependencies = [
++ "cc",
+  "rustc_driver_impl",
+  "rustc_windows_rc",
+ ]
+diff --git a/compiler/rustc_driver/Cargo.toml b/compiler/rustc_driver/Cargo.toml
+index 519097198..8117dbbc0 100644
+--- a/compiler/rustc_driver/Cargo.toml
++++ b/compiler/rustc_driver/Cargo.toml
+@@ -13,5 +13,6 @@ rustc_driver_impl = { path = "../rustc_driver_impl" }
+ 
+ [build-dependencies]
+ # tidy-alphabetical-start
++cc = "1"
+ rustc_windows_rc = { path = "../rustc_windows_rc" }
+ # tidy-alphabetical-end
+diff --git a/compiler/rustc_driver/build.rs b/compiler/rustc_driver/build.rs
+index ba44fe7a8..8ed7e7120 100644
+--- a/compiler/rustc_driver/build.rs
++++ b/compiler/rustc_driver/build.rs
+@@ -4,6 +4,18 @@
+ 
+ fn main() {
+     let target_os = env::var("CARGO_CFG_TARGET_OS");
++    if target_os.as_deref() == Ok("macos") {
++        println!("cargo:rerun-if-changed=../rustc/mimalloc");
++        cc::Build::new()
++            .include("../rustc/mimalloc/include")
++            .file("../rustc/mimalloc/src/static.c")
++            .define("NDEBUG", None)
++            .define("MI_STATIC_LIB", None)
++            .inherit_rustflags(false)
++            .flag("-fvisibility=hidden")
++            .opt_level(3)
++            .compile("scint_mimalloc");
++    }
+     let target_env = env::var("CARGO_CFG_TARGET_ENV");
+     if Ok("windows") == target_os.as_deref() && Ok("msvc") == target_env.as_deref() {
+         set_windows_dll_options();
+diff --git a/compiler/rustc_driver/src/lib.rs b/compiler/rustc_driver/src/lib.rs
+index 54699831e..74c7f64c3 100644
+--- a/compiler/rustc_driver/src/lib.rs
++++ b/compiler/rustc_driver/src/lib.rs
+@@ -3,3 +3,61 @@
+ 
+ #[doc(no_inline)]
+ pub use rustc_driver_impl::*;
++
++// Keep the override inside the driver. Proc macros and libraries loaded by dyld
++// may use their own allocator, including the system malloc zone.
++#[cfg(target_os = "macos")]
++mod allocator {
++    use std::alloc::{GlobalAlloc, Layout};
++
++    unsafe extern "C" {
++        fn mi_malloc(size: usize) -> *mut u8;
++        fn mi_malloc_aligned(size: usize, align: usize) -> *mut u8;
++        fn mi_zalloc(size: usize) -> *mut u8;
++        fn mi_zalloc_aligned(size: usize, align: usize) -> *mut u8;
++        fn mi_free(ptr: *mut u8);
++        fn mi_realloc(ptr: *mut u8, size: usize) -> *mut u8;
++        fn mi_realloc_aligned(ptr: *mut u8, size: usize, align: usize) -> *mut u8;
++    }
++
++    struct Mimalloc;
++
++    #[global_allocator]
++    static ALLOCATOR: Mimalloc = Mimalloc;
++
++    // SAFETY: every allocation is returned to the same heap. The vendored allocator
++    // aligns ordinary allocations to 16 bytes for sizes >= 16 and to the allocation
++    // size for smaller power-of-two blocks. Preserve larger alignments on resize.
++    unsafe impl GlobalAlloc for Mimalloc {
++        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
++            unsafe {
++                if l.align() <= 16 && l.align() <= l.size() {
++                    mi_malloc(l.size())
++                } else {
++                    mi_malloc_aligned(l.size(), l.align())
++                }
++            }
++        }
++        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
++            unsafe {
++                if l.align() <= 16 && l.align() <= l.size() {
++                    mi_zalloc(l.size())
++                } else {
++                    mi_zalloc_aligned(l.size(), l.align())
++                }
++            }
++        }
++        unsafe fn dealloc(&self, ptr: *mut u8, _: Layout) {
++            unsafe { mi_free(ptr) }
++        }
++        unsafe fn realloc(&self, ptr: *mut u8, l: Layout, size: usize) -> *mut u8 {
++            unsafe {
++                if l.align() <= 16 && l.align() <= size && l.align() <= l.size() {
++                    mi_realloc(ptr, size)
++                } else {
++                    mi_realloc_aligned(ptr, size, l.align())
++                }
++            }
++        }
++    }
++}

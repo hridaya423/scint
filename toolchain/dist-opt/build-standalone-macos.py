@@ -37,7 +37,10 @@ def prepare(root):
     run("git", "init", "-q", cargo)
     run("bash", HERE / "apply-all-scint-patches.sh", env=dict(os.environ, SCINT_RUST_SRC=str(rust)))
     run("git", "-C", rust, "submodule", "update", "--init", "--depth=1", "library/backtrace")
-    for patch in ("rustc-macos.patch", "native/rustc-apfs.patch", "native/standalone-linux.patch"):
+    for patch in (
+        "rustc-macos.patch", "native/rustc-apfs.patch", "native/standalone-linux.patch",
+        "native/rustc-apple-allocator.patch",
+    ):
         run("git", "-C", rust, "apply", "--index", PATCHES / patch)
     for build in ("compiler/rustc/build.rs", "src/tools/rustdoc/build.rs"):
         path = rust / build
@@ -49,10 +52,17 @@ def prepare(root):
     return rust
 
 
-def build(rust, target, jobs):
+def build(rust, target, jobs, *, profile=None, generate=None):
     key = generator(rust)
     tree = output("git", "-C", rust, "write-tree")
-    identity = hashlib.sha256((tree + key).encode() + Path(__file__).read_bytes()).hexdigest()[:40]
+    identity = hashlib.sha256((tree + key).encode() + Path(__file__).read_bytes())
+    if profile:
+        with profile.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                identity.update(chunk)
+    elif generate:
+        identity.update(b"training")
+    identity = identity.hexdigest()[:40]
     env = dict(
         os.environ,
         __CARGO_DEFAULT_LIB_METADATA="scint-darwin-" + tree,
@@ -75,6 +85,16 @@ def build(rust, target, jobs):
         CARGO_TARGET_DIR=str(target),
         RUSTFLAGS="--cap-lints=allow -Zunstable-options -Zbinary-dep-depinfo -Cprefer-dynamic=no",
     )
+    if generate or profile:
+        # Apple Clang and Rust can use incompatible profile record sizes. Only
+        # instrument Rust code, otherwise the merged Mach-O section is unreadable.
+        mode = "generate" if generate else "use"
+        for name in ("CFLAGS", "CXXFLAGS"):
+            env[name] = f"{env.get(name, '')} -fno-profile-{mode}".strip()
+        path = str((generate or profile).resolve())
+        if " " in path:
+            raise ValueError("The profile path must be a single rustc argument")
+        env["RUSTFLAGS"] += f" -Cprofile-{mode}={path} -Cllvm-args=-disable-vp"
     run(
         "cargo", "+" + VERSION, "build", "--locked", "--release", "-j", str(jobs),
         "-p", "rustc-main", "--features", "rustc-main/max_level_info",
@@ -141,6 +161,9 @@ def main():
     parser.add_argument("dest", type=Path, help="new toolchain directory")
     parser.add_argument("--base", required=True, type=Path, help="matching Scint bootstrap sysroot")
     parser.add_argument("-j", type=int, default=os.cpu_count())
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--profile", type=Path, help="optimized IR profile from llvm-profdata merge")
+    group.add_argument("--generate", type=Path, help="emit training profiles into this directory")
     args = parser.parse_args()
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("Requires Apple Silicon")
@@ -154,7 +177,12 @@ def main():
     if dest.exists():
         parser.error("Output already exists")
     rust = prepare(root)
-    artifacts, identity, key = build(rust, root / "target", args.j)
+    if args.generate:
+        args.generate.mkdir(parents=True, exist_ok=True)
+        os.environ["LLVM_PROFILE_FILE"] = str(args.generate.resolve() / "%4m.profraw")
+    artifacts, identity, key = build(
+        rust, root / "target", args.j, profile=args.profile, generate=args.generate,
+    )
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         package = Path(temp) / "stage"
         install(artifacts, base, package)
