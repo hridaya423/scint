@@ -168,7 +168,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         #[cfg(not(feature = "native-only"))]
         (c.target_cpu.is_some() || !c.target_feature.is_empty(), "whole crate: target-cpu or target-feature"),
         (!c.llvm_args.is_empty() || !c.passes.is_empty() || c.code_model.is_some(), "whole crate: options for LLVM"),
-        ((!cfg!(feature = "native-only") && c.instrument_coverage != InstrumentCoverage::No) || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
+        ((!cfg!(all(feature = "native-only", target_os = "linux")) && c.instrument_coverage != InstrumentCoverage::No) || c.profile_generate.enabled() || c.profile_use.is_some(), "whole crate: coverage or profiles"),
         (z.sanitizer != Default::default(), "whole crate: a sanitizer"),
         (o.debuginfo == rustc_session::config::DebugInfo::LineDirectivesOnly, "whole crate: debug info of line directives only"),
         // A final LTO step may optimize a library built at opt-level 0.
@@ -179,6 +179,7 @@ fn all_llvm(o: &Options, types: &[CrateType]) -> Option<&'static str> {
         (lto && o.debuginfo != rustc_session::config::DebugInfo::None && !o.working_dir.path(rustc_span::RemapPathScopeComponents::DEBUGINFO).is_absolute(), "whole crate: lines with a relative directory, for LTO"),
         #[cfg(not(feature = "native-only"))]
         (matches!(o.optimize, OptLevel::Size | OptLevel::SizeMin), "whole crate: opt-level s or z"),
+        #[cfg(not(feature = "native-only"))]
         (cfg!(target_os = "macos") && o.optimize != OptLevel::No, "whole crate: optimized code on Darwin"),
         (!supported_target(o), "whole crate: another target"),
         (cfg!(windows) && !matches!(o.debuginfo, rustc_session::config::DebugInfo::None | rustc_session::config::DebugInfo::LineTablesOnly), "whole crate: debug info on Windows"),

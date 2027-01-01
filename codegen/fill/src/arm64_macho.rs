@@ -87,7 +87,7 @@ impl MachWriter {
 impl Writer for MachWriter {
     type Sym = u32;
     type OutReloc = MReloc;
-    type Section = ();
+    type Section = u32;
 
     fn new(debug: Option<(u8, [&str; 3])>) -> Result<Self, String> {
         let mut o = MachO::new();
@@ -95,6 +95,16 @@ impl Writer for MachWriter {
             o.set_debug(version, producer, name, directory)?;
         }
         Ok(MachWriter { o, next: 0, reaches: Vec::new() })
+    }
+
+    #[cfg(feature = "native-only")]
+    fn embed(&mut self, bytes: &[u8]) {
+        self.o.set_form(bytes);
+    }
+
+    #[cfg(feature = "native-only")]
+    fn coverage(&mut self, _: u32, _: &str, _: &str, _: &[u8], _: &mut [MReloc]) -> Result<u32, String> {
+        Err("coverage maps on Apple Silicon".into())
     }
 
     fn set_personality(&mut self, _sym: Self::Sym, name: &str) -> Result<(), String> {
@@ -130,15 +140,15 @@ impl Writer for MachWriter {
     fn data(&mut self, sym: Self::Sym, name: &str, place: Place, align: u32, bytes: &[u8], size: u64, rels: &[Self::OutReloc]) -> Result<Self::Section, String> {
         let reach = self.reach(sym)?;
         self.o.data(sym, name, reach, place, align, bytes, size, rels)?;
-        Ok(())
+        Ok(sym)
     }
 
     fn data_in(&mut self, _sym: Self::Sym, _name: &str, _section: &str, _writable: bool, _align: u32, _bytes: &[u8], _rels: &[Self::OutReloc]) -> Result<Self::Section, String> {
         Err("a variable in a section of its own on arm64-darwin".into())
     }
 
-    fn keep(&mut self, _section: Self::Section) -> Result<(), String> {
-        Err("a kept variable on arm64-darwin".into())
+    fn keep(&mut self, sym: Self::Section) -> Result<(), String> {
+        self.o.keep(sym)
     }
 
     fn function(&mut self, sym: Self::Sym, name: &str, section: Option<&str>, align: u32, code: &[u8], rels: &[Self::OutReloc], calls: &[Call], frame: &[(u32, Change)], debug: Option<DebugOut<'_>>) -> Result<(), String> {

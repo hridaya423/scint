@@ -102,6 +102,9 @@ impl<'tcx> Bx<'_, 'tcx> {
     /// Runs assembly. Says no, without having made anything that matters, if a part of it is not known here.
     pub fn assembly(&mut self, template: &[InlineAsmTemplatePiece], operands: &[InlineAsmOperandRef<'tcx, Self>], options: InlineAsmOptions) -> bool {
         use InlineAsmOperandRef as Op;
+        if cfg!(target_arch = "aarch64") {
+            return false;
+        }
         let att = options.contains(InlineAsmOptions::ATT_SYNTAX);
         if options.contains(InlineAsmOptions::MAY_UNWIND) || att && !cfg!(feature = "native-only") {
             return false;

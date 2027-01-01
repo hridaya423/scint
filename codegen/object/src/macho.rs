@@ -102,6 +102,7 @@ struct Data {
     align: u32,
     bytes: Vec<u8>,
     size: u64,
+    keep: bool,
     relocs: Vec<Reloc>,
 }
 
@@ -109,6 +110,7 @@ struct Data {
 pub struct MachO {
     funcs: Vec<Function>,
     data: Vec<Data>,
+    form: Vec<u8>,
     externs: QuickMap<u32, Extern>,
     /// Defined symbol keys, with their function index for code symbols.
     defined: QuickMap<u32, Option<usize>>,
@@ -124,7 +126,7 @@ impl Default for MachO {
 
 impl MachO {
     pub fn new() -> Self {
-        MachO { funcs: vec![], data: vec![], externs: QuickMap::default(), defined: QuickMap::default(), personality: "rust_eh_personality".into(), debug: None }
+        MachO { funcs: vec![], data: vec![], form: vec![], externs: QuickMap::default(), defined: QuickMap::default(), personality: "rust_eh_personality".into(), debug: None }
     }
 
     /// Symbol that `__compact_unwind` names for functions with an exception table.
@@ -195,8 +197,18 @@ impl MachO {
     pub fn data(&mut self, key: u32, name: &str, reach: Reach, place: Place, align: u32, bytes: &[u8], size: u64, relocs: &[Reloc]) -> Result<(), String> {
         self.claim(key, None)?;
         let size = if matches!(place, Place::Zero | Place::ThreadLocalZero) { size } else { bytes.len() as u64 };
-        self.data.push(Data { key, name: name.to_string(), reach, place, align, bytes: bytes.to_vec(), size, relocs: relocs.to_vec() });
+        self.data.push(Data { key, keep: false, name: name.to_string(), reach, place, align, bytes: bytes.to_vec(), size, relocs: relocs.to_vec() });
         Ok(())
+    }
+
+    pub fn keep(&mut self, key: u32) -> Result<(), String> {
+        let data = self.data.last_mut().filter(|d| d.key == key).ok_or("missing retained Mach-O data")?;
+        data.keep = true;
+        Ok(())
+    }
+
+    pub fn set_form(&mut self, form: &[u8]) {
+        self.form = form.to_vec();
     }
 
     pub fn finish(self) -> Result<Vec<u8>, String> {
@@ -213,6 +225,10 @@ impl MachO {
         version.minos = 0x000b_0000;
         version.sdk = 0x000e_0000;
         o.set_macho_build_version(version);
+        if !self.form.is_empty() {
+            let section = o.add_section(b"__DWARF".to_vec(), b"__scint_form".to_vec(), object_writer::SectionKind::Debug);
+            o.set_section_data(section, self.form, 1);
+        }
 
         let data_section = |d: &Data| match d.place {
             Place::ReadOnly => if d.relocs.is_empty() { object_writer::write::StandardSection::ReadOnlyData } else { object_writer::write::StandardSection::ReadOnlyDataWithRel },
@@ -313,7 +329,15 @@ impl MachO {
                 scope: scope(d.reach),
                 weak: weak(d.reach),
                 section: SymbolSection::Undefined,
-                flags: object_writer::write::SymbolFlags::None,
+                flags: if d.keep {
+                    let mut n_desc = object_writer::macho::N_NO_DEAD_STRIP;
+                    if weak(d.reach) {
+                        n_desc |= object_writer::macho::N_WEAK_DEF;
+                    }
+                    object_writer::write::SymbolFlags::MachO { n_desc }
+                } else {
+                    object_writer::write::SymbolFlags::None
+                },
             });
             let off = if matches!(d.place, Place::Zero | Place::ThreadLocalZero) {
                 o.add_symbol_bss(sym, sec, d.size, d.align.max(1) as u64)

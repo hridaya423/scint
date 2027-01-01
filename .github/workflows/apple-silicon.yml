@@ -1,0 +1,33 @@
+name: Apple Silicon compiler
+on:
+  workflow_dispatch:
+  push:
+    branches: [perf/apple-silicon]
+    paths:
+      - 'codegen/**'
+      - 'toolchain/**'
+      - 'scripts/apple/**'
+      - '.github/workflows/apple-silicon.yml'
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the native backend
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --component rustc-dev,llvm-tools
+          cargo +1.100.0 fetch --locked --manifest-path codegen/fill/Cargo.toml
+          root=$(rustc +1.100.0 --print sysroot)
+          python3 toolchain/dist-opt/build-backend.py "$root" "$root/bin/cargo" backend --release --native-only
+      - name: Verify target settings and generated code
+        run: |
+          bash scripts/apple/check.sh "$PWD"/backend/libscint_native-*.dylib
+      - name: Check the C ABI and Rust unwinding
+        if: success() || failure()
+        run: |
+          python3 scripts/native-abi/check.py "$(rustc +1.100.0 --print sysroot)" --backend "$PWD"/backend/libscint_native-*.dylib --native-only

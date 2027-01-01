@@ -17,8 +17,8 @@ def build(sysroot, cargo, output, release, native_only=False):
     rustc = sysroot / "bin" / ("rustc.exe" if os.name == "nt" else "rustc")
     info = version(rustc)
     host = info["host"]
-    if native_only and host != "x86_64-unknown-linux-gnu":
-        raise ValueError("The native-only backend supports x86_64-unknown-linux-gnu")
+    if native_only and host not in {"x86_64-unknown-linux-gnu", "aarch64-apple-darwin"}:
+        raise ValueError(f"The native-only backend does not support {host}")
     prefix, suffix = {
         "x86_64-unknown-linux-gnu": ("lib", ".so"),
         "aarch64-apple-darwin": ("lib", ".dylib"),

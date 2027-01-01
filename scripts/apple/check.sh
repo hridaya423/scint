@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $(uname -sm) == 'Darwin arm64' && $# == 1 && -f $1 ]]
+backend=$1
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export RUSTC_BOOTSTRAP=1
+tc=$(rustc +1.100.0 --print sysroot)
+for flag in '' -Zunstable-options; do
+    "$tc/bin/rustc" $flag --print cfg >"$scratch/stock"
+    "$tc/bin/rustc" $flag "-Zcodegen-backend=$backend" --print cfg >"$scratch/scint"
+    diff -u "$scratch/stock" "$scratch/scint"
+done
+cat > "$scratch/first.rs" <<'RS'
+#[used]
+static KEEP: u64 = 0x7836_4ccc_352b_e729;
+
+#[inline(never)]
+fn weighted(a: u64, b: u64, c: u64) -> u64 {
+    a.wrapping_mul(9).wrapping_add(b.wrapping_mul(3)).wrapping_add(c.wrapping_mul(4)) >> 4
+}
+
+fn main() {
+    for n in 0..4096u64 {
+        let a = std::hint::black_box(n);
+        assert_eq!(weighted(a, 15, 6), (9 * n + 69) / 16);
+    }
+}
+RS
+cd "$scratch"
+for level in 0 3; do
+    FILL_LOG="$scratch/log" "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no first.rs
+    ./first
+    grep -q $'\tours$' log
+    if grep -v $'\tours$' log; then exit 1; fi
+    rm log
+done

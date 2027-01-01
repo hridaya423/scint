@@ -85,7 +85,7 @@ pub(crate) trait Writer {
 
     fn new(debug: Option<(u8, [&str; 3])>) -> Result<Self, String>
     where Self: Sized;
-    #[cfg(feature = "native-only")]
+    #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
     fn split(&mut self, output: Arc<object::Split>);
     #[cfg(feature = "native-only")]
     fn embed(&mut self, bytes: &[u8]);
@@ -216,7 +216,11 @@ pub(crate) enum Checks {
 /// `alone`: LLVM cannot take over any more, so a function that the code generator refuses gets the simple one.
 pub fn object(unit: Unit, hidden: bool, level: OptLevel, alone: bool, cost: Option<&mut crate::cost::Cost>) -> Result<Vec<u8>, String> {
     let merge = matches!(level, OptLevel::More | OptLevel::Aggressive | OptLevel::Size | OptLevel::SizeMin);
-    #[cfg(feature = "native-only")]
+    #[cfg(all(feature = "native-only", target_arch = "aarch64"))]
+    if unit.assembly.count != 0 {
+        return Err("global assembly on Apple Silicon".into());
+    }
+    #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
     if unit.assembly.count != 0 {
         let mut unit = unit;
         let assembly = std::mem::take(&mut unit.assembly);
@@ -283,7 +287,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     let table = Table { places: std::mem::take(&mut unit.places), watched: std::mem::take(&mut unit.watched) };
     #[cfg(windows)]
     let checksums = std::mem::take(&mut unit.checksums);
-    #[cfg(feature = "native-only")]
+    #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
     let dwarf = unit.dwarf.take();
     let unit = &unit;
     let mut s = Symbols::<B::Out> { unit, hidden, defined: unit.symbols.iter().map(|n| n.data.is_some()).collect(), made: vec![None; unit.symbols.len()], library: Default::default(), same: vec![] };
@@ -296,7 +300,7 @@ pub(crate) fn object_with<B: Backend>(mut unit: Unit, hidden: bool, level: OptLe
     if let Some(bytes) = &unit.embedded {
         o.embed(bytes);
     }
-    #[cfg(feature = "native-only")]
+    #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
     if let Some(output) = dwarf {
         o.split(output);
     }

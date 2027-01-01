@@ -21,7 +21,7 @@ default = ["check"]
 check = ["machine/check"]
 plant = ["opt/plant"]
 shipped = ["form/shipped"]
-# Linux experiment. Reject unsupported inputs instead of using rustc_codegen_llvm.
+# Reject unsupported inputs instead of using rustc_codegen_llvm.
 native-only = ["shipped", "check"]
 
 [package.metadata.rust-analyzer]

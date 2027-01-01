@@ -1,12 +1,13 @@
-//! x86-64 Linux backend that has no dependency on rustc_codegen_llvm.
+//! Standalone backend that has no dependency on rustc_codegen_llvm.
 use super::*;
 use rustc_codegen_ssa::target_features::internal_target_features;
 use rustc_codegen_ssa::back::write::TargetMachineFactoryConfig;
 use std::sync::Arc;
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-compile_error!("native-only requires an x86-64 Linux host");
+#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
+compile_error!("native-only requires x86-64 Linux or Apple Silicon");
 
+#[cfg(target_arch = "x86_64")]
 fn host(feature: &str) -> bool {
     use std::arch::x86_64::__cpuid;
     macro_rules! detect {
@@ -30,6 +31,18 @@ fn host(feature: &str) -> bool {
         "xsave", "xsavec", "xsaveopt", "xsaves")
 }
 
+// Rust 1.100's aarch64-apple-darwin default is apple-m1. Include the
+// unstable features too. rustc uses them while compiling the standard library.
+#[cfg(target_arch = "aarch64")]
+fn base(_cpu: &str, feature: &str) -> bool {
+    matches!(feature,
+        "aes" | "crc" | "dit" | "dotprod" | "dpb" | "dpb2" | "fcma" | "fhm" | "flagm" | "flagm2" |
+        "fp16" | "frintts" | "jsconv" | "lor" | "lse" | "lse2" | "neon" | "paca" | "pacg" | "pan" |
+        "pmuv3" | "ras" | "rcpc" | "rcpc2" | "rdm" | "sb" | "sha2" | "sha3" | "ssbs" |
+        "v8.1a" | "v8.2a" | "v8.3a" | "v8.4a" | "vh")
+}
+
+#[cfg(target_arch = "x86_64")]
 fn base(cpu: &str, feature: &str) -> bool {
     if matches!(feature, "x87" | "fxsr" | "sse" | "sse2") {
         return true;
@@ -50,6 +63,11 @@ impl CodegenBackend for Fill {
     }
 
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
+        #[cfg(target_arch = "aarch64")]
+        if !supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("apple-m1")) {
+            sess.dcx().fatal("native-only Scint requires aarch64-apple-darwin with the default CPU");
+        }
+        #[cfg(target_arch = "x86_64")]
         if !supported_target(&sess.opts) || !matches!(sess.opts.cg.target_cpu.as_deref(), None | Some("x86-64" | "x86-64-v2" | "x86-64-v3" | "native")) {
             sess.dcx().fatal("native-only Scint requires x86_64-unknown-linux-gnu with a supported x86-64 CPU");
         }
@@ -57,7 +75,7 @@ impl CodegenBackend for Fill {
             let Some(name) = option.strip_prefix(['+', '-']) else {
                 sess.dcx().fatal(format!("native-only Scint requires a sign on target feature {option}"));
             };
-            if matches!(option, "-sse" | "-sse2" | "-fxsr" | "-x87") || !sess.target.rust_target_features().iter().any(|&(f, _, _)| f == name) {
+            if matches!(option, "-neon" | "-sse" | "-sse2" | "-fxsr" | "-x87") || !sess.target.rust_target_features().iter().any(|&(f, _, _)| f == name) {
                 sess.dcx().fatal(format!("native-only Scint does not support target feature {option}"));
             }
         }
@@ -76,7 +94,7 @@ impl CodegenBackend for Fill {
             internal_target_features: features,
             has_reliable_f16: true,
             has_reliable_f16_math: true,
-            has_reliable_f16b: false,
+            has_reliable_f16b: cfg!(target_arch = "aarch64"),
             has_reliable_f128: true,
             has_reliable_f128_math: false,
         }
@@ -146,7 +164,8 @@ pub(super) fn compile(tcx: TyCtxt<'_>, name: Symbol) -> (ModuleCodegen<Module>, 
 pub(super) fn split(tcx: TyCtxt<'_>, name: &str) -> Option<Arc<object::Split>> {
     use rustc_span::RemapPathScopeComponents;
     let sess = tcx.sess;
-    if sess.opts.debuginfo == rustc_session::config::DebugInfo::None || sess.split_debuginfo() == rustc_target::spec::SplitDebuginfo::Off {
+    // Apple links directly against object DWARF, including with dsymutil.
+    if sess.target.is_like_darwin || sess.opts.debuginfo == rustc_session::config::DebugInfo::None || sess.split_debuginfo() == rustc_target::spec::SplitDebuginfo::Off {
         return None;
     }
     let file = tcx.output_filenames(()).split_dwarf_path(sess.split_debuginfo(), sess.opts.unstable_opts.split_dwarf_kind, name)?;
