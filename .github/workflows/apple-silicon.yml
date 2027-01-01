@@ -83,7 +83,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(contains(github.event.head_commit.message, '[ecosystem]') && '["compare", "ecosystem"]' || '["compare"]') }}
+        suite: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, '[ecosystem]') && '["compare", "ecosystem", "release-tests"]'
+            || contains(github.event.head_commit.message, '[compat]') && '["compare", "release-tests"]'
+            || '["compare"]') }}
     runs-on: macos-26
     timeout-minutes: 105
     steps:
@@ -102,6 +105,17 @@ jobs:
           tar -xzf apple-driver.tar.gz
           tar -xzf apple-cargo.tar.gz -C standalone/bin
           codesign --verify standalone/bin/cargo
+      - name: Compare passing and ignored release tests with stock
+        if: matrix.suite == 'release-tests'
+        run: |
+          python3 scripts/apple/compare.py standalone "$RUNNER_TEMP/release-tests.jsonl" \
+            --projects hexyl ripgrep just bstr pest --tasks lib-tests --rounds 1
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'release-tests'
+        with:
+          name: apple-release-tests
+          path: ${{ runner.temp }}/release-tests.jsonl
+          retention-days: 7
       - name: Check the remaining seven Linux benchmark projects on Apple Silicon
         if: matrix.suite == 'ecosystem'
         run: |

@@ -16,6 +16,13 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 RUST = "1.100.0"
 TASKS = {"dev": ["build"], "check": ["check"], "test": ["test"], "release": ["build", "--release"]}
+LIB_TESTS = {
+    "ripgrep": ["--workspace", "--exclude", "grep-pcre2", "--bins"],
+    "just": [],
+    "hexyl": [],
+    "bstr": [],
+    "pest": [],
+}
 WSL = ("hexyl", "ripgrep", "just")
 BENCH = ROOT / "benchmarks/v0.1.0"
 PROJECTS = json.loads((BENCH / "projects.json").read_text())
@@ -72,6 +79,8 @@ def run_task(src, base, env, args, row):
         cmd = ["cargo", "+apple-" + tool, *flags, "--frozen", f"-j{args.jobs}"]
         if project == "pest":
             cmd += ["--features", "grammar-extras"]
+        if task == "lib-tests":
+            cmd += [*LIB_TESTS[project], "--", "--test-threads=1"]
         first = resource.getrusage(resource.RUSAGE_CHILDREN)
         start = time.perf_counter_ns()
         proc = subprocess.run(cmd, cwd=src, capture_output=True, env=env, timeout=600)
@@ -79,17 +88,26 @@ def run_task(src, base, env, args, row):
         last = resource.getrusage(resource.RUSAGE_CHILDREN)
         if (proc.returncode != (101 if fail else 0)
                 or (fail and (b"E0308" not in proc.stderr or b"scint_probe" not in proc.stderr))):
-            raise RuntimeError(f"{project} {cmd} exited {proc.returncode}\n{proc.stderr.decode(errors='replace')[-4000:]}")
+            detail = (proc.stderr[-4000:] + proc.stdout[-4000:]).decode(errors="replace")
+            raise RuntimeError(f"{project} {cmd} exited {proc.returncode}\n{detail}")
         row[name] = round(elapsed / 1e6, 3)
         row[name + "_cpu"] = round(1000 * (last.ru_stime + last.ru_utime - first.ru_stime - first.ru_utime), 3)
         row[name + "_units"] = sum(line.lstrip().startswith((b"Compiling ", b"Checking "))
                                   for line in proc.stderr.splitlines())
-        if task == "test":
+        if task in ("test", "lib-tests"):
             passed = sum(map(int, re.findall(rb"test result: ok. (\d+) passed", proc.stdout)))
-            if passed != 50:
-                raise RuntimeError(f"Expected 50 hexyl tests, got {passed}")
+            if not passed or (task == "test" and passed != 50):
+                raise RuntimeError(f"Unexpected test count for {project}, got {passed}")
             row[name + "_passed"] = passed
+            if task == "lib-tests":
+                cases = sorted(re.findall(rb"^test (.+ \.\.\. (?:ok|ignored.*))$", proc.stdout, re.M))
+                if sum(case.endswith(b" ... ok") for case in cases) != passed:
+                    raise RuntimeError(f"Cannot account for all {passed} tests in {project}")
+                row["output"] = sha(b"\n".join(cases))
 
+    if task == "lib-tests":
+        measure(task, ["test", "--release", "--lib"])
+        return
     measure(task, TASKS[task])
     if task != "release":
         measure("repeat" if task != "test" else "test-repeat", TASKS[task])
@@ -145,6 +163,8 @@ def benchmark(args, root):
                 for task in args.tasks:
                     if task == "test" and project != "hexyl":
                         continue
+                    if task == "lib-tests" and project not in LIB_TESTS:
+                        continue
                     for pos, tool in enumerate(list(tools)[::(-1) ** turn]):
                         row = dict(round=turn, position=pos, tool=tool, project=project, task=task, j=args.jobs,
                                    machine=platform.machine(), load=os.getloadavg()[0])
@@ -164,14 +184,15 @@ if __name__ == "__main__":
     parser.add_argument("--samples", type=Path, help="save release executables here")
     parser.add_argument("-j", "--jobs", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=6)
-    parser.add_argument("--tasks", nargs="+", choices=TASKS, default=list(TASKS))
+    parser.add_argument("--tasks", nargs="+", choices=[*TASKS, "lib-tests"], default=list(TASKS))
     parser.add_argument("--projects", nargs="+", choices=PROJECTS, default=WSL,
-                        help="The three WSL projects by default. Test runs require hexyl. Edit checks use WSL projects.")
+                        help="Defaults to the WSL projects. The test task runs Hexyl. Edit checks use WSL projects.")
     args = parser.parse_args()
     if args.rounds < 1 or args.jobs < 1 or args.output.exists() or (args.samples and args.samples.exists()):
         parser.error("Choose positive job and round counts and new output paths")
-    if args.tasks == ["test"] and "hexyl" not in args.projects:
-        parser.error("Test runs require hexyl")
+    if set(args.tasks) <= {"test", "lib-tests"} and "hexyl" not in args.projects:
+        if "lib-tests" not in args.tasks or not LIB_TESTS.keys() & set(args.projects):
+            parser.error("No matching test suite selected")
     if args.fixtures:
         args.fixtures = args.fixtures.resolve()
     with tempfile.TemporaryDirectory(dir=args.output.parent.resolve()) as tmp:
