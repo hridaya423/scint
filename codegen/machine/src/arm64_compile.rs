@@ -1068,14 +1068,12 @@ impl Compiler {
         let w64 = is64(t);
         match i.op {
             Op::And | Op::Or | Op::Xor if t == Ty::V128 => {
-                self.vector_input(i.a, 0)?;
-                self.vector_input(i.b, 1)?;
-                self.asm.word(match i.op {
-                    Op::And => 0x4e211c00,
-                    Op::Or => 0x4ea11c00,
-                    _ => 0x6e211c00,
-                });
-                self.put_float(n, t, 0);
+                let op = match i.op {
+                    Op::And => 0x4e201c00,
+                    Op::Or => 0x4ea01c00,
+                    _ => 0x6e201c00,
+                };
+                self.binary_vector(n, &i, op)?;
             }
             Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Mul => {
                 let dst = self.destination(n, X9);
@@ -1415,15 +1413,15 @@ impl Compiler {
                 self.put_raw(n, dst);
             }
             Op::Join => {
-                self.get(b, u, i.a, X9);
-                self.get(b, u, i.b, X10);
+                let low = self.source(b, u, i.a, X9);
+                let high = self.source(b, u, i.b, X10);
                 let home = self.home[n as usize];
                 if let Some(dst) = register(home) {
-                    self.asm.fmov_d_x(dst, X9);
-                    self.asm.word(0x4e181d40 | dst as u32); // mov vd.d[1], x10
+                    self.asm.fmov_d_x(dst, low);
+                    self.asm.word(0x4e181c00 | (high as u32) << 5 | dst as u32);
                 } else {
-                    self.store_at(Asz::X, X9, SP, home as i64);
-                    self.store_at(Asz::X, X10, SP, home as i64 + 8);
+                    self.store_at(Asz::X, low, SP, home as i64);
+                    self.store_at(Asz::X, high, SP, home as i64 + 8);
                 }
             }
             Op::Half => {
@@ -1438,17 +1436,14 @@ impl Compiler {
                 self.put_int(n, t, dst);
             }
             Op::Splat => {
-                let lane = i.from();
-                self.get(b, u, i.a, X9);
-                self.asm.word(0x4e000d20 | (bytes(lane) << 16)); // dup v0, w9 or x9
-                self.put_float(n, t, 0);
+                let src = self.source(b, u, i.a, X9);
+                let dst = self.destination(n, 0);
+                self.asm.word(0x4e000c00 | (bytes(i.from()) << 16) | (src as u32) << 5 | dst as u32);
+                self.put_float(n, t, dst);
             }
             Op::LaneCmp => {
-                self.vector_input(i.a, 0)?;
-                self.vector_input(i.b, 1)?;
-                let compare = if i.aux == Cond::SGt as u16 { 0x4e213400 } else { 0x6e218c00 };
-                self.asm.word(compare | (bytes(i.from()).trailing_zeros() << 22));
-                self.put_float(n, t, 0);
+                let compare = if i.aux == Cond::SGt as u16 { 0x4e203400 } else { 0x6e208c00 };
+                self.binary_vector(n, &i, compare | (bytes(i.from()).trailing_zeros() << 22))?;
             }
             Op::Tops => {
                 self.vector_input(i.a, 0)?;
@@ -1462,8 +1457,17 @@ impl Compiler {
                 self.put_int(n, t, X9);
             }
             Op::Vec => {
-                self.vector_input(i.a, 0)?;
                 let op = &form::vector::LIST[i.aux as usize];
+                match op.name {
+                    "ext16b" if i.c < 16 => return self.binary_vector(n, &i, 0x6e000000 | i.c << 11),
+                    "tbl16b" => return self.binary_vector(n, &i, 0x4e000000),
+                    "umaxp16b" => return self.binary_vector(n, &i, 0x6e20a400),
+                    "sqdmulh8h" => return self.binary_vector(n, &i, 0x4e60b400),
+                    "sqdmulh4s" => return self.binary_vector(n, &i, 0x4ea0b400),
+                    "sqdmulh2s" => return self.binary_vector(n, &i, 0x0ea0b400),
+                    _ => {}
+                }
+                self.vector_input(i.a, 0)?;
                 if op.has_two() { self.vector_input(i.b, 1)?; }
                 self.neon(op.name, i.c)?;
                 self.put_float(n, t, 0);
@@ -1901,6 +1905,23 @@ impl Compiler {
         Ok(())
     }
 
+    fn binary_vector(&mut self, n: u32, i: &Inst, op: u32) -> Result<(), Refusal> {
+        let mut source = |r: Ref, temp: u8| {
+            let Kind::Value(v) = r.kind() else { return Err("a non-register vector") };
+            let home = self.home[v as usize];
+            Ok(register(home).unwrap_or_else(|| {
+                self.load_fp_at(4, temp, SP, home as i64);
+                temp
+            }))
+        };
+        let a = source(i.a, 1)?;
+        let b = if i.a == i.b { a } else { source(i.b, 2)? };
+        let dst = self.destination(n, 0);
+        self.asm.word(op | (b as u32) << 16 | (a as u32) << 5 | dst as u32);
+        self.put_float(n, Ty::V128, dst);
+        Ok(())
+    }
+
     fn vector_input(&mut self, r: Ref, fp: u8) -> Result<(), Refusal> {
         let Kind::Value(v) = r.kind() else { return Err("a non-register vector") };
         let home = self.home[v as usize];
@@ -1939,8 +1960,6 @@ impl Compiler {
                 self.asm.word(0x6e602800); // uaddlp v0.4s, v0.8h
                 0x6ea02800 // uaddlp v0.2d, v0.4s
             }
-            "umaxp16b" => 0x6e21a400,
-            "tbl16b" => 0x4e010000,
             "palignr" if imm < 16 => 0x6e000020 | (imm << 11),
             "pslldq" | "psrldq" | "palignr" => {
                 let shift = if name == "palignr" { imm - 16 } else { imm };
@@ -1974,9 +1993,6 @@ impl Compiler {
                 self.asm.word(0x4e181d42); // mov v2.d[1], x10
                 if matches!(name, "shufps" | "shufpd") { 0x4e022000 } else { 0x4e020000 }
             }
-            "sqdmulh8h" => 0x4e61b400,
-            "sqdmulh4s" => 0x4ea1b400,
-            "sqdmulh2s" => 0x0ea1b400,
             "paddb" | "paddw" | "paddd" | "paddq" |
             "psubb" | "psubw" | "psubd" | "psubq" |
             "paddusb" | "paddusw" | "psubusb" | "psubusw" |

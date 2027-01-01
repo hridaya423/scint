@@ -172,6 +172,8 @@ pub const LIST: &[Vector] = &[
     v("xtn32", One, 0, 4, 0, true, Sse2, false),
     #[cfg(target_arch = "aarch64")]
     v("xtn64", One, 0, 4, 0, true, Sse2, false),
+    #[cfg(target_arch = "aarch64")]
+    v("ext16b", Two, 0, 4, 0, true, Sse2, false),
 ];
 
 /// The number of an instruction by its name.
@@ -348,6 +350,7 @@ fn sixteen(i: &Vector, a: &[u8], b: &[u8], n: u8) -> Option<Vec<u8>> {
             }
             out
         }
+        "ext16b" if n < 16 => join(&a[n as usize..], &b[..n as usize]),
         "umaxp16b" => a.chunks_exact(2).chain(b.chunks_exact(2)).map(|x| x[0].max(x[1])).collect(),
         "tbl16b" => b.iter().map(|&x| a.get(x as usize).copied().unwrap_or(0)).collect(),
         "sqdmulh8h" => lanes::<2>(a, b, |x, y| clamp((sx(x, 2) * sx(y, 2)) >> 15, -32768, 32767)),

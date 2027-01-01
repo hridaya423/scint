@@ -9,6 +9,17 @@ unsafe fn compare(x: [u8; 16], y: [u8; 16]) {
         let a: uint8x16_t = transmute(x);
         let b: uint8x16_t = transmute(y);
         assert_eq!(vaddvq_u8(a), x.iter().copied().fold(0u8, u8::wrapping_add));
+        macro_rules! extract {
+            ($($n:literal),*) => {$({
+                let pair: [u8; 16] = transmute(vextq_u8::<$n>(a, b));
+                let rotated: [u8; 16] = transmute(vextq_u8::<$n>(b, b));
+                for k in 0..16 {
+                    assert_eq!(pair[k], if k + $n < 16 { x[k + $n] } else { y[k + $n - 16] });
+                    assert_eq!(rotated[k], y[(k + $n) % 16]);
+                }
+            })*};
+        }
+        extract!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         let shuffled: [u8; 16] = transmute(vqtbl1q_u8(a, b));
         let pairs: [u8; 16] = transmute(vpmaxq_u8(a, b));
         let difference: [u8; 16] = transmute(vqsubq_u8(a, b));

@@ -283,6 +283,15 @@ impl<'tcx> Bx<'_, 'tcx> {
             let m = which.iter().enumerate().fold(0u128, |m, (k, w)| m | if w.is_none_or(|w| w < 16) { 255 << (8 * k) } else { 0 });
             return Some(self.choose_lanes(t, Val::bits(t, m), x, y));
         }
+        #[cfg(target_arch = "aarch64")]
+        for n in 1..16 {
+            if fits(&|k| k + n) || (x == y && fits(&|k| (k + n) % 16)) {
+                return Some(self.vec("ext16b", t, x, y, n as u32));
+            }
+            if fits(&|k| (k + n + 16) % 32) {
+                return Some(self.vec("ext16b", t, y, x, n as u32));
+            }
+        }
         if !self.has(Needs::Ssse3) {
             return None;
         }
