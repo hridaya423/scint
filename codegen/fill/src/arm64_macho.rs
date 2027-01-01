@@ -143,8 +143,14 @@ impl Writer for MachWriter {
         Ok(sym)
     }
 
-    fn data_in(&mut self, _sym: Self::Sym, _name: &str, _section: &str, _writable: bool, _align: u32, _bytes: &[u8], _rels: &[Self::OutReloc]) -> Result<Self::Section, String> {
-        Err("a variable in a section of its own on arm64-darwin".into())
+    fn data_in(&mut self, sym: Self::Sym, name: &str, section: &str, _writable: bool, align: u32, bytes: &[u8], rels: &[Self::OutReloc]) -> Result<Self::Section, String> {
+        match section {
+            "__DATA,__mod_init_func" | "__DATA,__mod_init_func,mod_init_funcs" => {
+                self.o.initializer(sym, name, self.reach(sym)?, align, bytes, rels)?;
+                Ok(sym)
+            }
+            _ => Err(format!("unsupported data section {section:?} on arm64-darwin")),
+        }
     }
 
     fn keep(&mut self, sym: Self::Section) -> Result<(), String> {

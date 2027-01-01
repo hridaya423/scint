@@ -31,6 +31,16 @@ for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
     diff -u "$scratch/"{stock,scint}-features
 done
 cat > "$scratch/first.rs" <<'RS'
+use std::sync::atomic::{AtomicU32, Ordering};
+static READY: AtomicU32 = AtomicU32::new(0);
+extern "C" fn init() { READY.fetch_add(1, Ordering::Relaxed); }
+#[used]
+#[link_section = "__DATA,__mod_init_func"]
+static FIRST: extern "C" fn() = init;
+#[used]
+#[link_section = "__DATA,__mod_init_func,mod_init_funcs"]
+static SECOND: extern "C" fn() = init;
+
 #[used]
 static KEEP: u64 = 0x7836_4ccc_352b_e729;
 
@@ -40,6 +50,7 @@ fn weighted(a: u64, b: u64, c: u64) -> u64 {
 }
 
 fn main() {
+    assert_eq!(READY.load(Ordering::Relaxed), 2);
     for n in 0..4096u64 {
         let a = std::hint::black_box(n);
         assert_eq!(weighted(a, 15, 6), (9 * n + 69) / 16);

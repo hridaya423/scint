@@ -142,6 +142,7 @@ struct Data {
     bytes: Vec<u8>,
     size: u64,
     keep: bool,
+    initializer: bool,
     relocs: Vec<Reloc>,
 }
 
@@ -246,7 +247,17 @@ impl MachO {
     pub fn data(&mut self, key: u32, name: &str, reach: Reach, place: Place, align: u32, bytes: &[u8], size: u64, relocs: &[Reloc]) -> Result<(), String> {
         self.claim(key, None)?;
         let size = if matches!(place, Place::Zero | Place::ThreadLocalZero) { size } else { bytes.len() as u64 };
-        self.data.push(Data { key, keep: false, name: name.to_string(), reach, place, align, bytes: bytes.to_vec(), size, relocs: relocs.to_vec() });
+        self.data.push(Data { key, keep: false, initializer: false, name: name.to_string(), reach, place, align, bytes: bytes.to_vec(), size, relocs: relocs.to_vec() });
+        Ok(())
+    }
+
+    /// Store constructor pointers in dyld's initialization table.
+    pub fn initializer(&mut self, key: u32, name: &str, reach: Reach, align: u32, bytes: &[u8], relocs: &[Reloc]) -> Result<(), String> {
+        if align != 8 || bytes.is_empty() || bytes.len() % 8 != 0 {
+            return Err("Mach-O constructors must be aligned pointers".into());
+        }
+        self.data(key, name, reach, Place::Writable, align, bytes, bytes.len() as u64, relocs)?;
+        self.data.last_mut().unwrap().initializer = true;
         Ok(())
     }
 
@@ -291,7 +302,12 @@ impl MachO {
         let has_text = !self.funcs.is_empty();
         let has_lsda = self.funcs.iter().any(|f| f.calls.iter().any(|c| c.pad != crate::Pad::None));
         let (mut need_ro, mut need_ro_rel, mut need_data, mut need_zero, mut need_tls, mut need_tls_zero) = (false, false, false, false, false, false);
+        let mut need_init = false;
         for d in &self.data {
+            if d.initializer {
+                need_init = true;
+                continue;
+            }
             match d.place {
                 Place::ReadOnly if d.relocs.is_empty() => need_ro = true,
                 Place::ReadOnly | Place::ReadOnlyAfterLoad => need_ro_rel = true,
@@ -312,6 +328,13 @@ impl MachO {
         if need_data {
             o.section_id(object_writer::write::StandardSection::Data);
         }
+        let initializers = need_init.then(|| {
+            let sec = o.add_section(b"__DATA".to_vec(), b"__mod_init_func".to_vec(), object_writer::SectionKind::Data);
+            o.section_mut(sec).flags = object_writer::SectionFlags::MachO {
+                flags: object_writer::macho::S_MOD_INIT_FUNC_POINTERS,
+            };
+            sec
+        });
         if need_zero {
             o.section_id(object_writer::write::StandardSection::UninitializedData);
         }
@@ -369,7 +392,7 @@ impl MachO {
         }
         let mut data_offsets = Vec::with_capacity(self.data.len());
         for d in &self.data {
-            let sec = o.section_id(data_section(d));
+            let sec = if d.initializer { initializers.unwrap() } else { o.section_id(data_section(d)) };
             let kind = if matches!(d.place, Place::ThreadLocal | Place::ThreadLocalZero) { SymbolKind::Tls } else { SymbolKind::Data };
             let sym = o.add_symbol(WSymbol {
                 name: d.name.as_bytes().to_vec(),
@@ -412,7 +435,7 @@ impl MachO {
             if d.relocs.is_empty() {
                 continue;
             }
-            let sec = o.section_id(data_section(d));
+            let sec = defined[&d.key].0;
             for r in &d.relocs {
                 let symbol = resolve(r.sym, &ids, &mut o, &mut by_name)?;
                 o.add_relocation(sec, Relocation { offset: off + r.at as u64, symbol, addend: r.add, flags: Fix::Abs64.flags() }).map_err(|e| e.to_string())?;
