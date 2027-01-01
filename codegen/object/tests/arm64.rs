@@ -2429,3 +2429,45 @@ fn all_logical_immediates() {
         }
     }
 }
+
+#[test]
+fn vector_halves_with_and_without_spills() {
+    let mut m = MachO::new();
+    for (k, count) in [2, 21].into_iter().enumerate() {
+        let (mut b, ps) = start(&[arg(Ty::I64); 2], &[arg(Ty::I64)]);
+        let mut values = Vec::new();
+        for lane in 0..count {
+            let add = Ref::int(lane).unwrap();
+            let low = inst(&mut b, Op::Add, Ty::I64, 0, ps[0], add, 0);
+            let high = inst(&mut b, Op::Sub, Ty::I64, 0, ps[1], add, 0);
+            values.push(inst(&mut b, Op::Join, Ty::V128, 0, low, high, 0));
+        }
+        let mut x = values.pop().unwrap();
+        for y in values {
+            x = inst(&mut b, Op::Xor, Ty::V128, 0, x, y, 0);
+        }
+        let low = inst(&mut b, Op::Half, Ty::I64, 0, x, Ref::NONE, 0);
+        let high = inst(&mut b, Op::Half, Ty::I64, 1, x, Ref::NONE, 0);
+        let diff = inst(&mut b, Op::Sub, Ty::I64, 0, low, high, 0);
+        ret_one(&mut b, diff);
+        form::verify::verify_final(&b).unwrap();
+        export(&mut m, k as u32, if k == 0 { "small" } else { "spilled" }, &b);
+    }
+    link_run("vector_pressure", &m.finish().unwrap(), r#"
+#include <stdint.h>
+extern uint64_t small(uint64_t, uint64_t), spilled(uint64_t, uint64_t);
+int main(void) {
+    for (uint64_t n = 0; n < 1024; ++n) {
+        uint64_t a = n * 0x3141592653589793ULL, b = n * 0x243f6a8885a308d3ULL;
+        uint64_t lo = 0, hi = 0;
+        for (int k = 0; k < 21; ++k) {
+            lo ^= a + k;
+            hi ^= b - k;
+            if (k == 1 && small(a,b) != lo-hi) return 1;
+        }
+        if (spilled(a,b) != lo-hi) return 2;
+    }
+    return 0;
+}
+"#, false);
+}

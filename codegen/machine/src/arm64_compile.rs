@@ -358,7 +358,15 @@ impl Compiler {
                     if let Kind::Value(v) = r.kind() {
                         self.uses[v as usize] += 1;
                         let last = &mut self.last[v as usize];
-                        *last = n | if shuffle || v < start { REGISTER } else { *last & REGISTER };
+                        // ABI shuffles and control-flow edges address vector slots directly.
+                        let vector_slot = b.insts[v as usize].result() == Ty::V128
+                            && !matches!(i.op, Op::Half | Op::Store | Op::Vec | Op::Tops |
+                                Op::LaneCmp | Op::And | Op::Or | Op::Xor);
+                        *last = n | if shuffle || v < start || vector_slot {
+                            REGISTER
+                        } else {
+                            *last & REGISTER
+                        };
                         if v < q.start {
                             let def = b.insts[v as usize];
                             let ty = def.result();
@@ -381,6 +389,7 @@ impl Compiler {
         self.saved = self.colors.assign(b, &self.uses, &mut self.home);
         for (k, q) in b.blocks.iter().enumerate() {
             let mut occupied = [0; 7];
+            let mut vectors = [0; 16];
             let mut preserved = [0; 10];
             let reserved = self.colors.reserved[k];
             for id in q.start..q.end {
@@ -392,6 +401,21 @@ impl Compiler {
                 }
                 let t = i.result();
                 let last = self.last[v];
+                if t == Ty::V128 && last > id && last < q.end
+                    && matches!(i.op, Op::Load | Op::Join | Op::Splat | Op::LaneCmp |
+                        Op::Vec | Op::And | Op::Or | Op::Xor)
+                {
+                    // Keep adjacent producers in v0 when the consumer reads it first.
+                    // v16..v31 are caller-saved and never used as scratch or arguments.
+                    let next = &b.insts[last as usize];
+                    if last == id + 1 && (next.a == Ref::value(id) || next.op == Op::Store) {
+                        self.home[v] = REGISTER;
+                    } else if let Some(r) = vectors.iter().position(|&end| end <= id) {
+                        self.home[v] = REGISTER | (16 + r as u32);
+                        vectors[r] = last;
+                    }
+                    continue;
+                }
                 if last == 0 || !(t.is_int() || t == Ty::Ptr) || self.colors.global(v)
                     || matches!(i.op, Op::Invoke | Op::SlotAddr)
                 {
@@ -790,7 +814,12 @@ impl Compiler {
         if off == NONE {
             return;
         }
-        self.store_fp_at(fp_code(t), fp, SP, off as i64);
+        if let Some(dst) = register(off) {
+            debug_assert_eq!(t, Ty::V128);
+            self.asm.mov_vector(dst, fp);
+        } else {
+            self.store_fp_at(fp_code(t), fp, SP, off as i64);
+        }
     }
     fn put_second_int(&mut self, b: &Body, n: u32, reg: u8) {
         if let Some(second) = b.insts.get(n as usize + 1)
@@ -1247,15 +1276,25 @@ impl Compiler {
             Op::Join => {
                 self.get(b, u, i.a, X9);
                 self.get(b, u, i.b, X10);
-                let off = self.home[n as usize] as i64;
-                self.store_at(Asz::X, X9, SP, off);
-                self.store_at(Asz::X, X10, SP, off + 8);
+                let home = self.home[n as usize];
+                if let Some(dst) = register(home) {
+                    self.asm.fmov_d_x(dst, X9);
+                    self.asm.word(0x4e181d40 | dst as u32); // mov vd.d[1], x10
+                } else {
+                    self.store_at(Asz::X, X9, SP, home as i64);
+                    self.store_at(Asz::X, X10, SP, home as i64 + 8);
+                }
             }
             Op::Half => {
                 let Kind::Value(v) = i.a.kind() else { return Err("a constant vector") };
-                let off = self.home[v as usize] as i64 + 8 * i.aux as i64;
-                self.load_at(Asz::X, X9, SP, off);
-                self.put_int(n, t, X9);
+                let home = self.home[v as usize];
+                let dst = self.destination(n, X9);
+                if let Some(src) = register(home) {
+                    self.asm.word(0x4e083c00 | (i.aux as u32) << 20 | (src as u32) << 5 | dst as u32);
+                } else {
+                    self.load_at(Asz::X, dst, SP, home as i64 + 8 * i.aux as i64);
+                }
+                self.put_int(n, t, dst);
             }
             Op::Splat => {
                 let lane = i.from();
@@ -1492,8 +1531,9 @@ impl Compiler {
                 let ord = i.aux & Bits::ORDER;
                 let (base, off) = self.address(b, u, &i);
                 if t == Ty::V128 {
-                    self.load_fp_at(4, 0, base, off);
-                    self.put_float(n, t, 0);
+                    let fp = self.destination(n, 0);
+                    self.load_fp_at(4, fp, base, off);
+                    self.put_float(n, t, fp);
                 } else {
                     let dst = self.destination(n, X11);
                     let size = mem_size(t);
@@ -1510,8 +1550,10 @@ impl Compiler {
                 let ord = i.aux & Bits::ORDER;
                 let (base, off) = self.address(b, u, &i);
                 if t == Ty::V128 {
-                    self.get_float(b, u, i.b, t, 0);
-                    self.store_fp_at(4, 0, base, off);
+                    let Kind::Value(v) = i.b.kind() else { return Err("a constant vector") };
+                    let fp = self.destination(v, 0);
+                    self.vector_input(i.b, fp)?;
+                    self.store_fp_at(4, fp, base, off);
                 } else {
                     let src = if i.b == Ref::int(0).unwrap() { 31 } else { self.source(b, u, i.b, X10) };
                     let size = mem_size(t);
@@ -1713,7 +1755,12 @@ impl Compiler {
 
     fn vector_input(&mut self, r: Ref, fp: u8) -> Result<(), Refusal> {
         let Kind::Value(v) = r.kind() else { return Err("a non-register vector") };
-        self.load_fp_at(4, fp, SP, self.home[v as usize] as i64);
+        let home = self.home[v as usize];
+        if let Some(src) = register(home) {
+            self.asm.mov_vector(fp, src);
+        } else {
+            self.load_fp_at(4, fp, SP, home as i64);
+        }
         Ok(())
     }
 

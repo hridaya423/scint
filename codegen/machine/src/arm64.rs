@@ -628,6 +628,11 @@ impl Asm {
     pub fn fcvt_s_d(&mut self, sd: u8, dn: u8) {
         self.word(0x1E62_4000 | ((dn as u32) << 5) | sd as u32);
     }
+    pub fn mov_vector(&mut self, dst: u8, src: u8) {
+        if dst != src {
+            self.word(0x4ea01c00 | (src as u32) << 16 | (src as u32) << 5 | dst as u32);
+        }
+    }
     pub fn fmov_w_s(&mut self, wd: u8, sn: u8) {
         self.word(0x1E26_0000 | ((sn as u32) << 5) | wd as u32);
     }
