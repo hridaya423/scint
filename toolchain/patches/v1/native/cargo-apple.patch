@@ -78,6 +78,74 @@ index 77ec6c4..9a9d790 100644
              && self.headstart_enabled()
              // Optimized units keep the ordinary order unless early starts are asked for.
              && (unit.profile.opt_level == "0"
+diff --git a/src/compiler/job_queue/mod.rs b/src/compiler/job_queue/mod.rs
+index 2351e2d..c057656 100644
+--- a/src/compiler/job_queue/mod.rs
++++ b/src/compiler/job_queue/mod.rs
+@@ -553,20 +553,26 @@ fn expected_times(
+ ) -> (HashMap<Unit, ExpectedTime>, bool) {
+     let folders: HashSet<&Path> = units.iter().filter_map(owned_folder).collect();
+     let folder_kb = rust_source_kb(&Vec::from_iter(folders));
+-    let runs_native_build = |unit: &Unit| {
+-        unit.pkg.manifest().summary().links().is_some()
+-            && build_runner
+-                .unit_deps(unit)
+-                .iter()
+-                .filter(|dep| {
+-                    dep.unit.target.is_custom_build() && !dep.unit.mode.is_run_custom_build()
+-                })
+-                .any(|dep| {
+-                    build_runner
+-                        .unit_deps(&dep.unit)
+-                        .iter()
+-                        .any(|dep| dep.unit.target.is_lib())
+-                })
++    let script_ms = |unit: &Unit| {
++        // The first launch of a newly linked script on macOS took about
++        // 140 ms. A script compiling native code can take much longer.
++        let linked = unit.pkg.manifest().summary().links().is_some();
++        for dep in build_runner.unit_deps(unit) {
++            if dep.unit.target.is_custom_build() && !dep.unit.mode.is_run_custom_build() {
++                for tool in build_runner.unit_deps(&dep.unit) {
++                    if !tool.unit.target.is_lib() {
++                        continue;
++                    }
++                    if linked {
++                        return 4000;
++                    }
++                    if matches!(tool.unit.pkg.name().as_str(), "cc" | "cmake" | "bindgen") {
++                        return 1200;
++                    }
++                }
++            }
++        }
++        150
+     };
+     let mut generated = false;
+     let mut time = |unit: &Unit| {
+@@ -576,7 +582,7 @@ fn expected_times(
+             queued: all,
+         };
+         if unit.mode.is_run_custom_build() {
+-            return same(if runs_native_build(unit) { 4000 } else { 10 });
++            return same(script_ms(unit));
+         }
+         if unit.target.is_custom_build() {
+             return same(120);
+@@ -925,11 +931,10 @@ impl<'gctx> JobQueue<'gctx> {
+         build_runner: &mut BuildRunner<'_, '_>,
+         exec: &Arc<dyn Executor>,
+     ) -> CargoResult<()> {
+-        // Units that are checked or documented are quick and their times hard to judge. With no
+-        // more units than jobs, the order hardly matters.
++        // Checks also run build scripts and compile procedural macros on the host.
+         let jobs = build_runner.bcx.jobs() as usize;
+         exec.plan((self.dirty.iter()).filter(|unit| !unit.mode.is_run_custom_build()).count());
+-        let builds = |unit: &Unit| !unit.mode.is_check() && !unit.mode.is_doc();
++        let builds = |unit: &Unit| !unit.mode.is_doc();
+         let (times, generated) = if self.dirty.len() > jobs {
+             expected_times(build_runner, &self.dirty)
+         } else {
 diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
 index 9dbef06..d543417 100644
 --- a/src/compiler/mod.rs
