@@ -18,7 +18,7 @@ index 77ec6c4..361d977 100644
                      .extend(provenance.compiler_search_directories.iter().cloned());
 @@ -2405,8 +2405,10 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
      }
- 
+
      pub(super) fn identity_source(&self, unit: &Unit) -> Option<String> {
 -        if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
 -            || !matches!(unit.target.kind(), crate::workspace::TargetKind::Lib(kinds)
@@ -54,7 +54,7 @@ index 9dbef06..d543417 100644
 +    )) && gctx.get_env_os("CARGO_INCREMENTAL").is_none_or(|value| value != "0")
          && gctx.build_config().is_ok_and(|build| build.incremental != Some(false))
  }
- 
+
 @@ -2061,8 +2063,12 @@ fn rustc(
      let keeps_state = shows_warnings && unit.profile.incremental;
      let frontend_requested = bcx.gctx.get_env("SCINT_FRONTEND_THREADS").is_ok();
@@ -120,6 +120,102 @@ index 3529da7..779ebdf 100644
      let Ok(stat) = fs::read_to_string("/proc/stat") else {
          return true;
      };
+diff --git a/src/context/mod.rs b/src/context/mod.rs
+index dad4409..b34f4c6 100644
+--- a/src/context/mod.rs
++++ b/src/context/mod.rs
+@@ -2051,9 +2051,6 @@ impl GlobalContext {
+                 // use hard links to a single binary. If rustup ever changes
+                 // that setup, then I think the worst consequence is that this
+                 // optimization will not work, and it will take the slow path.
+-                if tool_meta.len() != rustup_meta.len() {
+-                    return None;
+-                }
+                 // Try to find the tool in rustup's toolchain directory.
+                 let tool_exe = Path::new(tool_str).with_extension(env::consts::EXE_EXTENSION);
+                 let toolchain_exe = home::rustup_home()
+@@ -2062,11 +2059,62 @@ impl GlobalContext {
+                     .join(&toolchain)
+                     .join("bin")
+                     .join(&tool_exe);
++                if tool_meta.len() != rustup_meta.len() {
++                    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
++                    return None;
++                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++                    {
++                        let cargo = toolchain_exe.with_file_name("cargo");
++                        let build = self.build_config().ok()?;
++                        if self.maybe_get_tool("rustc_wrapper", &build.rustc_wrapper).is_some()
++                            || self.maybe_get_tool("rustc_workspace_wrapper", &build.rustc_workspace_wrapper).is_some()
++                            || !same_file::is_same_file(env::current_exe().ok()?, cargo).ok()?
++                            || !self.brew_proxy(&tool_resolved, &rustup_resolved, tool_str)?
++                        {
++                            return None;
++                        }
++                    }
++                }
+                 toolchain_exe.exists().then_some(toolchain_exe)
+             })
+             .unwrap_or_else(|| PathBuf::from(tool_str))
+     }
+
++    // Homebrew wraps the real rustup links in scripts with the name of the
++    // executable embedded. Require the exact scripts, inherited settings and
++    // matching hardlinks behind them. Never treat a custom shim as rustup.
++    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++    fn brew_proxy(&self, tool: &Path, rustup: &Path, name: &str) -> Option<bool> {
++        let rustup = rustup.canonicalize().ok()?;
++        let bin = rustup.parent()?;
++        let tools = bin.parent()?.join("libexec/bin");
++        let settings = self.get_env_os("RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS")?.to_str()?;
++        let dir = tools.to_str()?;
++        if !settings.starts_with('/')
++            || [settings, dir].iter().any(|s| {
++                !s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-._+".contains(&c))
++            })
++            || ["RUSTUP_FORCE_ARG0", "BASH_ENV", "SHELLOPTS"].iter().any(|k| self.get_env_os(k).is_some())
++            || tool.canonicalize().ok()? != bin.join(name)
++            || !same_file::is_same_file(tools.join(name), tools.join("rustup")).ok()?
++        {
++            return None;
++        }
++        for cmd in [name, "rustup"] {
++            let script = format!(
++                "#!/bin/bash\nRUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS=\"{settings}\" exec \"{dir}/{cmd}\"  \"$@\"\n"
++            );
++            let path = bin.join(cmd);
++            let stat = path.symlink_metadata().ok()?;
++            if !stat.is_file() || stat.len() != script.len() as u64
++                || std::fs::read(path).ok()? != script.as_bytes()
++            {
++                return None;
++            }
++        }
++        Some(true)
++    }
++
+     /// Whether `RUSTUP_TOOLCHAIN` is the folder this Cargo runs from, with no program
+     /// around the compiler that would notice the compiler's path.
+     fn toolchain_folder_is_ours(&self) -> bool {
+@@ -2114,6 +2162,18 @@ impl GlobalContext {
+             && self
+                 .maybe_get_tool(name.to_str().unwrap(), config)
+                 .is_none();
++        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++        if self.get_env_os("RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS").is_some()
++            && path.is_absolute()
++            && self.maybe_get_tool(name.to_str().unwrap(), config).is_none()
++            && home::rustup_home().is_ok_and(|dir| {
++                path == dir.join("toolchains").join(toolchain).join("bin").join(name)
++            })
++            && paths::resolve_executable(name).ok().zip(paths::resolve_executable(Path::new("rustup")).ok())
++                .and_then(|(tool, up)| self.brew_proxy(&tool, &up, name.to_str()?)) == Some(true)
++        {
++            return name;
++        }
+         if by_folder { name } else { path }
+     }
+
 diff --git a/src/util/rustc.rs b/src/util/rustc.rs
 index fbaca9d..14448b7 100644
 --- a/src/util/rustc.rs
@@ -127,7 +223,7 @@ index fbaca9d..14448b7 100644
 @@ -255,7 +255,7 @@ impl Rustc {
          })
      }
- 
+
 -    const DEFAULT_PROBE_FLAGS: [&str; 8] = [
 +    const DEFAULT_PROBE_FLAGS: [&str; 10] = [
          "--scint=ohm-check-relink-inputs",
@@ -140,5 +236,5 @@ index fbaca9d..14448b7 100644
 +        "--scint=macro-receipt",
 +        "--scint=identity-crate-v1",
      ];
- 
+
      #[cfg(target_os = "linux")]

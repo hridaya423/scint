@@ -1,12 +1,13 @@
 """Build and check a proc macro on Apple Silicon, including untracked inputs."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
-def test(toolchain, root, *, verbose=False, explicit=False):
+def test(toolchain, root, launcher=None, *, custom=False):
     home = root / "rustup"
     registry = home / "toolchains"
     registry.mkdir(parents=True)
@@ -14,8 +15,8 @@ def test(toolchain, root, *, verbose=False, explicit=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RUST", "CARGO", "SCINT"))}
     env.update(RUSTUP_HOME=str(home), CARGO_HOME=str(root / ".cargo"), HOME=str(root),
                CARGO_TERM_COLOR="never", CARGO_TARGET_DIR=str(root / "target"))
-    if explicit:
-        env["RUSTC"] = str(toolchain / "bin/rustc")
+    if launcher is not None:
+        env["PATH"] = f"{launcher}{os.pathsep}{env['PATH']}"
     for src in ("src", "pm/src"):
         (root / src).mkdir(parents=True)
     (root / "Cargo.toml").write_text("""[package]
@@ -46,20 +47,20 @@ pub fn keep(_: TokenStream, item: TokenStream) -> TokenStream { item }
 """
 
     def run(command, fail=None, **extra):
-        proc = subprocess.run(["cargo", "+apple-test", command, "--offline", "-j2"] + (["-v"] if verbose else []), cwd=root,
+        proc = subprocess.run(["cargo", "+apple-test", command, "--offline", "-j2"], cwd=root,
                               env=dict(env, **extra), capture_output=True, text=True)
         if (proc.returncode != (101 if fail else 0)
                 or (fail and fail not in proc.stderr)):
             raise RuntimeError(proc.stderr)
-        if verbose and command == "build":
-            print(proc.stderr)
-            print([p.name for p in (root / "target").rglob("*") if "scint" in p.name])
         return proc.stderr
 
     macro.write_text(identity)
     run("build")
     first = run("check")
-    if "Checking caller " in first:
+    if custom:
+        if not (root / "observed").is_file():
+            raise RuntimeError("Scint bypassed the custom rustc launcher")
+    elif "Checking caller " in first:
         raise RuntimeError(f"Compiler-certified identity was rechecked\n{first}")
     macro.write_text(identity.replace("{ item }", '''{
     if std::env::var_os("READ_AT_EXPANSION").is_some() {
@@ -78,6 +79,37 @@ pub fn keep(_: TokenStream, item: TokenStream) -> TokenStream { item }
     print("Identity reuse, dynamic environment and source invalidation passed")
 
 
+def wrapped(toolchain, root):
+    rustup = Path(shutil.which("rustup")).resolve()
+    real = rustup.parent.parent / "libexec/bin/rustup"
+    if real.is_file():
+        rustup = real
+    bin_dir = root / "bin"
+    actual = root / "libexec/bin"
+    bin_dir.mkdir()
+    actual.mkdir(parents=True)
+    shutil.copy2(rustup, actual / "rustup")
+    for name in ("rustup", "rustc", "rustdoc", "cargo"):
+        if name != "rustup":
+            (actual / name).symlink_to("rustup")
+        script = bin_dir / name
+        script.write_text(
+            "#!/bin/bash\n"
+            f'RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS="{root}/settings.toml" exec "{actual}/{name}"  "$@"\n'
+        )
+        script.chmod(0o755)
+    test(toolchain, root / "brew", bin_dir)
+    compiler = bin_dir / "rustc"
+    compiler.write_text(compiler.read_text().replace(
+        "#!/bin/bash\n",
+        '#!/bin/bash\nif [[ " $* " == *" --crate-name caller "* ]]; then touch "$HOME/observed"; fi\n',
+    ))
+    test(toolchain, root / "custom", bin_dir, custom=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
-        test(Path(sys.argv[1]).resolve(), Path(work))
+        target = Path(sys.argv[1]).resolve()
+        root = Path(work).resolve()
+        test(target, root / "system")
+        wrapped(target, root)
