@@ -1250,6 +1250,43 @@ impl Compiler {
         (mask.is_power_of_two() && bit < bytes(and.ty) * 8).then_some((and.a, bit))
     }
 
+    fn integer_compare(&mut self, b: &Body, u: &Unit, i: &Inst) -> Ac {
+        let t = i.ty;
+        let cond = Cond::ALL[i.aux as usize];
+        let narrow = matches!(t, Ty::I8 | Ty::I16);
+        if narrow && matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
+            self.get_signed(b, u, i.a, t, X9);
+            self.get_signed(b, u, i.b, t, X10);
+            self.asm.cmp_reg(X9, X10, false);
+            return int_cond(cond);
+        }
+        let lhs = if narrow { self.unsigned(b, u, i.a, t, X9) } else { self.source(b, u, i.a, X9) };
+        let wide = is64(t);
+        if let Some(value) = Self::bits(b, i.b) {
+            let bound = match t {
+                Ty::I8 => value as u8 as u64,
+                Ty::I16 => value as u16 as u64,
+                Ty::I32 => value as u32 as u64,
+                _ => value,
+            };
+            if bound < 4096 {
+                self.asm.subs_imm(31, lhs, bound as u32, wide);
+                return int_cond(cond);
+            }
+            // Unsigned x < 2^k iff every bit above the low k bits is zero.
+            if matches!(cond, Cond::ULt | Cond::UGe | Cond::ULe | Cond::UGt) {
+                let limit = bound.wrapping_add(u64::from(matches!(cond, Cond::ULe | Cond::UGt)));
+                if limit.is_power_of_two() && let Some(mask) = Asm::bitmask(!(limit - 1), wide) {
+                    self.asm.tst_mask(lhs, mask, wide);
+                    return if matches!(cond, Cond::ULt | Cond::ULe) { Ac::Eq } else { Ac::Ne };
+                }
+            }
+        }
+        let rhs = if narrow { self.unsigned(b, u, i.b, t, X10) } else { self.source(b, u, i.b, X10) };
+        self.asm.cmp_reg(lhs, rhs, wide);
+        int_cond(cond)
+    }
+
     fn zero_test(i: &Inst) -> bool {
         matches!(Cond::ALL[i.aux as usize], Cond::Eq | Cond::Ne)
             && matches!(i.b.kind(), Kind::Int(0))
@@ -1260,7 +1297,7 @@ impl Compiler {
             let i = &b.insts[n as usize - 1];
             let cond = Cond::ALL[i.aux as usize];
             if !Self::zero_test(i) {
-                let test = int_cond(cond);
+                let test = self.integer_compare(b, u, i);
                 self.asm.b_cond(if yes { test } else { test.invert() }, target);
                 return;
             }
@@ -1699,39 +1736,12 @@ impl Compiler {
                 self.fcmp_cond(cond, X9);
                 self.put_int(n, Ty::I8, X9);
             }
+            Op::Cmp if self.uses_flags(b, n) => {}
             Op::Cmp => {
-                let cond = Cond::ALL[i.aux as usize];
-                let flags = self.uses_flags(b, n);
-                if flags && b.insts[n as usize + 1].op == Op::Branch && Self::zero_test(&i) {
-                    return Ok(());
-                }
-                let narrow = matches!(t, Ty::I8 | Ty::I16);
-                if narrow && matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
-                    self.get_signed(b, u, i.a, t, X9);
-                    self.get_signed(b, u, i.b, t, X10);
-                    self.asm.cmp_reg(X9, X10, false);
-                } else {
-                    let lhs = if narrow { self.unsigned(b, u, i.a, t, X9) }
-                              else { self.source(b, u, i.a, X9) };
-                    let immediate = match i.b.kind() {
-                        Kind::Int(k) if t == Ty::I8 => k as u8 as u32,
-                        Kind::Int(k) if t == Ty::I16 => k as u16 as u32,
-                        Kind::Int(k) => k as u32,
-                        _ => u32::MAX,
-                    };
-                    if immediate < 4096 {
-                        self.asm.subs_imm(31, lhs, immediate, w64);
-                    } else {
-                        let rhs = if narrow { self.unsigned(b, u, i.b, t, X10) }
-                                  else { self.source(b, u, i.b, X10) };
-                        self.asm.cmp_reg(lhs, rhs, w64);
-                    }
-                }
-                if !flags {
-                    let dst = self.destination(n, X9);
-                    self.asm.cset(dst, int_cond(cond), false);
-                    self.put_raw(n, dst);
-                }
+                let cond = self.integer_compare(b, u, &i);
+                let dst = self.destination(n, X9);
+                self.asm.cset(dst, cond, false);
+                self.put_raw(n, dst);
             }
             Op::Select if t == Ty::V128 => {
                 let (Kind::Value(bv), Kind::Value(cv)) = (i.b.kind(), c.kind()) else {
@@ -1749,16 +1759,16 @@ impl Compiler {
                 self.store_at(Asz::X, X13, SP, no + 8);
             }
             Op::Select => {
-                // Loading either arm preserves NZCV from an adjacent comparison.
-                let x = if matches!(i.b.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, i.b, X9) };
-                let y = if matches!(c.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, c, X10) };
                 let cond = if n > 0 && self.uses_flags(b, n - 1) {
-                    int_cond(Cond::ALL[b.insts[n as usize - 1].aux as usize])
+                    self.integer_compare(b, u, &b.insts[n as usize - 1])
                 } else {
                     let condition = self.unsigned(b, u, i.a, Ty::I8, X11);
                     self.asm.subs_imm(31, condition, 0, false);
                     Ac::Ne
                 };
+                // Loading either arm preserves NZCV from the comparison.
+                let x = if matches!(i.b.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, i.b, X9) };
+                let y = if matches!(c.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, c, X10) };
                 let dst = self.destination(n, X9);
                 self.asm.csel(dst, x, y, cond, matches!(t, Ty::I64 | Ty::Ptr | Ty::F64));
                 if matches!(t, Ty::I8 | Ty::I16) {

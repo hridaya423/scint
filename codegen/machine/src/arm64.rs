@@ -389,6 +389,9 @@ impl Asm {
     pub fn and_mask(&mut self, rd: u8, rn: u8, mask: u32, is64: bool) {
         self.logical_mask(0x1200_0000, rd, rn, mask, is64);
     }
+    pub(crate) fn tst_mask(&mut self, rn: u8, mask: u32, is64: bool) {
+        self.word((is64 as u32) << 31 | 0x7200_001f | mask | (rn as u32) << 5);
+    }
     pub fn orr_mask(&mut self, rd: u8, rn: u8, mask: u32, is64: bool) {
         self.logical_mask(0x3200_0000, rd, rn, mask, is64);
     }

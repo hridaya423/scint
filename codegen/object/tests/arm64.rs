@@ -1538,6 +1538,30 @@ fn control_flow_and_symbols() {
     }
     checks.push_str("if (t_signed_min(-9,3) != -9 || t_signed_min(7,-4) != -4 || t_nonzero(0,9) != 9 || t_nonzero(-6,4) != -6) return 1;\n");
 
+    for (tag, cond, less, inclusive) in [
+        ("lt", form::Cond::ULt, true, false), ("ge", form::Cond::UGe, false, false),
+        ("le", form::Cond::ULe, true, true), ("gt", form::Cond::UGt, false, true),
+    ] {
+        for (width, ty, k) in [(32, Ty::I32, 27), (64, Ty::I64, 63)] {
+            let name = format!("t_bound_{tag}{width}");
+            let (mut b, ps) = start(&[arg(ty)], &[arg(Ty::I64)]);
+            let bound = b.int(((1u64 << k) - u64::from(inclusive)) as i64);
+            let pred = inst(&mut b, Op::Cmp, ty, cond as u16, ps[0], bound, 0);
+            let r = inst(&mut b, Op::Select, Ty::I64, 0, pred, Ref::int(17).unwrap(), Ref::int(23).unwrap().0);
+            ret_one(&mut b, r);
+            form::verify::verify_final(&b).unwrap();
+            let mut c = Compiler::default();
+            c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+            assert!(c.asm.code.chunks_exact(4).any(|ins| {
+                u32::from_le_bytes(ins.try_into().unwrap()) & 0x7f80_001f == 0x7200_001f
+            }), "missing TST in {name}");
+            add_fn(&mut m, &mut key, &name, &b);
+            decls.push_str(&format!("extern int64_t {name}(uint{width}_t);\n"));
+            let (lo, hi) = if less { (17, 23) } else { (23, 17) };
+            checks.push_str(&format!("if ({name}((1ull << {k}) - 1) != {lo} || {name}(1ull << {k}) != {hi}) return 1;\n"));
+        }
+    }
+
     for (bit, equal, far) in [(0, false, false), (31, true, false), (63, false, false), (3, false, true)] {
         let name = format!("t_bit_{bit}");
         let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
