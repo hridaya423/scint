@@ -328,6 +328,7 @@ impl Compiler {
                     self.indexed_memory(b, u, q.start, n, offset, i);
                 } else if matches!(i.op, Op::ZExt | Op::SExt) && i.ty == Ty::I64
                     && n + 1 < q.end && self.uses[n as usize] == 1
+                    && b.place.get(n as usize) == b.place.get(n as usize + 1)
                     && self.extended_arithmetic(b, u, n, i)
                 {
                     instructions.next();

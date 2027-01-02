@@ -3083,6 +3083,7 @@ fn add_and_sub_extend_the_operand_in_place() {
                 let ext = if signed { Op::SExt } else { Op::ZExt };
                 let wide = inst(&mut b, ext, Ty::I64, 0, lo, Ref::NONE, ty_index(narrow));
                 let (x, y) = if reverse { (wide, ps[0]) } else { (ps[0], wide) };
+                let sum_index = b.insts.len();
                 let sum = inst(&mut b, op, Ty::I64, 0, x, y, 0);
                 ret_one(&mut b, sum);
                 form::verify::verify_final(&b).unwrap();
@@ -3094,6 +3095,9 @@ fn add_and_sub_extend_the_operand_in_place() {
                 assert_eq!(fused, op == Op::Add || !reverse, "expected extended arithmetic");
                 let name = format!("fold_ext_{key}");
                 add_fn(&mut m, &mut key, &name, &b);
+                b.place[sum_index] = 42;
+                c.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+                assert!(c.lines.iter().any(|&(_, p)| p == 42), "lost the arithmetic source line");
                 declarations += &format!("extern uint64_t {name}(uint64_t,uint64_t);\n");
                 let cast = format!("{}int{}_t", if signed { "" } else { "u" }, narrow.bytes() * 8);
                 let value = format!("(uint64_t)({cast})y");

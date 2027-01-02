@@ -334,6 +334,7 @@ impl Asm {
         self.addsub_reg(false, false, rd, rn, rm, shift, is64);
     }
     pub fn addsub_extended(&mut self, rd: u8, rn: u8, rm: u8, sub: bool, signed: bool, size: u32) {
+        debug_assert!(rd < 31 && rn < 31); // Register 31 names SP here.
         debug_assert!(matches!(size, 1 | 2 | 4));
         let option = (signed as u32) << 2 | size.trailing_zeros();
         self.word(0x8b20_0000 | (sub as u32) << 30 | (rm as u32) << 16
