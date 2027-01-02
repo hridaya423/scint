@@ -1346,8 +1346,8 @@ fn check_memory_atomics(flags: u8) {
         checks.push_str(&format!("{{ uint8_t src[64], dst[64]; for (int i=0;i<64;i++) {{ src[i]=(uint8_t)(i*7+3); dst[i]=0; }} {name}(dst, src); for (int i=0;i<16;i++) if (dst[32+i]!=src[16+i]) {{ printf(\"FAIL {name}\\n\"); return 1; }} }}\n"));
     }
 
-    // Copy: constant inline lengths up to 64, dynamic and overlapping lengths through the library.
-    for k in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64] {
+    // The largest eight-register copy includes a partial last pair at 120 bytes.
+    for k in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 72, 80, 88, 96, 104, 112, 120, 128] {
         let name = format!("t_copy_{k}");
         let mut b = Body::default();
         b.add_sig(Conv::C, 0, &[arg(Ty::Ptr), arg(Ty::Ptr)], &[]);
@@ -1360,6 +1360,10 @@ fn check_memory_atomics(flags: u8) {
         inst(&mut b, Op::Return, Ty::None, 0, Ref::NONE, Ref::NONE, l);
         b.end();
         form::verify::verify_final(&b).unwrap();
+        let mut compiler = Compiler::default();
+        compiler.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+        let has_call = compiler.asm.code.chunks_exact(4).any(|w| u32::from_le_bytes(w.try_into().unwrap()) >> 26 == 0b100101);
+        assert!(!has_call, "{k}-byte copy unexpectedly called the library");
         define(&mut m, &name, &b);
         decls.push_str(&format!("extern void {name}(void *, const void *);\n"));
         checks.push_str(&format!("{{ uint8_t src[128], dst[128]; for (int i=0;i<128;i++) {{ src[i]=(uint8_t)(i*3+1); dst[i]=0xee; }} {name}(dst, src); for (int i=0;i<128;i++) if (dst[i] != (i < {k} ? src[i] : 0xee)) {{ printf(\"FAIL {name} at %d\\n\", i); return 1; }} }}\n"));
@@ -1373,6 +1377,13 @@ fn check_memory_atomics(flags: u8) {
         inst(&mut b, Op::Return, Ty::None, 0, Ref::NONE, Ref::NONE, l);
         b.end();
         form::verify::verify_final(&b).unwrap();
+        let mut compiler = Compiler::default();
+        compiler.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+        // The parameters are already in the three memcpy argument registers.
+        for w in compiler.asm.code.chunks_exact(4) {
+            let word = u32::from_le_bytes(w.try_into().unwrap());
+            assert!(!matches!(word, 0x91000120 | 0x91000141 | 0x91000162), "redundant memory argument shuffle");
+        }
         define(&mut m, name, &b);
         decls.push_str(&format!("extern void {name}(void *, const void *, int64_t);\n"));
         checks.push_str(&format!("{{ uint8_t src[256], dst[256]; for (int i=0;i<256;i++) {{ src[i]=(uint8_t)(i*5+2); dst[i]=0; }} {name}(dst, src, 130); for (int i=0;i<256;i++) if (dst[i] != (i < 130 ? src[i] : 0)) {{ printf(\"FAIL {name}\\n\"); return 1; }} }}\n"));
@@ -1400,6 +1411,28 @@ fn check_memory_atomics(flags: u8) {
         decls.push_str(&format!("extern void {name}(void *, uint8_t, int64_t);\n"));
         checks.push_str(&format!("{{ uint8_t buf[160]; for (int i=0;i<160;i++) buf[i]=0; {name}(buf + 3, 0x5a, 100); for (int i=0;i<160;i++) {{ uint8_t want = (i>=3 && i<103) ? 0x5a : 0; if (buf[i]!=want) {{ printf(\"FAIL {name} at %d\\n\", i); return 1; }} }} {name}(buf, 0xff, 0); if (buf[0]!=0) {{ printf(\"FAIL {name} zero\\n\"); return 1; }} }}\n"));
     }
+
+    for (op, name, ty) in [(Op::Copy, "t_copy_cycle", Ty::Ptr), (Op::Set, "t_set_cycle", Ty::I8)] {
+        let (mut b, ps) = start(&[arg(ty), arg(Ty::I64), arg(Ty::Ptr)], &[]);
+        inst(&mut b, op, Ty::None, 0, ps[2], ps[0], ps[1].0);
+        let l = b.add_list(&[]);
+        inst(&mut b, Op::Return, Ty::None, 0, Ref::NONE, Ref::NONE, l);
+        b.end();
+        form::verify::verify_final(&b).unwrap();
+        define(&mut m, name, &b);
+    }
+    decls.push_str("extern void t_copy_cycle(const void *, int64_t, void *);\nextern void t_set_cycle(uint8_t, int64_t, void *);\n");
+    checks.push_str(r#"
+        {
+            uint8_t a[97] = {0}, b[97] = {0};
+            t_set_cycle(0xd5, 95, a + 1);
+            t_copy_cycle(a, 96, b);
+            for (int i = 0; i < 97; i++) {
+                uint8_t expected = (i > 0 && i < 96) ? 0xd5 : 0;
+                if (a[i] != expected || b[i] != expected) return 1;
+            }
+        }
+    "#);
 
     // Atomic read-modify-write for every Change, on every integer width.
     for ty in [Ty::I8, Ty::I16, Ty::I32, Ty::I64] {

@@ -31,7 +31,8 @@ fn is64(t: Ty) -> bool {
     matches!(t, Ty::I64 | Ty::Ptr)
 }
 fn small_memory(i: &Inst) -> bool {
-    i.aux & (Bits::VOLATILE | Bits::ORDER) == 0 && matches!(Ref(i.c).kind(), Kind::Int(0..=64))
+    i.aux & (Bits::VOLATILE | Bits::ORDER) == 0
+        && matches!(Ref(i.c).kind(), Kind::Int(n) if (0..=64).contains(&n) || (65..=128).contains(&n) && n % 8 == 0)
 }
 
 fn bytes(t: Ty) -> u32 {
@@ -862,12 +863,12 @@ impl Compiler {
         }
     }
 
-    // A 63-byte move needs at most seven pieces. Keep them in v1..v7
-    // until all the reads have finished, even if the two ranges overlap.
-    // Decompose the tail exactly so no access can cross either end.
+    // Up to 64 bytes take at most seven pieces. Longer word multiples
+    // take up to eight. Keep every piece live until the last load so
+    // overlapping copies never read a byte that was already overwritten.
     fn memory_chunks(&mut self, base: u8, len: u32, load: bool, fill: bool) {
         let mut at = 0;
-        let mut fp = 1;
+        let mut fp = u8::from(fill || len <= 112);
         while len - at >= 32 {
             self.asm.pair_q(load, fp, if fill { fp } else { fp + 1 }, base, at);
             at += 32;
@@ -2034,23 +2035,22 @@ impl Compiler {
                     self.memory_chunks(dst, len as u32, false, fill);
                 }
             }
-            Op::Copy => {
-                self.get(b, u, i.a, X9);
-                self.get(b, u, i.b, X10);
-                self.get(b, u, c, X11);
-                self.asm.add_imm(X0R, X9, 0, true);
-                self.asm.add_imm(X1R, X10, 0, true);
-                self.asm.add_imm(2, X11, 0, true);
-                self.library((i.aux & Bits::OVERLAP != 0) as u32);
-            }
-            Op::Set => {
-                self.get(b, u, i.a, X9);
-                self.get_zero(b, u, i.b, Ty::I8, X10);
-                self.get(b, u, c, X11);
-                self.asm.add_imm(X0R, X9, 0, true);
-                self.asm.add_imm(X1R, X10, 0, true);
-                self.asm.add_imm(2, X11, 0, true);
-                self.library(2);
+            Op::Copy | Op::Set => {
+                // Materialize arguments in ABI order. Only defer a write when
+                // its register still holds an unread argument.
+                let uses = |r: Ref, reg| matches!(r.kind(), Kind::Value(v) if register(self.home[v as usize]) == Some(reg));
+                let dst = if uses(i.b, X0R) || uses(c, X0R) { X9 } else { X0R };
+                let src = if uses(c, X1R) { X10 } else { X1R };
+                self.get(b, u, i.a, dst);
+                if i.op == Op::Set {
+                    self.get_zero(b, u, i.b, Ty::I8, src);
+                } else {
+                    self.get(b, u, i.b, src);
+                }
+                self.get(b, u, c, 2);
+                if dst != X0R { self.asm.mov(X0R, dst, true); }
+                if src != X1R { self.asm.mov(X1R, src, true); }
+                self.library(if i.op == Op::Set { 2 } else { (i.aux & Bits::OVERLAP != 0) as u32 });
             }
             Op::Rmw => self.rmw(b, u, n, &i)?,
             Op::CmpXchg => self.cmpxchg(b, u, n, &i)?,
