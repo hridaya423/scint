@@ -1,7 +1,11 @@
 #!/bin/bash
 # Test a release archive in a private rustup home. Only the download is local.
 set -euo pipefail
-[[ $(uname -sm) == 'Darwin arm64' && $# == 1 ]]
+[[ $(uname -sm) == 'Darwin arm64' && ( $# == 1 || $# == 2 ) ]]
+original=
+if [[ $# == 2 ]]; then
+    original="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+fi
 installer=$(cd "$(dirname "$0")" && pwd)/install-macos.sh
 export ARCHIVE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 stock=$(rustc +1.100.0 --print sysroot)
@@ -31,17 +35,40 @@ esac
 CURL
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
-ln -s "$stock" "$link"
-if sh "$installer" >"$tmp/other" 2>&1; then exit 1; fi
-grep -q 'Another toolchain' "$tmp/other"
-test "$link" -ef "$stock"
-unlink "$link"
-if DOWNLOAD=corrupt sh "$installer" >"$tmp/damaged" 2>&1; then exit 1; fi
-grep -q 'Archive checksum mismatch' "$tmp/damaged"
-test ! -L "$link"
+reject() {
+    if sh "$installer" >"$tmp/log" 2>&1; then exit 1; fi
+    grep -Fq "$1" "$tmp/log" || { cat "$tmp/log"; exit 1; }
+    test "$link" -ef "$2"
+}
+rustup toolchain link "$name" "$stock"
+reject "Another toolchain" "$stock"
+rustup toolchain uninstall "$name"
+
+if [[ -n "$original" ]]; then
+    old="$XDG_DATA_HOME/scint/0.1.0-aarch64-apple-darwin-2f211a9a"
+    printf '%s  %s\n' 52a29e5aad0a7a11c09fe3fb7664504f2db437c3ab1aad7a81fad82ade67d5ee "$original" | shasum -a 256 -s -c -
+    mkdir -p "$old"
+    tar -xzf "$original" -C "$old" --strip-components=1
+    rustup toolchain link "$name" "$old/toolchain"
+    mv "$old/FILES.sha256" "$old/saved"
+    printf 'unmanaged\n' >"$old/FILES.sha256"
+    reject "Another toolchain" "$old/toolchain"
+    mv "$old/saved" "$old/FILES.sha256"
+    DOWNLOAD=corrupt reject "Archive checksum mismatch" "$old/toolchain"
+else
+    if DOWNLOAD=corrupt sh "$installer" >"$tmp/damaged" 2>&1; then exit 1; fi
+    grep -q 'Archive checksum mismatch' "$tmp/damaged"
+    test ! -L "$link"
+fi
+
 sh <"$installer"
+current=$(readlink "$link")
+if [[ -n "$original" ]]; then
+    [[ ! "$link" -ef "$old/toolchain" ]]
+    (cd "$old" && shasum -a 256 -s -c FILES.sha256)
+fi
 DOWNLOAD=offline sh "$installer"
-test -L "$link"
+test "$link" -ef "$current"
 read -r std driver key <"$link/lib/rustlib/aarch64-apple-darwin/scint-native"
 test "$std" = "$driver"
 rustc "+$name" -vV | grep -Fx "commit-hash: $driver"
@@ -85,6 +112,7 @@ sed -i '' '$d;s/n \* 2/n * 3/' src/lib.rs
 cargo "+$name" run --release | grep -Fx "$driver 63"
 rustup toolchain uninstall "$name"
 DOWNLOAD=offline sh "$installer"
+test "$link" -ef "$current"
 printf 'x' >>"$link/lib/rustlib/aarch64-apple-darwin/scint-native"
 if DOWNLOAD=offline sh "$installer" >"$tmp/changed" 2>&1; then exit 1; fi
 grep -q 'Installed files do not match' "$tmp/changed"
