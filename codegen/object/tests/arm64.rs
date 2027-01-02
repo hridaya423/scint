@@ -1559,6 +1559,77 @@ fn sext(x: u64, width: u32) -> i64 {
 }
 
 #[test]
+fn generated_functions_match_the_interpreter() {
+    use form::random::{Rng, runnable};
+    use form::run::{ARGUMENT, End, run};
+    use std::fmt::Write;
+
+    let mut obj = MachO::new();
+    let mut driver = String::from(r#"
+#include <stdio.h>
+#include <stdint.h>
+#include <unwind.h>
+
+// All generated callbacks return normally. An unwind is a test failure.
+_Unwind_Reason_Code rust_eh_personality(int v, _Unwind_Action a, uint64_t c,
+        struct _Unwind_Exception *e, struct _Unwind_Context *ctx) {
+    __builtin_trap();
+}
+
+static void check(uint64_t (*f)(uint64_t, uint8_t *), uint64_t x) {
+    _Alignas(16) uint8_t mem[256];
+    for (int j = 0; j < 256; ++j) mem[j] = (uint8_t)(j + x);
+    uint64_t res = f(x, mem);
+    printf(" %llu ", (unsigned long long)res);
+    for (int j = 0; j < 256; ++j) printf("%02x", (unsigned)mem[j]);
+    putchar('\n');
+}
+"#);
+    for (i, name) in machine::arm64_compile::LIBS.iter().enumerate() {
+        obj.extern_symbol(machine::compile::LIB + i as u32, name, SymKind::Function);
+    }
+    for k in 0..4 {
+        obj.extern_symbol(k, &format!("out{k}"), SymKind::Function);
+        writeln!(driver, r#"uint64_t out{k}(uint64_t x, uint32_t y) {{
+            printf(" {k} %llu %u", (unsigned long long)x, y);
+            return x * 37 + y + {k};
+        }}"#).unwrap();
+    }
+    let mut main = String::from("int main(void) {\n");
+    let mut expected = vec![];
+    for seed in 1..=256u64 {
+        let mut b = Body::default();
+        runnable(&mut Rng(seed * 0x9e37_79b9 + 3), 20 + seed as usize * 7 % 300, &mut b);
+        form::verify::verify_final(&b).unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+        compile_object(&b, &|_| false, seed as u32 + 10, &format!("f{seed}"), &mut obj)
+            .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        writeln!(driver, "extern uint64_t f{seed}(uint64_t, uint8_t *);").unwrap();
+        for x in [0, u64::MAX, seed.wrapping_mul(0xd6e8_feb8_6659_fd93)] {
+            let mut mem: [u8; 256] = std::array::from_fn(|j| (x as u8).wrapping_add(j as u8));
+            let mut line = String::new();
+            let end = run(&b, &[x, ARGUMENT], &mut mem, &mut |k, args| {
+                write!(line, " {k} {} {}", args[0], args[1]).unwrap();
+                Ok([args[0].wrapping_mul(37).wrapping_add(args[1]).wrapping_add(k), 0])
+            }, 1 << 22).unwrap_or_else(|e| panic!("seed {seed} x {x}: {e}"));
+            let End::Returns(out) = end else { panic!("seed {seed}: {end:?}") };
+            write!(line, " {} ", out[0]).unwrap();
+            for byte in mem {
+                write!(line, "{byte:02x}").unwrap();
+            }
+            expected.push((seed, x, line));
+            writeln!(main, "check(f{seed}, {x}ull);").unwrap();
+        }
+    }
+    driver.push_str(&main);
+    driver.push_str("return 0; }\n");
+    let raw = link_run("generated", &obj.finish().unwrap(), &driver, false);
+    assert_eq!(raw.lines().count(), expected.len());
+    for ((seed, x, want), got) in expected.into_iter().zip(raw.lines()) {
+        assert_eq!(want, got, "seed {seed}, input {x}");
+    }
+}
+
+#[test]
 fn control_flow_and_symbols() {
     let mut m = MachO::new();
     let mut key = 10u32;
