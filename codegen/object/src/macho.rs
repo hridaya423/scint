@@ -535,6 +535,7 @@ impl MachO {
                 }
             }
         }
+        let mut debug_data = false;
         if let Some(mut d) = debug {
             let empty = FunctionDebug::default();
             for f in &self.funcs {
@@ -597,11 +598,13 @@ impl MachO {
             }
             for (s, sec) in sections.iter().zip(debug_ids) {
                 for r in &s.rels {
-                    // Debug info addresses are section offsets with a relocation against the
-                    // section symbol, as clang emits; dsymutil maps addresses through the debug
-                    // map and misplaces direct symbol relocations inside DWARF.
+                    // dsymutil maps object addresses through the debug map. Keep the local
+                    // section relocations that clang uses, including for static data.
                     let (symbol, addend) = match defined.get(&r.sym.raw()).copied() {
-                        Some((ref_id, off)) => (o.section_symbol(ref_id), off as i64 + r.add),
+                        Some((ref_id, off)) => {
+                            debug_data |= Some(ref_id) != text_id;
+                            (o.section_symbol(ref_id), off as i64 + r.add)
+                        }
                         None => (resolve(r.sym.raw(), &ids, &mut o, &mut by_name)?, r.add),
                     };
                     o.add_relocation(sec, Relocation { offset: r.at as u64, symbol, addend, flags: Fix::Abs64.flags() }).map_err(|e| e.to_string())?;
@@ -612,8 +615,39 @@ impl MachO {
             let section = o.add_section(b"__DWARF".to_vec(), FORM.as_bytes().to_vec(), object_writer::SectionKind::Debug);
             o.set_section_data(section, self.form, 1);
         }
-        o.write().map_err(|e| e.to_string())
+        let mut bytes = o.write().map_err(|e| e.to_string())?;
+        if debug_data {
+            relocate_debug_data(&mut bytes).map_err(|e| e.to_string())?;
+        }
+        Ok(bytes)
     }
+}
+
+// Mach-O local relocations store an object address. Text starts at zero, but
+// only the finished layout tells us where data (especially zero-fill) starts.
+fn relocate_debug_data(bytes: &mut [u8]) -> Result<(), object_writer::read::Error> {
+    use object_writer::read::{Object, ObjectSection, RelocationTarget, macho::MachOFile64};
+    let file = MachOFile64::<object_writer::LittleEndian>::parse(&*bytes)?;
+    let mut fixes = Vec::new();
+    for section in file.sections() {
+        if section.segment_name()? != Some("__DWARF") {
+            continue;
+        }
+        let Some((base, _)) = section.file_range() else { continue };
+        for (at, r) in section.relocations() {
+            let RelocationTarget::Section(id) = r.target() else { continue };
+            let start = file.section_by_index(id)?.address();
+            if start != 0 {
+                debug_assert_eq!(r.size(), 64);
+                fixes.push(((base + at) as usize, start));
+            }
+        }
+    }
+    for (at, start) in fixes {
+        let slot: &mut [u8; 8] = (&mut bytes[at..at + 8]).try_into().unwrap();
+        *slot = u64::from_le_bytes(*slot).wrapping_add(start).to_le_bytes();
+    }
+    Ok(())
 }
 
 #[derive(Default)]

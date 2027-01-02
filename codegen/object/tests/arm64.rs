@@ -5,6 +5,7 @@ use machine::arm64_compile::{Compiler, Row};
 use machine::compile::Unit;
 use object::macho::{Fix, FunctionDebug, MachO, Reloc, SymKind};
 use object::{Call as OCall, Global, Line, Name, Pad, Place, Reach, Routine, Type, TypeKind, Variable, Within};
+use object_writer::read::{Object, ObjectSection, ObjectSymbol, macho::MachOFile64};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -2423,6 +2424,13 @@ fn debug_info_and_lines() {
         kind: TypeKind::Base { encoding: 5, size: 8 },
     }))];
     let obj = m.finish_with(&types, &[]).unwrap();
+    let file = MachOFile64::<object_writer::LittleEndian>::parse(obj.as_slice()).unwrap();
+    let symbol = file.symbol_by_name("_g_dbg").unwrap();
+    let info = file.section_by_name("__debug_info").unwrap();
+    let target = object_writer::RelocationTarget::Section(symbol.section_index().unwrap());
+    let (at, _) = info.relocations().find(|(_, r)| r.target() == target).unwrap();
+    let bytes = &info.data().unwrap()[at as usize..][..8];
+    assert_eq!(u64::from_le_bytes(bytes.try_into().unwrap()), symbol.address(), "global DWARF address");
     let objp = d.join("dbg.o");
     std::fs::write(&objp, &obj).unwrap();
 
@@ -2623,7 +2631,6 @@ fn compact_unwind_without_exception_table() {
     export(&mut m, 2, "t_frameless", &leaf);
     m.set_form(&[1; 513]);
     let obj = m.finish().unwrap();
-    use object_writer::read::{Object, ObjectSection, ObjectSymbol, macho::MachOFile64};
     let file = MachOFile64::<object_writer::LittleEndian>::parse(obj.as_slice()).unwrap();
     let rows = file.section_by_name("__compact_unwind").unwrap().data().unwrap();
     assert_eq!(rows.len(), 64);
