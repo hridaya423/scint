@@ -227,6 +227,23 @@ impl Op {
     }
     /// Which of a, b and c are operands.
     pub const fn operands(self) -> [bool; 3] {
+        // Matching on every instruction emitted an indirect branch in the ARM64 scanner.
+        const COUNTS: [u8; Op::ALL.len()] = {
+            let mut counts = [0; Op::ALL.len()];
+            let mut k = 0;
+            while k < Op::ALL.len() {
+                let op = Op::ALL[k];
+                let [a, b, c] = op.fields();
+                assert!((!b || a) && (!c || b));
+                counts[op as usize] = a as u8 + b as u8 + c as u8;
+                k += 1;
+            }
+            counts
+        };
+        let n = COUNTS[self as usize];
+        [n >= 1, n >= 2, n >= 3]
+    }
+    const fn fields(self) -> [bool; 3] {
         match self {
             Op::Param | Op::SlotAddr | Op::VaList | Op::Fence | Op::Pause | Op::Live | Op::Dead | Op::Jump | Op::Return | Op::Never | Op::Trap => [false; 3],
             Op::Second | Op::Same | Op::ZExt | Op::SExt | Op::Trunc | Op::Bits | Op::IToF | Op::FToI | Op::FExt | Op::FTrunc | Op::FNeg | Op::Clz | Op::Ctz | Op::Pop | Op::Swap | Op::Sqrt | Op::Half | Op::Splat | Op::Tops | Op::ThreadAddr | Op::Watch => [true, false, false],
