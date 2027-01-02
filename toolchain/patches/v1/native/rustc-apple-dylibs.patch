@@ -22,6 +22,39 @@ index 8ed7e71202..feed471eb1 100644
          println!("cargo:rerun-if-changed=../rustc/mimalloc");
          cc::Build::new()
              .include("../rustc/mimalloc/include")
+diff --git a/compiler/rustc_session/src/filesearch.rs b/compiler/rustc_session/src/filesearch.rs
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -204,7 +204,7 @@
+
+ /// Attempts to find the path to the dynamic library containing a function.
+ ///
+-/// SAFETY: `function` must be a valid pointer to some function.
++/// SAFETY: `function` must point into a loaded image.
+ #[cfg(unix)]
+ pub unsafe fn dll_path(function: *mut std::ffi::c_void) -> Result<PathBuf, String> {
+     use std::ffi::{CStr, OsStr};
+@@ -326,7 +326,19 @@
+     // As such cache this to avoid recomputing if we try to get the sysroot in multiple places.
+     static CURRENT_DLL_PATH: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+     CURRENT_DLL_PATH
+-        .get_or_init(|| unsafe { dll_path(current_dll_path as fn() -> _ as *mut _) })
++        .get_or_init(|| {
++            #[cfg(target_os = "macos")]
++            let addr = {
++                // dyld recognizes the Mach-O header and skips the nearest-symbol scan.
++                unsafe extern "C" {
++                    static __dso_handle: u8;
++                }
++                (&raw const __dso_handle).cast_mut().cast()
++            };
++            #[cfg(not(target_os = "macos"))]
++            let addr = current_dll_path as fn() -> _ as *mut _;
++            unsafe { dll_path(addr) }
++        })
+         .clone()
+ }
+
 diff --git a/src/tools/rustdoc/build.rs b/src/tools/rustdoc/build.rs
 index a3d8829d1c..cc9ca0cc5a 100644
 --- a/src/tools/rustdoc/build.rs
