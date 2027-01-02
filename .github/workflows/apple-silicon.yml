@@ -26,6 +26,10 @@ jobs:
           python3 toolchain/dist-opt/build-backend.py "$root" "$root/bin/cargo" backend --release --native-only
       - name: Exercise register allocation, unwinding and Mach-O on native hardware
         run: cargo +1.100.0 test --manifest-path codegen/object/Cargo.toml --test arm64 -- --test-threads=1
+      - name: Check function folding across call chains
+        run: |
+          export FILL_HASH=$(awk '$1=="codegen"{print $2}' toolchain/patches/v1/TREES)
+          RUSTC_BOOTSTRAP=1 cargo +1.100.0 test --frozen --manifest-path codegen/fill/Cargo.toml --features native-only --test folding
       - name: Verify target settings and generated code
         run: |
           bash scripts/apple/check.sh "$PWD"/backend/libscint_native-*.dylib

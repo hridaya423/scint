@@ -86,6 +86,23 @@ pub fn keep(_: TokenStream, item: TokenStream) -> TokenStream { item }
     (root / "src/main.rs").write_text("pub use pm::keep;\nfn main() {}\n")
     run("build")
     passive = run("check")
+    if ci:
+        compiler = toolchain / "bin/rustc"
+        build_macro = [compiler, "--edition=2021", "--crate-type=proc-macro", "--crate-name=pm",
+                       "--extern", "proc_macro", macro, "-o", "libpm.dylib"]
+        reexport = [compiler, "--edition=2021", "--crate-type=lib", "--emit=metadata",
+                    "src/main.rs", "--extern", "pm=libpm.dylib"]
+        subprocess.run(build_macro, cwd=root, env=env, check=True)
+        subprocess.run(reexport, cwd=root, env=env, check=True)
+        subprocess.run(["/usr/bin/codesign", "--remove-signature", "libpm.dylib"],
+                       cwd=root, env=env, check=True)
+        refused = subprocess.run(reexport, cwd=root, env=env, capture_output=True, text=True)
+        # A rejected dylib is reported as a missing crate when the loader probes its metadata.
+        missing = "error[E0463]" in refused.stderr and "`pm`" in refused.stderr
+        if refused.returncode != 1 or not (missing or "libpm.dylib" in refused.stderr):
+            raise RuntimeError(f"Expected a load error for the unsigned re-export\n{refused.stderr}")
+        subprocess.run(["/usr/bin/codesign", "--sign", "-", "libpm.dylib"], cwd=root, env=env, check=True)
+        subprocess.run(reexport, cwd=root, env=env, check=True)
     macro.write_text(macro.read_text() + """
 #[used]
 #[link_section = "__DATA,__mod_init_func"]
@@ -96,6 +113,11 @@ extern "C" fn observe() {
     }
 }
 """)
+    if ci:
+        marker = root / "producer"
+        subprocess.run(build_macro, cwd=root, env=dict(env, PM_MARKER=str(marker)), check=True)
+        if marker.exists():
+            raise RuntimeError("Building the proc macro ran its initializer")
     run("build")
     witness = root / "witness"
     active = run("check", PM_MARKER=str(witness))
