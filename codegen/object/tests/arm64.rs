@@ -3180,3 +3180,40 @@ int main(void) {
 }
 "#, false);
 }
+
+#[test]
+fn disconnected_use_cannot_clobber_an_indirect_call() {
+    let mut m = MachO::new();
+    for (k, name) in ["passed", "kept"].into_iter().enumerate() {
+        let (mut b, ps) = start(&[arg(Ty::Ptr); 2], &[arg(Ty::I64)]);
+        let loaded = inst(&mut b, Op::Load, Ty::I32, 0, ps[0], Ref::NONE, 0);
+        let wide = |b: &mut Body| inst(b, Op::ZExt, Ty::I64, 0, loaded, Ref::NONE, Ty::I32 as u32);
+        let input = if k == 0 { wide(&mut b) } else { Ref::int(0).unwrap() };
+        let sig = add_func(&mut b, &[Ty::I64], &[Ty::I64]);
+        let args = b.add_list(&[input.0]);
+        let result = inst(&mut b, Op::Call, Ty::I64, 0, ps[1], sig, args);
+        let answer = if k == 0 { result } else { wide(&mut b) };
+        ret_one(&mut b, answer);
+        b.begin(false, false);
+        let unused = wide(&mut b);
+        ret_one(&mut b, unused);
+        form::verify::verify_final(&b).unwrap();
+        compile_object(&b, &|_| false, k as u32, name, &mut m).unwrap();
+    }
+    link_run("disconnected", &m.finish().unwrap(), r#"
+#include <stdint.h>
+#include <stdio.h>
+typedef uint64_t (*fn)(uint64_t);
+extern uint64_t passed(const uint32_t *, fn), kept(const uint32_t *, fn);
+static uint64_t clobber(uint64_t x) {
+    __asm__ volatile("mov x15,#42" ::: "x15");
+    return x;
+}
+int main(void) {
+    uint32_t x = 0xfedcba98u;
+    uint64_t a = passed(&x, clobber), b = kept(&x, clobber);
+    printf("passed=%llx kept=%llx expected=%x\n", a, b, x);
+    return (a != x) + 2 * (b != x);
+}
+"#, false);
+}

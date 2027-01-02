@@ -121,6 +121,7 @@ impl Colors {
             self.stack.clear();
             self.live.clear();
             self.consumers.push(v as usize, &mut self.stack);
+            let mut reaches_def = false;
             while let Some(block) = self.stack.pop() {
                 if budget == 0 {
                     return saved;
@@ -142,9 +143,16 @@ impl Colors {
                     break;
                 }
                 let q = b.blocks[k];
-                if !(q.start..q.end).contains(&v) {
+                if (q.start..q.end).contains(&v) {
+                    reaches_def = true;
+                } else {
                     self.predecessors.push(k, &mut self.stack);
                 }
+            }
+            // An unreachable use may have no path back to the definition.
+            // Its register would then be unreserved in the defining block.
+            if !reaches_def {
+                continue;
             }
             if free != 0 && vector {
                 let index = free.trailing_zeros();
