@@ -42,6 +42,7 @@ def prepare(root):
     for patch in (
         "rustc-macos.patch", "native/rustc-apfs.patch", "native/standalone-linux.patch",
         "native/rustc-apple-allocator.patch", "native/rustc-apple-macros.patch",
+        "native/rustc-apple-types.patch",
     ):
         run("git", "-C", rust, "apply", "--index", PATCHES / patch)
     for build in ("compiler/rustc/build.rs", "src/tools/rustdoc/build.rs"):

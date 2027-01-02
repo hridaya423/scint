@@ -1,0 +1,67 @@
+diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
+--- a/compiler/rustc_middle/src/ty/context.rs
++++ b/compiler/rustc_middle/src/ty/context.rs
+@@ -228,7 +228,7 @@
+     canonical_inputs: InternedSet<'tcx, CanonicalInputData<TyCtxt<'tcx>>>,
+
+     // Only canonical results from the shared interners are stored here.
+-    type_cache: WorkerLocal<WorkerCache<Ty<'tcx>, INTERNER_CACHE_LEN>>,
++    type_cache: WorkerLocal<WorkerCache<(u64, Ty<'tcx>), INTERNER_CACHE_LEN>>,
+     args_cache: WorkerLocal<WorkerCache<GenericArgsRef<'tcx>, INTERNER_CACHE_LEN>>,
+     type_lists_cache: WorkerLocal<WorkerCache<&'tcx List<Ty<'tcx>>, INTERNER_CACHE_LEN>>,
+     predicate_cache: WorkerLocal<WorkerCache<Predicate<'tcx>, INTERNER_CACHE_LEN>>,
+@@ -299,14 +299,15 @@
+         let hash = make_hash(&kind);
+         let cache = self.type_cache.get_if_registered();
+         if let Some(cache) = cache
+-            && let Some(ty) = cache.get(hash)
++            && let Some((cached_hash, ty)) = cache.get(hash)
++            && cached_hash == hash
+             && ty.kind() == &kind
+         {
+             return ty;
+         }
+         let ty = self.intern_ty_shared(hash, kind);
+         if let Some(cache) = cache {
+-            cache.set(hash, ty);
++            cache.set(hash, (hash, ty));
+         }
+         ty
+     }
+diff --git a/compiler/rustc_middle/src/ty/context/tests.rs b/compiler/rustc_middle/src/ty/context/tests.rs
+--- a/compiler/rustc_middle/src/ty/context/tests.rs
++++ b/compiler/rustc_middle/src/ty/context/tests.rs
+@@ -1,4 +1,32 @@
+-use super::{FIRST_CACHE_LEN, WorkerCache};
++use std::num::NonZeroUsize;
++
++use rustc_data_structures::sync::{self, Registry, WorkerLocal};
++
++use super::{Arena, CtxtInterners, FIRST_CACHE_LEN, WorkerCache, make_hash, ty};
++
++#[test]
++fn worker_type_cache_checks_hash_and_kind() {
++    std::thread::spawn(|| {
++        sync::set_dyn_thread_safe_mode(true);
++        Registry::new(NonZeroUsize::MIN).register();
++        let arena = WorkerLocal::new(|_| Arena::default());
++        let interners = CtxtInterners::new(&arena);
++        let kind = ty::Slice(interners.intern_ty(ty::Bool));
++        let expected = interners.intern_ty(kind);
++        let other = interners.intern_ty(ty::Slice(interners.intern_ty(ty::Char)));
++        let hash = make_hash(&kind);
++
++        // Force a stale tag and a full hash collision in the same worker slot.
++        for (tag, cached) in [(hash ^ (1 << 63), expected), (hash, other)] {
++            interners.type_cache.set(tag, (tag, cached));
++            assert!(interners.intern_ty(kind) == expected);
++            assert!(interners.type_cache.get(hash) == Some((hash, expected)));
++        }
++        assert_eq!(interners.type_.len(), 4);
++    })
++    .join()
++    .unwrap();
++}
+
+ #[test]
+ fn worker_cache_starts_empty_and_replaces_colliding_entries() {
