@@ -1,0 +1,158 @@
+diff --git a/compiler/rustc_data_structures/src/vec_cache.rs b/compiler/rustc_data_structures/src/vec_cache.rs
+--- a/compiler/rustc_data_structures/src/vec_cache.rs
++++ b/compiler/rustc_data_structures/src/vec_cache.rs
+@@ -31,7 +31,7 @@
+ /// either getting the value or putting a value.
+ #[derive(Copy, Clone, Debug)]
+ struct SlotIndex {
+-    // the index of the bucket in VecCache (0 to 20)
++    // the index of the bucket in VecCache
+     bucket_idx: BucketIndex,
+     // the index of the slot within the bucket
+     index_in_bucket: usize,
+@@ -58,7 +58,7 @@
+     entries
+ };
+
+-const BUCKETS: usize = 21;
++const BUCKETS: usize = 23;
+
+ impl SlotIndex {
+     /// Unpacks a flat 32-bit index into a [`BucketIndex`] and a slot offset within that bucket.
+@@ -71,7 +71,7 @@
+     // SAFETY: Buckets must be managed solely by functions here (i.e., get/put on SlotIndex) and
+     // `self` comes from SlotIndex::from_index
+     #[inline]
+-    unsafe fn get<V: Copy>(&self, buckets: &[AtomicPtr<Slot<V>>; 21]) -> Option<(V, u32)> {
++    unsafe fn get<V: Copy>(&self, buckets: &[AtomicPtr<Slot<V>>; BUCKETS]) -> Option<(V, u32)> {
+         let bucket = &buckets[self.bucket_idx];
+         let ptr = bucket.load(Ordering::Acquire);
+         // Bucket is not yet initialized: then we obviously won't find this entry in that bucket.
+@@ -146,7 +146,7 @@
+
+     /// Returns true if this successfully put into the map.
+     #[inline]
+-    fn put<V>(&self, buckets: &[AtomicPtr<Slot<V>>; 21], value: V, extra: u32) -> bool {
++    fn put<V>(&self, buckets: &[AtomicPtr<Slot<V>>; BUCKETS], value: V, extra: u32) -> bool {
+         let bucket = &buckets[self.bucket_idx];
+         let ptr = self.bucket_ptr(bucket);
+
+@@ -186,7 +186,7 @@
+
+     /// Inserts into the map, given that the slot is unique, so it won't race with other threads.
+     #[inline]
+-    unsafe fn put_unique<V>(&self, buckets: &[AtomicPtr<Slot<V>>; 21], value: V, extra: u32) {
++    unsafe fn put_unique<V>(&self, buckets: &[AtomicPtr<Slot<V>>; BUCKETS], value: V, extra: u32) {
+         let bucket = &buckets[self.bucket_idx];
+         let ptr = self.bucket_ptr(bucket);
+
+@@ -222,15 +222,8 @@
+ ///
+ /// [#124780]: https://github.com/rust-lang/rust/pull/124780
+ pub struct VecCache<K: Idx, V, I> {
+-    // Entries per bucket:
+-    // Bucket  0:       4096 2^12
+-    // Bucket  1:       4096 2^12
+-    // Bucket  2:       8192
+-    // Bucket  3:      16384
+-    // ...
+-    // Bucket 19: 1073741824
+-    // Bucket 20: 2147483648
+-    // The total number of entries if all buckets are initialized is 2^32.
++    // The first two buckets each hold 1024 entries. Every subsequent bucket
++    // doubles in size. Sparse query caches often need only the first bucket.
+     buckets: [AtomicPtr<Slot<V>>; BUCKETS],
+
+     // In the compiler's current usage these are only *read* during incremental and self-profiling.
+@@ -343,7 +336,7 @@
+
+ /// Index into an array of buckets.
+ ///
+-/// Using an enum lets us tell the compiler that values range from 0 to 20,
++/// Using an enum lets us tell the compiler that values range from 0 to 22,
+ /// allowing array bounds checks to be optimized away,
+ /// without having to resort to pattern types or other unstable features.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -371,6 +364,8 @@
+     Bucket18,
+     Bucket19,
+     Bucket20,
++    Bucket21,
++    Bucket22,
+     // tidy-alphabetical-end
+ }
+
+@@ -386,10 +381,8 @@
+     /// Adjustment factor from the highest-set-bit-position of a flat index,
+     /// to its corresponding bucket number.
+     ///
+-    /// For example, the first flat-index in bucket 2 is 8192.
+-    /// Its highest-set-bit-position is `(8192).ilog2() == 13`, and subtracting
+-    /// the adjustment factor of 11 gives the bucket number of 2.
+-    const NONZERO_BUCKET_SHIFT_ADJUST: usize = 11;
++    /// Bucket 2 starts at 2048. Its highest set bit is 11.
++    const NONZERO_BUCKET_SHIFT_ADJUST: usize = 9;
+
+     #[inline(always)]
+     const fn to_usize(self) -> usize {
+@@ -421,6 +414,8 @@
+             18 => Self::Bucket18,
+             19 => Self::Bucket19,
+             20 => Self::Bucket20,
++            21 => Self::Bucket21,
++            22 => Self::Bucket22,
+             // tidy-alphabetical-end
+             _ => panic!("bucket index out of range"),
+         }
+@@ -431,8 +426,7 @@
+     const fn capacity(self) -> usize {
+         match self {
+             Self::Bucket00 => Self::BUCKET_0_CAPACITY,
+-            // Bucket 1 has a capacity of `1 << (1 + 11) == pow(2, 12) == 4096`.
+-            // Bucket 2 has a capacity of `1 << (2 + 11) == pow(2, 13) == 8192`.
++            // Bucket 1 has the same capacity as bucket 0.
+             _ => 1 << (self.to_usize() + Self::NONZERO_BUCKET_SHIFT_ADJUST),
+         }
+     }
+@@ -453,16 +447,6 @@
+             return (Self::Bucket00, flat);
+         }
+
+-        // General-case conversion for a non-zero bucket index.
+-        //
+-        //              | bucket |   slot
+-        // flat | ilog2 |  index | offset
+-        // ------------------------------
+-        // 4096 |    12 |      1 |      0
+-        // 4097 |    12 |      1 |      1
+-        // ...
+-        // 8191 |    12 |      1 |   4095
+-        // 8192 |    13 |      2 |      0
+         let highest_bit_pos = flat.ilog2() as usize;
+         let bucket_index =
+             BucketIndex::from_raw(highest_bit_pos - Self::NONZERO_BUCKET_SHIFT_ADJUST);
+diff --git a/compiler/rustc_data_structures/src/vec_cache/tests.rs b/compiler/rustc_data_structures/src/vec_cache/tests.rs
+--- a/compiler/rustc_data_structures/src/vec_cache/tests.rs
++++ b/compiler/rustc_data_structures/src/vec_cache/tests.rs
+@@ -97,9 +97,9 @@
+     assert_eq!(
+         ENTRIES_BY_BUCKET,
+         [
+-            4096, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152,
+-            4194304, 8388608, 16777216, 33554432, 67108864, 134217728, 268435456, 536870912,
+-            1073741824, 2147483648
++            1024, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
++            131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608, 16777216,
++            33554432, 67108864, 134217728, 268435456, 536870912, 1073741824, 2147483648,
+         ]
+     );
+ }
+@@ -114,7 +114,7 @@
+ #[test]
+ #[cfg(not(miri))]
+ fn slot_index_exhaustive() {
+-    let mut buckets = [0u32; 21];
++    let mut buckets = [0u32; BUCKETS];
+     for idx in 0..=u32::MAX {
+         buckets[SlotIndex::from_index(idx).bucket_idx] += 1;
+     }
