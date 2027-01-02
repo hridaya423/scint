@@ -4,6 +4,9 @@ wrong as well. With early start on, Cargo must print and return exactly what sto
 import itertools,json,os,re,shutil,subprocess as sp,sys,tempfile
 from concurrent.futures import ThreadPoolExecutor
 tc=sys.argv[1]; stock=sys.argv[2] if len(sys.argv)>2 else '1.100.0'; T=tempfile.mkdtemp(prefix='early-errors-'); N=int(os.environ.get('BODIES','900'))
+if sys.platform == "darwin":
+    # Cargo reports the physical APFS spelling of its cwd, even for a mixed-case TMPDIR.
+    T = sp.check_output(["/bin/pwd", "-P"], cwd=T, text=True).rstrip("\n")
 SYS={t:sp.check_output(['rustc','+'+t,'--print','sysroot'],text=True).strip() for t in(tc,stock)}
 fill=''.join(f'pub fn f{i}(v:&mut Vec<u64>,s:&str)->Option<u64>{{let m:std::collections::HashMap<u64,String>=v.iter().map(|x|(*x+{i},s.to_string())).collect();m.keys().max().copied()}}\n' for i in range(N))
 B={'clean':'','type':'fn z()->u32{"no"}','two':'fn y()->u32{"no"}\nfn z()->u32{1u8}','borrow':'fn z(){let mut v=vec![1];let r=&v[0];v.push(2);println!("{r}")}','late':'struct S<T>(T); impl<T> S<T>{const BAD:()=assert!(std::mem::size_of::<T>()==0,"late");fn go(){Self::BAD}}\npub fn z(){S::<u8>::go()}',

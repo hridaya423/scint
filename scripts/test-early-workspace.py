@@ -21,6 +21,10 @@ def exercise(tc, root, *, jobs=8, selected=True, **settings):
     (root / "app/src/main.rs").write_text('fn main() { println!("{:?}", leaf::row()); }')
     source = root / "leaf/src/lib.rs"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO_", "RUSTC", "SCINT_", "RUSTFLAGS"))}
+    # Cargo turns incremental compilation off when either CI marker is present.
+    # Test the local default and each CI default on every host.
+    env.pop("CI", None)
+    env.pop("TF_BUILD", None)
     env.update(
         CARGO_HOME=str(root / "cargo"), XDG_CACHE_HOME=str(root / "cache"),
         SCINT_KEPT_SESSIONS="0", SCINT_RESIDENT="0", **settings,
@@ -59,6 +63,8 @@ if __name__ == "__main__":
         dict(SCINT_EARLY_OWN="0"),
         dict(RUSTFLAGS="-Cdebuginfo=1"),
         dict(CARGO_ENCODED_RUSTFLAGS="-Cdebug-assertions=yes"),
+        dict(CI="true"),
+        dict(TF_BUILD="true"),
         dict(CARGO_INCREMENTAL="0"),
         dict(CARGO_PROFILE_DEV_OPT_LEVEL="1"),
     ]:
