@@ -296,10 +296,6 @@ impl MachO {
         version.minos = 0x000b_0000;
         version.sdk = 0x000e_0000;
         o.set_macho_build_version(version);
-        if !self.form.is_empty() {
-            let section = o.add_section(b"__DWARF".to_vec(), FORM.as_bytes().to_vec(), object_writer::SectionKind::Debug);
-            o.set_section_data(section, self.form, 1);
-        }
 
         let data_section = |d: &Data| match d.place {
             Place::ReadOnly => if d.relocs.is_empty() { object_writer::write::StandardSection::ReadOnlyData } else { object_writer::write::StandardSection::ReadOnlyDataWithRel },
@@ -328,6 +324,8 @@ impl MachO {
             }
         }
         // Create sections in Mach-O segment order before symbols, because a TLS helper creates `__thread_vars` on demand.
+        // Compact unwind and DWARF use local relocations that store object
+        // addresses. Keep text at address zero, even in rlibs with a form section.
         let text_id = has_text.then(|| o.section_id(object_writer::write::StandardSection::Text));
         if need_ro {
             o.section_id(object_writer::write::StandardSection::ReadOnlyData);
@@ -515,11 +513,10 @@ impl MachO {
             });
             for k in 0..self.funcs.len() {
                 let row = compact_off + (k * 32) as u64;
-                let start = symbols_start_reloc(func_offsets[k]);
                 o.add_relocation(compact, Relocation {
                     offset: row,
                     symbol: text_sec_sym,
-                    addend: start,
+                    addend: func_offsets[k] as i64,
                     flags: Fix::Abs64.flags(),
                 }).map_err(|e| e.to_string())?;
                 if let (Some(pers), Some(lsda_sym)) = (pers, lsda_syms[k]) {
@@ -611,6 +608,10 @@ impl MachO {
                 }
             }
         }
+        if !self.form.is_empty() {
+            let section = o.add_section(b"__DWARF".to_vec(), FORM.as_bytes().to_vec(), object_writer::SectionKind::Debug);
+            o.set_section_data(section, self.form, 1);
+        }
         o.write().map_err(|e| e.to_string())
     }
 }
@@ -661,8 +662,4 @@ fn resolve<'a>(key: u32, ids: &QuickMap<u32, SymbolId>, o: &mut WObject, by_name
         return Ok(add_undefined(o, by_name, name, SymKind::Function));
     }
     ids.get(&key).copied().ok_or_else(|| format!("unknown symbol key {key}"))
-}
-
-fn symbols_start_reloc(offset: u64) -> i64 {
-    offset as i64
 }

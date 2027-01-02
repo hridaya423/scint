@@ -2621,7 +2621,17 @@ fn compact_unwind_without_exception_table() {
     let mut leaf = b;
     leaf.sigs[0].flags |= form::NON_LEAF_FRAME_POINTER;
     export(&mut m, 2, "t_frameless", &leaf);
+    m.set_form(&[1; 513]);
     let obj = m.finish().unwrap();
+    use object_writer::read::{Object, ObjectSection, ObjectSymbol, macho::MachOFile64};
+    let file = MachOFile64::<object_writer::LittleEndian>::parse(obj.as_slice()).unwrap();
+    let rows = file.section_by_name("__compact_unwind").unwrap().data().unwrap();
+    assert_eq!(rows.len(), 64);
+    for (row, name) in rows.chunks_exact(32).zip(["_t_compact_only", "_t_frameless"]) {
+        let address = file.symbol_by_name(name).unwrap().address();
+        assert_eq!(u64::from_le_bytes(row[..8].try_into().unwrap()), address, "unwind address for {name}");
+    }
+    assert!(matches!(object::macho::link_input(&obj), Some(object::macho::LinkInput::Form(data)) if data == [1; 513]));
     let d = tmpdir("compact_only");
     let p = d.join("c.o");
     std::fs::write(&p, &obj).unwrap();
