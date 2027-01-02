@@ -122,6 +122,12 @@ for level in 0 3; do
     ./crc
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no "$here/instructions.rs"
     ./instructions
+    "$tc/bin/rustc" -Copt-level=$level "$here/fp16.rs" -o stock-fp16
+    "$tc/bin/rustc" -Copt-level=$level "-Zcodegen-backend=$backend" "$here/fp16.rs" -o scint-fp16
+    ./stock-fp16 >stock.bin
+    ./scint-fp16 >scint.bin
+    test -s stock.bin
+    cmp stock.bin scint.bin
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no --edition=2021 "$here/atomics.rs"
     ./atomics
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no --edition=2021 "$here/unsized.rs"

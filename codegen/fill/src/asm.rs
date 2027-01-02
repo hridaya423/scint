@@ -255,6 +255,39 @@ impl<'tcx> Bx<'_, 'tcx> {
             ("dsb nsh\nisb sy", []) => code.extend([0xd503379f, 0xd5033fdf]),
             ("mrs {0}, dit", [dst]) if output(dst, 8) => code.extend([0xd53b42a9, 0xf9000009]),
             ("msr dit, {0}", [x]) if input(x, 8) => code.extend([0xf9400009, 0xd51b42a9]),
+            (s, [dst, x]) if s.starts_with("fcvt") => {
+                code.extend(match s {
+                    "fcvt {0:s}, {1:h}" if output(dst, 4) && input(x, 2) => [0x7d402001, 0x1ee24020, 0xbd000000],
+                    "fcvt {0:d}, {1:h}" if output(dst, 8) && input(x, 2) => [0x7d402001, 0x1ee2c020, 0xfd000000],
+                    "fcvt {0:h}, {1:s}" if output(dst, 2) && input(x, 4) => [0xbd401001, 0x1e23c020, 0x7d000000],
+                    "fcvt {0:h}, {1:d}" if output(dst, 2) && input(x, 8) => [0xfd400801, 0x1e63c020, 0x7d000000],
+                    "fcvtl {0:v}.4s, {1:v}.4h" if output(dst, 16) && input(x, 8) => [0xfd400801, 0x0e217820, 0x3d800000],
+                    "fcvtn {0:v}.4h, {1:v}.4s" if output(dst, 8) && input(x, 16) => [0x3dc00401, 0x0e216820, 0xfd000000],
+                    _ => return false,
+                });
+            }
+            ("fcvtl {2:v}.4s, {3:v}.4h\nfcvtl {0:v}.2d, {2:v}.2s\nfcvtl2 {1:v}.2d, {2:v}.4s",
+                [lo, hi, Op::Out { place: None, .. }, x]) if output(lo, 16) && output(hi, 16) && input(x, 8) =>
+            {
+                code.extend([0xfd401803, 0x0e217862, 0x0e617840, 0x4e617841, 0x3d800000, 0x3d800401]);
+            }
+            ("fcvtn {1:v}.2s, {2:v}.2d\nfcvtn2 {1:v}.4s, {3:v}.2d\nfcvtn {0:v}.4h, {1:v}.4s",
+                [dst, Op::Out { place: None, .. }, lo, hi]) if output(dst, 8) && input(lo, 16) && input(hi, 16) =>
+            {
+                // Narrow through f32 in the specified order. A direct f64-to-f16
+                // conversion can round differently at a half-precision midpoint.
+                code.extend([0x3dc00802, 0x3dc00c03, 0x0e616841, 0x4e616861, 0x0e216820, 0xfd000000]);
+            }
+            (s, [dst, a, b]) if output(dst, 2) && input(a, 2) && input(b, 2) => {
+                let word = match s.strip_suffix(" {0:h}, {1:h}, {2:h}") {
+                    Some("fadd") => 0x1ee22820,
+                    Some("fsub") => 0x1ee23820,
+                    Some("fmul") => 0x1ee20820,
+                    Some("fdiv") => 0x1ee21820,
+                    _ => return false,
+                };
+                code.extend([0x7d402001, 0x7d404002, word, 0x7d000000]);
+            }
             ("shrn {0:v}.8b, {1:v}.8h, #4", [dst, x]) if output(dst, 8) && input(x, 16) => {
                 code.extend([0x3dc00400, 0x0f0c8400, 0xfd000000]);
             }

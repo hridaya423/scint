@@ -125,7 +125,10 @@ def wrapped(toolchain, root):
             f'RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS="{root}/settings.toml" exec "{actual}/{name}"  "$@"\n'
         )
         script.chmod(0o755)
-    test(toolchain, root / "brew", bin_dir)
+    # A case-insensitive volume can expose the same Homebrew scripts through a
+    # differently spelled PATH. The embedded libexec path stays canonical.
+    alias = root / "BIN"
+    test(toolchain, root / "brew", alias if alias.is_dir() else bin_dir)
     compiler = bin_dir / "rustc"
     compiler.write_text(compiler.read_text().replace(
         "#!/bin/bash\n",
@@ -137,7 +140,8 @@ def wrapped(toolchain, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         target = Path(sys.argv[1]).resolve()
-        root = Path(work).resolve()
+        # resolve() follows symlinks but preserves an alias's casing on APFS.
+        root = Path(subprocess.check_output(["/bin/pwd", "-P"], cwd=work, text=True).rstrip("\n"))
         test(target, root / "ci", ci=True)
         test(target, root / "system")
         wrapped(target, root)
