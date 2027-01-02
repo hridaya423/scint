@@ -348,6 +348,8 @@ pub const NO_JUMP_TABLES: u8 = 8;
 /// Definition-local, like NO_JUMP_TABLES. A non-leaf decision depends on the final machine calls.
 pub const FRAME_POINTER: u8 = 16;
 pub const NON_LEAF_FRAME_POINTER: u8 = 32;
+/// The defining crate permits AArch64 large system extension atomics.
+pub const AARCH64_LSE: u8 = 64;
 
 /// On `ThreadAddr`, the loader assigns the offset before the program starts.
 pub const TLS_INITIAL_EXEC: u16 = 1;

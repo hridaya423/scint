@@ -158,6 +158,8 @@ pub struct Cx<'tcx> {
     pub unit: &'tcx CodegenUnit<'tcx>,
     #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
     target_needs: u32,
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    lse: bool,
     #[cfg(feature = "native-only")]
     pub counters: RefCell<FxHashMap<Instance<'tcx>, u32>>,
     pub shapes: RefCell<FxIndexSet<Shape>>,
@@ -255,6 +257,8 @@ impl<'tcx> Cx<'tcx> {
         Cx {
             tcx,
             unit,
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            lse: tcx.sess.internal_target_features.iter().any(|f| f.as_str() == "lse"),
             #[cfg(all(feature = "native-only", target_arch = "x86_64"))]
             target_needs: tcx.sess.internal_target_features.iter().fold(0, |n, f| n | crate::vectors::needs(f.as_str())),
             #[cfg(feature = "native-only")]
@@ -555,6 +559,8 @@ impl<'tcx> Cx<'tcx> {
                     FramePointer::MayOmit => 0,
                 }
             };
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            let flags = if self.lse { flags | form::AARCH64_LSE } else { flags };
             let own = f.draft.body.add_sig(s.conv, flags, &s.args, &s.results);
             f.sigs.push((sig, own));
             let first = f.draft.block(false, false);

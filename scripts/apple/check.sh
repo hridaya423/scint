@@ -128,8 +128,11 @@ for level in 0 3; do
     ./scint-fp16 >scint.bin
     test -s stock.bin
     cmp stock.bin scint.bin
-    "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no --edition=2021 "$here/atomics.rs"
-    ./atomics
+    for lse in +lse -lse; do
+        "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no \
+            -Ctarget-feature="$lse" --edition=2021 "$here/atomics.rs"
+        ./atomics
+    done
     "$tc/bin/rustc" "-Zcodegen-backend=$backend" -Copt-level=$level -Cembed-bitcode=no --edition=2021 "$here/unsized.rs"
     ./unsized
     rm log

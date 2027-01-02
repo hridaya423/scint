@@ -2419,6 +2419,35 @@ impl Compiler {
         let w64 = size == Asz::X;
         let width = bytes(t) * 8;
         let what = Change::ALL[(i.aux >> Atomic::CHANGE) as usize];
+        if b.sigs[0].flags & form::AARCH64_LSE != 0 && what != Change::Nand {
+            let base = self.source(b, u, i.a, X10);
+            let mut src = self.source(b, u, i.b, X11);
+            let op = match what {
+                Change::Add => 0,
+                Change::Sub => {
+                    self.asm.sub_reg(X11, 31, src, w64);
+                    src = X11;
+                    0
+                }
+                Change::And => {
+                    self.asm.mvn(X11, src, w64);
+                    src = X11;
+                    1
+                }
+                Change::Xor => 2,
+                Change::Or => 3,
+                Change::Max => 4,
+                Change::Min => 5,
+                Change::UMax => 6,
+                Change::UMin => 7,
+                Change::Xchg => 8,
+                Change::Nand => unreachable!(),
+            };
+            let dst = self.destination(n, X9);
+            self.asm.lse(op, src, dst, base, size);
+            self.put_raw(n, dst);
+            return Ok(());
+        }
         self.get(b, u, i.a, X10);
         self.get_zero(b, u, i.b, t, X11);
         let lp = self.asm.label();
@@ -2468,6 +2497,15 @@ impl Compiler {
         self.get(b, u, i.a, X10);
         self.get_zero(b, u, i.b, t, X11);
         self.get_zero(b, u, Ref(i.c), t, X12);
+        if b.sigs[0].flags & form::AARCH64_LSE != 0 {
+            self.asm.mov(X9, X11, w64);
+            self.asm.casal(X9, X12, X10, size);
+            self.asm.cmp_reg(X9, X11, w64);
+            self.asm.cset(X14, Ac::Eq, false);
+            self.put_raw(n, X9);
+            self.put_second_int(b, n, X14);
+            return Ok(());
+        }
         let lp = self.asm.label();
         let mismatch = self.asm.label();
         let done = self.asm.label();

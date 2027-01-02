@@ -1260,6 +1260,11 @@ int main(void) {
 
 #[test]
 fn memory_atomics() {
+    check_memory_atomics(0);
+    check_memory_atomics(form::AARCH64_LSE);
+}
+
+fn check_memory_atomics(flags: u8) {
     use form::Change;
     let mut m = MachO::new();
     let mut key = 0u32;
@@ -1405,8 +1410,13 @@ fn memory_atomics() {
             let how = if signed { How::SExt } else { How::ZExt };
             let name = format!("t_rmw_{}_{}", ty.name(), ch.name());
             let (mut b, ps) = start(&[arg(Ty::Ptr), arg_h(ty, how)], &[arg_h(ty, how)]);
+            b.sigs[0].flags |= flags;
             let r = inst(&mut b, Op::Rmw, ty, ((ci as u16) << 8) | 5, ps[0], ps[1], 0);
             ret_one(&mut b, r);
+            let mut compiler = Compiler::default();
+            compiler.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+            let uses_lse = compiler.asm.code.chunks_exact(4).any(|w| u32::from_le_bytes(w.try_into().unwrap()) & 0x3fe0_0c00 == 0x38e0_0000);
+            assert_eq!(uses_lse, flags != 0 && *ch != Change::Nand, "{name}");
             form::verify::verify_final(&b).unwrap();
             define(&mut m, &name, &b);
             let cty = match (ty, signed) {
@@ -1453,7 +1463,7 @@ fn memory_atomics() {
     for (tag, ty) in [("i32", Ty::I32), ("i64", Ty::I64)] {
         let name = format!("t_cas_{tag}");
         let mut b = Body::default();
-        b.add_sig(Conv::C, 0, &[arg(Ty::Ptr), arg(ty), arg(ty)], &[arg(Ty::I64), arg(Ty::I64)]);
+        b.add_sig(Conv::C, flags, &[arg(Ty::Ptr), arg(ty), arg(ty)], &[arg(Ty::I64), arg(Ty::I64)]);
         b.begin(false, false);
         let p = param(&mut b, Ty::Ptr, 0);
         let e = param(&mut b, ty, 1);
@@ -1467,6 +1477,10 @@ fn memory_atomics() {
         b.end();
         form::verify::verify_final(&b).unwrap();
         define(&mut m, &name, &b);
+        let mut compiler = Compiler::default();
+        compiler.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+        let casal = compiler.asm.code.chunks_exact(4).any(|w| u32::from_le_bytes(w.try_into().unwrap()) & 0x3fe0_fc00 == 0x08e0_fc00);
+        assert_eq!(casal, flags != 0, "{name}");
         let cty = if ty == Ty::I32 { "int32_t" } else { "int64_t" };
         decls.push_str(&format!("typedef struct {{ int64_t old; int64_t ok; }} CasRes_{tag};\nextern CasRes_{tag} {name}({cty} *, {cty}, {cty});\n"));
         checks.push_str(&format!("{{ {cty} x = 100; CasRes_{tag} r = {name}(&x, 100, 250); if (r.old != 100 || r.ok != 1 || x != 250) {{ printf(\"FAIL {name} hit\\n\"); return 1; }} r = {name}(&x, 100, 300); if (r.old != 250 || r.ok != 0 || x != 250) {{ printf(\"FAIL {name} miss\\n\"); return 1; }} }}\n"));

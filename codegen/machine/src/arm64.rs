@@ -595,6 +595,18 @@ impl Asm {
     pub fn stlr(&mut self, rt: u8, rn: u8, size: Size) {
         self.word(0x089F_FC00 | ((size as u32) << 30) | ((rn as u32) << 5) | rt as u32);
     }
+    /// LSE read-modify-write with acquire and release semantics. Writing
+    /// the old value to XZR would turn off the acquire.
+    pub fn lse(&mut self, op: u32, rs: u8, rt: u8, rn: u8, size: Size) {
+        debug_assert!(op <= 8 && rt != XZR);
+        self.word(0x38E0_0000 | ((size as u32) << 30) | ((rs as u32) << 16) | (op << 12) | ((rn as u32) << 5) | rt as u32);
+    }
+    pub fn casal(&mut self, expected: u8, desired: u8, rn: u8, size: Size) {
+        self.word(0x08E0_FC00 | ((size as u32) << 30) | ((expected as u32) << 16) | ((rn as u32) << 5) | desired as u32);
+    }
+    pub fn mvn(&mut self, rd: u8, rm: u8, is64: bool) {
+        self.word((if is64 { 0xAA20_03E0 } else { 0x2A20_03E0 }) | ((rm as u32) << 16) | rd as u32);
+    }
     pub fn ldaxr(&mut self, rt: u8, rn: u8, size: Size) {
         self.word(0x085F_FC00 | ((size as u32) << 30) | ((rn as u32) << 5) | rt as u32);
     }
