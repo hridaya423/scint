@@ -135,18 +135,21 @@ pub fn same(all: &[One], symbols: usize) -> Vec<u32> {
     let rough: Vec<Option<u64>> = all.iter().map(|f| f.body.map(rough)).collect();
     let mut count: FxHashMap<u64, u32> = FxHashMap::default();
     rough.iter().flatten().for_each(|h| *count.entry(*h).or_default() += 1);
-    let mut left: Vec<usize> = (0..all.len()).filter(|&k| rough[k].is_some_and(|h| count[&h] > 1)).collect();
+    let mut left: Vec<_> = (0..all.len()).filter(|&k| rough[k].is_some_and(|h| count[&h] > 1)).map(|k| (k, None)).collect();
     // Callers become the same once their callees are.
     loop {
         let mut classes: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
         let mut order = vec![];
-        for &k in &left {
-            if words.write(all[k].body.unwrap(), all[k].align, all[k].sym, &same).is_some() {
-                let c = classes.entry(words.hash()).or_insert_with(|| {
-                    order.push(words.hash());
+        for (k, cached) in &mut left {
+            let f = &all[*k];
+            if cached.is_none() {
+                *cached = words.write(f.body.unwrap(), f.align, f.sym, &same).map(|()| words.hash());
+            }
+            if let Some(h) = *cached {
+                classes.entry(h).or_insert_with(|| {
+                    order.push(h);
                     vec![]
-                });
-                c.push(k);
+                }).push(*k);
             }
         }
         let mut gone = vec![];
@@ -178,6 +181,15 @@ pub fn same(all: &[One], symbols: usize) -> Vec<u32> {
             }
         }
         gone.sort_unstable();
-        left.retain(|k| gone.binary_search(k).is_err());
+        left.retain_mut(|(k, cached)| {
+            if cached.is_none() || gone.binary_search(k).is_ok() {
+                return false;
+            }
+            // Only references to a symbol with a new representative can change the words of a surviving body.
+            if all[*k].body.unwrap().syms.iter().any(|s| matches!(s, Sym::Global(g) if before.get(*g as usize) != same.get(*g as usize))) {
+                *cached = None;
+            }
+            true
+        });
     }
 }
