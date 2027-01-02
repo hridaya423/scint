@@ -1,16 +1,14 @@
 {
-  "workspace_check_run": 53225605185,
-  "workspace_check_revision": "0b38b8b439edce7b1460992a8ad2d6ef805ba151",
   "date": "2027-01-02",
   "runner": "Apple M1 (Virtual)",
   "cpus": 3,
-  "run": 53220558243,
-  "revision": "38664167d715d2cd8bec5928daa8a8accefe6bf2",
-  "compiler": "2f211a9a67f52b179cbccc0806cf50f87b114c9e",
+  "run": 53265233363,
+  "revision": "dccc0f4cee28d0c71ded25ddeb2fe0615c9a7599",
+  "compiler": "5f867dc8e9e6df5bc94169a850308257bc334456",
   "stock": "0ef1bc386059596dada8fb65b50425aab2ea637a",
-  "backend": "3e4be8abb3195037",
+  "backend": "7565b2957a0e79ce",
   "archive": "scint-0.1.0-aarch64-apple-darwin.tar.gz",
-  "archive_sha256": "52a29e5aad0a7a11c09fe3fb7664504f2db437c3ab1aad7a81fad82ade67d5ee",
-  "manifest_sha256": "37affce3a200c8d7c24017cb341a6b53f512a2c7b5fe4722148e67381bff4a96",
-  "installer_sha256": "0fd9c22f9e8bf306980270611511d812a9fd6eba6587c1e067593dc7ff4e8a57"
+  "archive_sha256": "e1b18acb7fa25cb3b3bd8f3a5698fc9ef269bb14195c0d952e80197220f304ed",
+  "manifest_sha256": "1d7c645b42f2d15e50903a8f49a9f3bef38f719e9db001eac3c9d65c2d954b6e",
+  "installer_sha256": "d0732e99544040230cddd2b7e199118d4e9f51ccef29d3d42114c02d6f07c44e"
 }

@@ -2,6 +2,12 @@
 
 [tryscint.dev](https://tryscint.dev/) runs from this directory. The race and Linux tables use the [Linux and WSL 2 measurements](../benchmarks/2026-12-31). The [Apple Silicon tables](benchmarks/mac.mjs) read the [Mac measurements](../benchmarks/apple-silicon). Link directly to them with `#apple-silicon`. The Pages checks compare each installer’s archive digest and compiler ID with the corresponding measurements.
 
+## Update the Mac numbers
+
+Start with the [Mac benchmark instructions](../benchmarks/apple-silicon#reproduce-it). Run `python3 ../benchmarks/apple-silicon/verify.py` from this directory before building. The charts read six rounds in `mac.jsonl` and the 432 timed launches in `programs.jsonl`. The method notes on clean builds and checks also show a separate two-round measurement from `m4.jsonl`. Keep those sets separate. The site uses `build.json` for the source link, compiler ID and date.
+
+Build the local preview before running the browser tests. They open `qa/output/liftoff.html`. Running only the Pages build leaves that file untouched. The Pages checks also verify the Mac installer itself against the published installer digest.
+
 ## Build and check it
 
 From this directory, use Node.js 24 and npm. The tests launch an installed copy of Chrome with WebGPU. They also exercise reduced motion and the fallback for machines without GPU access.

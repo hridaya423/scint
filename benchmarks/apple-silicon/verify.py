@@ -23,7 +23,7 @@ def rows(file):
     return [json.loads(s) for s in (ROOT / file).read_text().splitlines()]
 
 
-def paired(file, projects, rounds, tests=False):
+def paired(file, projects, rounds, tests=False, *, jobs=8):
     tasks = ["lib-tests"] if tests else ["dev", "check", "release"]
     pairs = list(product(projects, tasks))
     if file == "mac.jsonl":
@@ -36,7 +36,7 @@ def paired(file, projects, rounds, tests=False):
         key = ((project, task), r, tool)
         require(key in expected, f"{file}: duplicate or unexpected {key}")
         expected.remove(key)
-        require(row["machine"] == "arm64" and row["j"] == 8, f"{key}: host or jobs")
+        require(row["machine"] == "arm64" and row["j"] == jobs, f"{key}: host or jobs")
         require(row["position"] == TOOLS.index(tool) ^ (r % 2), f"{key}: order")
         fields = [task]
         if task in ("check", "dev"):
@@ -118,3 +118,7 @@ if __name__ == "__main__":
     print("Separate two-round compatibility run")
     for task in ("release", "dev", "check"):
         report(extra, task, task)
+    print("Separate two-round check on an M4 Pro")
+    local = paired("m4.jsonl", MAIN, 2, jobs=2)
+    for task in ("release", "dev", "check"):
+        report(local, task, task)

@@ -145,8 +145,8 @@ export function publishSearch(median,ram,coldRatio,pages) {
     '## Installation on Apple Silicon',
     'Open a native ARM64 terminal on macOS with rustup and the Xcode Command Line Tools. Start in an empty directory. Check the Mac installer against its SHA-256 digest before running it.',
     '    curl -fsSL '+release+'/install-macos.sh -o install-macos.sh && echo "'+macInstallerHash+'  install-macos.sh" | shasum -a 256 -c - && sh install-macos.sh\n    rustc +scint-0.1.0 -vV',
-    'The commit hash starts with '+mac.compiler.slice(0,8)+'. Test your own project in a separate target directory. Some inline assembly still fails to compile. Keep stock Rust for production.',
-    '    CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 test',
+    'The commit hash starts with '+mac.compiler.slice(0,8)+'. Rerun the Mac installer to update. Use a fresh target directory. Some inline assembly still fails to compile. Keep stock Rust for production.',
+    '    CARGO_TARGET_DIR=target/scint-'+mac.compiler.slice(0,8)+' cargo +scint-0.1.0 test',
     'Verify the Mac archive manually with its adjacent checksum file.',
     '    shasum -a 256 -c scint-0.1.0-aarch64-apple-darwin.tar.gz.sha256',
     'Mac build times, executable sizes and program runtime on three projects: '+macReport]

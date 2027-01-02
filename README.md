@@ -54,7 +54,7 @@ Open a native ARM64 terminal on your Mac. You’ll need rustup and the Xcode Com
 curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install-macos.sh | sh
 ```
 
-The [Mac installer](scripts/install-macos.sh) checks the archive and the extracted files before linking the toolchain. This is an early preview. Read the [Mac results and limits](benchmarks/apple-silicon) before trying a large workspace.
+The [Mac installer](scripts/install-macos.sh) checks the archive and the extracted files before linking the toolchain. If you already installed the Mac preview, rerun the command above for the [linker fix](benchmarks/apple-silicon/preview.md). It keeps the original files for rollback. If you used `target/scint-0.1.0` before, use `target/scint-5f867dc8` in the commands below for a fresh build.
 
 ### Linux and WSL 2
 
@@ -68,7 +68,7 @@ The [Linux installer](scripts/install-preview.sh) verifies the archive and every
 
 ### Run your own code
 
-Check `rustc +scint-0.1.0 -vV`. The commit hash starts with `8202312f` on Linux and `2f211a9a` on Apple Silicon.
+Check `rustc +scint-0.1.0 -vV`. The commit hash starts with `8202312f` on Linux and `5f867dc8` on Apple Silicon.
 
 From a project directory, give Scint its own target directory so its artifacts stay separate from stock Cargo. Run your test suite first, then try a release build.
 
@@ -83,9 +83,9 @@ Omit `+scint-0.1.0` to return to your usual toolchain. Keep stock Rust for produ
 
 ### Apple Silicon preview
 
-Across hexyl, ripgrep and Just on an Apple M1 (Virtual) runner, clean release builds ran **4.03× as fast** as stock Rust 1.100.0. Dev builds ran **1.66× as fast** and clean checks ran **1.47× as fast**.
+Across hexyl, ripgrep and Just on an Apple M1 (Virtual) runner, clean release builds ran **4.39× as fast** as stock Rust 1.100.0. Dev builds ran **1.73× as fast** and clean checks ran **1.53× as fast**.
 
-The three executables used **55.0% more disk space**. Across nine tasks they took **11.8% more time** to run. All 432 timed launches matched stock on standard output and standard error.
+The three executables used **50.5% more disk space**. Across nine tasks they took **7.5% more time** to run. All 432 timed launches matched stock on standard output and standard error.
 
 [Mac timings and test results](benchmarks/apple-silicon) · [Interactive Mac charts](https://tryscint.dev/#apple-silicon)
 

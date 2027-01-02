@@ -61,7 +61,7 @@ const source = text('src/flight.html')
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
   .replace('{{releaseHash}}',linux.compiler.slice(0,8))
-  .replace('{{macHash}}',mac.compiler.slice(0,8))
+  .replaceAll('{{macHash}}',mac.compiler.slice(0,8))
   .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
 const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
 const hare=mark.match(/<path [^>]+\/>/)[0]

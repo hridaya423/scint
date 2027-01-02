@@ -1,7 +1,7 @@
 import { open } from './gpu.mjs'
 import { pathToFileURL } from 'node:url'
 import { mkdir } from 'node:fs/promises'
-import {linux, programs, memory, wsl, mac, macBuilds, macReport} from '../benchmarks/data.mjs'
+import {linux, programs, memory, wsl, mac, macBuilds, macM4, macPrograms, macReport} from '../benchmarks/data.mjs'
 import assert from 'node:assert/strict'
 
 const {commands,compiler} = linux
@@ -320,6 +320,14 @@ try {
       }[i]
       if(metric) {
         const [task,field] = metric
+        if (i<=25) {
+          const ratios = ['hexyl','ripgrep','just'].map(project=>{
+            const time = tool => median(macM4.filter(r=>r.project===project && r.tool===tool && r.task===task).map(r=>r[field]),2)
+            return time('stock') / time('scint')
+          })
+          const speed = Math.cbrt(ratios.reduce((a,b)=>a*b,1)).toFixed(2)
+          assert.ok((await panel.locator('.method').textContent()).includes('M4 Pro with two Cargo jobs, Scint ran this command '+speed+'× as fast'))
+        }
         const divisor = unit==='s' ? 1000 : unit==='MiB' ? 1024**2 : 1
         for (const row of await panel.locator('tbody tr').all()) {
           const label=await row.locator('th').innerText()
@@ -328,6 +336,25 @@ try {
             assert.equal(await row.locator('td').nth(n+1).textContent(),(median(samples.map(r=>r[field]))/divisor).toFixed(2)+unit)
           }
         }
+      }
+      if(i===34) {
+        const tasks=new Map([
+          ['rg · literal','literal'], ['rg · regex','regex'], ['rg · alternation','alt'], ['rg · Unicode','unicode'],
+          ['just · list','list'], ['just · summary','summary'], ['just · dump','dump'], ['just · dry run','dry-run'],
+          ['hexyl · dump','hexdump']
+        ])
+        const rows=await panel.locator('tbody tr').all()
+        assert.equal(rows.length,tasks.size)
+        for(const row of rows) {
+          const label=await row.locator('th').innerText()
+          const task=tasks.get(label)
+          assert.ok(tasks.delete(label), 'Unknown or duplicate runtime row '+label)
+          const samples=macPrograms.filter(r=>r.task===task)
+          const times=['stock','scint'].map(tool=>median(samples.filter(r=>r.tool===tool).map(r=>r.ns),24)/1e6)
+          const cells=await row.locator('td:not(.tracks)').allTextContents()
+          assert.deepEqual(cells,[...times.map(t=>t.toFixed(2)+'ms'), (times[0]/times[1]).toFixed(2)+'×'])
+        }
+        await shot('apple-silicon-runtime','#results')
       }
       if(i===23) await shot('apple-silicon','#results')
     }

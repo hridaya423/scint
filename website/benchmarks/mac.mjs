@@ -1,4 +1,4 @@
-import {mac, macBuilds, macPrograms} from './data.mjs'
+import {mac, macBuilds, macM4, macPrograms} from './data.mjs'
 
 const fixtures = ['hexyl', 'ripgrep', 'just']
 const searches = {
@@ -26,12 +26,17 @@ export function macResults(panel, median, change, percent) {
   for (const [name, task, field, unit, note] of builds) {
     const weight = task === 'test' ? '' : ' We took the geometric mean of the three project ratios.'
     const projects = task === 'test' ? ['hexyl'] : fixtures
-    const rows = projects.map(label => {
-      const runs = macBuilds.filter(r => r.project === label && r.task === task)
-      const value = tool => median(runs.filter(r => r.tool === tool).map(r => r[field])) / (field === 'bytes' ? 1024**2 : 1)
+    const measurements = (samples, rounds) => projects.map(label => {
+      const runs = samples.filter(r => r.project === label && r.task === task)
+      const value = tool => median(runs.filter(r => r.tool === tool).map(r => r[field]), rounds) / (field === 'bytes' ? 1024**2 : 1)
       return {label, stock:value('stock'), scint:value('scint')}
     })
-    const ratio = 1 + change(rows.map(r => r.stock / r.scint))
+    const speed = rows => 1 + change(rows.map(r => r.stock / r.scint))
+    const rows = measurements(macBuilds, 6)
+    const ratio = speed(rows)
+    const local = ['release', 'dev', 'check'].includes(field)
+      ? ` In a separate two-round test on an M4 Pro with two Cargo jobs, Scint ran this command ${speed(measurements(macM4, 2)).toFixed(2)}× as fast as stock.`
+      : ''
     const command = ['after', 'broken', 'repair'].includes(field) ? 'cargo check' : commands[task]
     const scope = task === 'test' ? 'On hexyl' : 'Across three projects'
     const summary = field === 'bytes'
@@ -40,7 +45,7 @@ export function macResults(panel, median, change, percent) {
       ? `Across three projects, the Mac preview reported the type error in <strong>${percent(1/ratio-1)} time</strong> than stock Cargo.`
       : `${scope}, the Mac preview ran <code>${command}</code> <strong>${ratio.toFixed(2)}× as fast</strong> as stock Cargo.`
     panel('Apple Silicon', name, unit,
-      `${note} Medians of six runs with dependencies downloaded. We alternated which tool ran first. ${environment}${weight}`, rows, summary)
+      `${note} Medians of six runs with dependencies downloaded. We alternated which tool ran first. ${environment}${weight}${local}`, rows, summary)
   }
   const rows = Object.entries(searches).map(([task,label]) => {
     const samples = macPrograms.filter(r => r.task === task)

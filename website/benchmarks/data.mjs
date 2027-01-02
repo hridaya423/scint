@@ -19,6 +19,7 @@ export const measured = `<a href="${source}">Scint v0.1.0 (${revision})</a>`
 const apple = 'benchmarks/apple-silicon'
 export const mac = JSON.parse(read('build.json', apple))
 export const macBuilds = lines('mac.jsonl', apple)
+export const macM4 = lines('m4.jsonl', apple)
 export const macPrograms = lines('programs.jsonl', apple)
 export const macReport = repo + '/tree/main/' + apple
 export const macMeasured = `<a href="${repo}/commit/${mac.revision}">Scint v0.1.0 (${mac.revision.slice(0,7)})</a>`

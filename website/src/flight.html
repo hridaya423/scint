@@ -176,8 +176,8 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
         <div class="answer">
           <p>Use a native ARM64 terminal with rustup and the Xcode Command Line Tools. Read the <a href="https://github.com/hridaya423/scint/blob/main/scripts/install-macos.sh">Mac installer</a> or see the <a href="#apple-silicon">Apple Silicon benchmarks</a>.</p>
           <pre data-label="Install Scint">curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install-macos.sh | sh</pre>
-          <p>This is an early build. Run your tests in a separate target directory and compare the output with your usual toolchain.</p>
-          <pre data-label="Run your tests">CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
+          <p>Already using the preview? Run the installer again for the <a href="https://github.com/hridaya423/scint/blob/main/benchmarks/apple-silicon/preview.md">Mac linker fix</a>. Test in a fresh target directory.</p>
+          <pre data-label="Run your tests">CARGO_TARGET_DIR=target/<wbr>scint-{{macHash}} cargo +scint-0.1.0 test</pre>
         </div>
       </details>
       <details name="platform">
