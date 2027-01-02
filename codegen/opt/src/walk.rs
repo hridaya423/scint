@@ -511,6 +511,26 @@ fn plain(i: &Inst) -> bool {
     i.aux & (Mem::ORDER | Mem::VOLATILE) == 0
 }
 
+/// Facts carried through both paths keep their order. Independent writes can establish them in any order.
+fn intersect<T, K: PartialEq>(here: &mut Vec<T>, other: &[T], key: impl Fn(&T) -> K) {
+    if other.is_empty() {
+        here.clear();
+        return;
+    }
+    let mut next = 0;
+    here.retain(|m| {
+        let want = key(m);
+        let same = |o: &T| key(o) == want;
+        let (before, rest) = other.split_at(next);
+        if let Some(n) = rest.iter().position(same) {
+            next += n + 1;
+            true
+        } else {
+            before.iter().any(same)
+        }
+    });
+}
+
 impl Walk {
     pub fn run(&mut self, b: &mut Body, out: &mut Body) {
         self.once(b, out);
@@ -829,7 +849,7 @@ impl Walk {
         reset(&mut self.to, n, NO);
         reset(&mut self.dropped, b.insts.len(), false);
         reset(&mut self.into, n, NO);
-        reset(&mut self.saved_at, n, (0, 0));
+        self.saved_at.resize(n, (0, 0));
         self.edges.clear();
         self.pool.clear();
         self.ends.clear();
@@ -840,7 +860,7 @@ impl Walk {
         self.block_of.clear();
         self.saved.clear();
         self.saved_wide.clear();
-        reset(&mut self.wide_at, n, (0, 0));
+        self.wide_at.resize(n, (0, 0));
         let size = (b.insts.len() * 2).next_power_of_two();
         reset(&mut self.table, size, (0, NO));
         for k in 0..n {
@@ -869,8 +889,6 @@ impl Walk {
         out.blocks.last_mut().unwrap().landing = q.landing;
         let first = q.start as usize;
         let params = q.params as usize;
-        self.memory.clear();
-        self.wide.clear();
         let mut one = None;
         if k == 0 || self.header[k] {
             for p in first..first + params {
@@ -900,23 +918,35 @@ impl Walk {
                 }
             }
         }
-        if k > 0 && !self.odd {
+        if k == 0 || self.odd {
+            self.memory.clear();
+            self.wide.clear();
+        } else {
             let e = self.edges[self.into[k] as usize];
-            let (from, to) = self.saved_at[e.from as usize];
-            self.memory.extend_from_slice(&self.saved[from as usize..to as usize]);
-            let (from, to) = self.wide_at[e.from as usize];
-            self.wide.extend_from_slice(&self.saved_wide[from as usize..to as usize]);
+            // Edges are prepended. If the last block copied leads here, its facts are still live.
+            if self.to[e.from as usize] + 1 != self.to[k] {
+                let (from, to) = self.saved_at[e.from as usize];
+                self.memory.clear();
+                self.memory.extend_from_slice(&self.saved[from as usize..to as usize]);
+                let (from, to) = self.wide_at[e.from as usize];
+                self.wide.clear();
+                self.wide.extend_from_slice(&self.saved_wide[from as usize..to as usize]);
+            }
+            let mut prev = e.from;
             let mut at = e.next;
-            while at != NO {
+            while at != NO && (!self.memory.is_empty() || !self.wide.is_empty()) {
                 let f = &self.edges[at as usize];
+                at = f.next;
+                if f.from == prev {
+                    continue;
+                }
+                prev = f.from;
                 let (from, to) = self.saved_at[f.from as usize];
                 let other = &self.saved[from as usize..to as usize];
-                self.memory.retain(|m| other.iter().any(|o| (o.at, o.offset, o.ty, o.value) == (m.at, m.offset, m.ty, m.value)));
+                intersect(&mut self.memory, other, |m| (m.at, m.offset, m.ty, m.value));
                 let (from, to) = self.wide_at[f.from as usize];
                 let other = &self.saved_wide[from as usize..to as usize];
-                let key = |w: &Wide| (w.at, w.offset, w.old.size, w.byte, w.from, w.from_offset);
-                self.wide.retain(|m| other.iter().any(|o| key(o) == key(m)));
-                at = f.next;
+                intersect(&mut self.wide, other, |w| (w.at, w.offset, w.old.size, w.byte, w.from, w.from_offset));
             }
             if self.header[k] {
                 // What no round changes. All blocks of the loop stand between the first and `last`.
@@ -983,12 +1013,6 @@ impl Walk {
                 None => break,
             }
         }
-        self.saved_at[k] = (self.saved.len() as u32, 0);
-        self.saved.extend_from_slice(&self.memory);
-        self.saved_at[k].1 = self.saved.len() as u32;
-        self.wide_at[k] = (self.saved_wide.len() as u32, 0);
-        self.saved_wide.extend_from_slice(&self.wide);
-        self.wide_at[k].1 = self.saved_wide.len() as u32;
         out.end();
     }
 
@@ -2119,8 +2143,10 @@ impl Walk {
                 return Some(t);
             }
         }
+        let mut save = false;
         for (n, &(case, e)) in raw.iter().enumerate() {
             let t = l[e];
+            save |= t > k + 1;
             let from = self.pool.len() as u32;
             for &a in &l[e + 2..][..l[e + 1] as usize] {
                 let a = self.take(b, Ref(a), out, k);
@@ -2130,6 +2156,15 @@ impl Walk {
             let case = if case == NONE { NONE } else { self.take(b, case, out, k) };
             self.edges.push(Edge { to: t, case, from: k, args: (from, self.pool.len() as u32), before, next: self.into[t as usize] });
             self.into[t as usize] = self.edges.len() as u32 - 1;
+        }
+        // Earlier blocks are done and the next can use the live vectors directly.
+        if save && !self.odd {
+            let start = self.saved.len() as u32;
+            self.saved.extend_from_slice(&self.memory);
+            self.saved_at[k as usize] = (start, self.saved.len() as u32);
+            let start = self.saved_wide.len() as u32;
+            self.saved_wide.extend_from_slice(&self.wide);
+            self.wide_at[k as usize] = (start, self.saved_wide.len() as u32);
         }
         let new = self.push(b, v, i, out, k);
         self.ends.push(End { inst: new.0, args, edges: (first, self.edges.len() as u32) });
@@ -2183,4 +2218,33 @@ impl ListOr for Body {
     fn list_or_empty(&self, i: &Inst) -> &[u32] {
         if i.op.has_list() { self.list(i.c) } else { &[] }
     }
+}
+
+#[test]
+fn repeated_edges_share_the_last_blocks_memory() {
+    let mut b = form::text::read("sig rust 0 i64.plain.0.0 ptr.plain.0.0 -> i64.plain.0.0
+block 0
+  v0 = param.i64 0 _ _ 0 @0
+  v1 = param.ptr 0 _ _ 1 @0
+  v2 = set.none 0 v1 0 8 @0
+  v3 = store.i64 0 v1 37 8 @0
+  v4 = switch.i64 0 v0 _ [#1,#0,1,#1,#0,2,#1,#0] @0
+block 1
+  v5 = load.i64 0 v1 _ 0 @0
+  v6 = load.i64 0 v1 _ 8 @0
+  v7 = add.i64 0 v5 v6 0 @0
+  v8 = ret.none 0 _ _ [v7] @0").unwrap();
+    crate::verify(&b).unwrap();
+    let mut walk = Walk::default();
+    walk.run(&mut b, &mut Body::default());
+    crate::verify(&b).unwrap();
+    assert_eq!(b.list(b.insts.last().unwrap().c), &[Ref::int(37).unwrap().0]);
+    assert!(walk.saved.is_empty() && walk.saved_wide.is_empty());
+}
+
+#[test]
+fn intersection_keeps_the_first_paths_order_and_metadata() {
+    let mut here = vec![(1, 0), (2, 1), (3, 2), (2, 3)];
+    intersect(&mut here, &[(2, 4), (1, 5)], |m| m.0);
+    assert_eq!(here, [(1, 0), (2, 1), (2, 3)]);
 }
