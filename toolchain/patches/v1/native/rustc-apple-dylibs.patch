@@ -1,0 +1,33 @@
+diff --git a/compiler/rustc/build.rs b/compiler/rustc/build.rs
+index 42d20496c8..a38496687f 100644
+--- a/compiler/rustc/build.rs
++++ b/compiler/rustc/build.rs
+@@ -4,6 +4,7 @@
+
+ fn main() {
+     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib");
++    println!("cargo:rustc-link-arg=-Wl,-dead_strip_dylibs");
+     #[cfg(feature = "mimalloc")]
+     mimalloc();
+
+diff --git a/compiler/rustc_driver/build.rs b/compiler/rustc_driver/build.rs
+index 8ed7e71202..feed471eb1 100644
+--- a/compiler/rustc_driver/build.rs
++++ b/compiler/rustc_driver/build.rs
+@@ -5,6 +5,7 @@
+ fn main() {
+     let target_os = env::var("CARGO_CFG_TARGET_OS");
+     if target_os.as_deref() == Ok("macos") {
++        println!("cargo:rustc-link-arg=-Wl,-dead_strip_dylibs");
+         println!("cargo:rerun-if-changed=../rustc/mimalloc");
+         cc::Build::new()
+             .include("../rustc/mimalloc/include")
+diff --git a/src/tools/rustdoc/build.rs b/src/tools/rustdoc/build.rs
+index a3d8829d1c..cc9ca0cc5a 100644
+--- a/src/tools/rustdoc/build.rs
++++ b/src/tools/rustdoc/build.rs
+@@ -1,3 +1,4 @@
+ fn main() {
+     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib");
++    println!("cargo:rustc-link-arg=-Wl,-dead_strip_dylibs");
+ }
