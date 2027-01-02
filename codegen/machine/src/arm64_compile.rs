@@ -324,7 +324,12 @@ impl Compiler {
                     continue;
                 }
                 if let Some(offset) = address {
-                    self.indexed_memory(b, u, n, offset, i);
+                    self.indexed_memory(b, u, q.start, n, offset, i);
+                } else if matches!(i.op, Op::ZExt | Op::SExt) && i.ty == Ty::I64
+                    && n + 1 < q.end && self.uses[n as usize] == 1
+                    && self.extended_arithmetic(b, u, n, i)
+                {
+                    instructions.next();
                 } else if matches!(i.op, Op::Load | Op::Store) && n + 1 < q.end
                     && self.pair_memory(b, n)
                 {
@@ -480,6 +485,7 @@ impl Compiler {
                 }
             }
             let mut vectors = [0; 16];
+            let mut extra = None;
             let mut held = self.colors.vectors(k);
             while held != 0 {
                 vectors[held.trailing_zeros() as usize] = q.end;
@@ -507,6 +513,18 @@ impl Compiler {
                     } else if let Some(r) = vectors.iter().position(|&end| end <= id) {
                         self.home[v] = REGISTER | (16 + r as u32);
                         vectors[r] = last;
+                    } else if i.op != Op::Param && last < q.end - 1 {
+                        // v4..v7 are scratch for edge shuffles and inline copies. Only
+                        // borrow them inside the block, after its last copy. Scan once
+                        // and only under pressure. `last` already excludes live-through calls.
+                        let regs = extra.get_or_insert_with(|| {
+                            let copy = b.insts[v + 1..q.end as usize].iter().rposition(|j| j.op == Op::Copy);
+                            [copy.map_or(0, |p| id + 1 + p as u32); 4]
+                        });
+                        if let Some(r) = regs.iter().position(|&end| end <= id) {
+                            self.home[v] = REGISTER | (4 + r as u32);
+                            regs[r] = last;
+                        }
                     }
                     continue;
                 }
@@ -533,6 +551,16 @@ impl Compiler {
                         continue;
                     }
                 } else if last & REGISTER == 0 {
+                    // A global register is reserved for the whole block. A local
+                    // change of type that leaves every bit intact can share it.
+                    if matches!(i.op, Op::Bits | Op::ZExt)
+                        && let Kind::Value(src) = i.a.kind()
+                        && self.colors.global(src as usize) && register(self.home[src as usize]).is_some()
+                        && (i.op == Op::Bits && is64(t) || i.op == Op::ZExt && Self::zero_extended(b, i.a, i.from()))
+                    {
+                        self.home[v] = self.home[src as usize];
+                        continue;
+                    }
                     // Calls reserve all outgoing arguments, x8 (indirect result)
                     // and x15 (indirect function address).
                     let end = &b.insts[last as usize];
@@ -626,6 +654,9 @@ impl Compiler {
             }
             if t == Ty::V256 {
                 return Err("a vector of 32 bytes");
+            }
+            if self.uses[v] == 0 {
+                continue;
             }
             let big = t == Ty::V128;
             if big {
@@ -898,6 +929,24 @@ impl Compiler {
         self.get(b, u, r, scratch);
         scratch
     }
+    fn extended_arithmetic(&mut self, b: &Body, u: &Unit, n: u32, ext: &Inst) -> bool {
+        let i = &b.insts[n as usize + 1];
+        let other = match i.op {
+            Op::Add | Op::Sub if i.b == Ref::value(n) => i.a,
+            Op::Add if i.a == Ref::value(n) => i.b,
+            _ => return false,
+        };
+        if !matches!(other.kind(), Kind::Value(_)) || self.uses[n as usize + 1] == 0 {
+            return false;
+        }
+        let base = self.source(b, u, other, X9);
+        let index = self.source(b, u, ext.a, X10);
+        let dst = self.destination(n + 1, X9);
+        self.asm.addsub_extended(dst, base, index, i.op == Op::Sub, ext.op == Op::SExt, bytes(ext.from()));
+        self.put_raw(n + 1, dst);
+        true
+    }
+
     fn pair_memory(&mut self, b: &Body, n: u32) -> bool {
         let k = n as usize;
         let (i, j) = (&b.insts[k], &b.insts[k + 1]);
@@ -949,7 +998,7 @@ impl Compiler {
             && access.aux & Bits::ORDER == 0 && addr.aux < 64
     }
 
-    fn indexed_memory(&mut self, b: &Body, u: &Unit, n: u32, addr: &Inst, i: &Inst) {
+    fn indexed_memory(&mut self, b: &Body, u: &Unit, start: u32, n: u32, addr: &Inst, i: &Inst) {
         let size = mem_size(i.ty);
         let load = i.op == Op::Load;
         let base = self.source(b, u, addr.a, X9);
@@ -964,11 +1013,27 @@ impl Compiler {
         let address = if let Kind::Int(k) = addr.b.kind() {
             Some((base, (k as i64).wrapping_shl(addr.aux as u32).wrapping_add(bias)))
         } else {
-            let index = self.source(b, u, addr.b, X10);
-            if bias == 0 && (addr.aux == 0 || addr.aux == size as u16) {
+            // In an unrolled loop the previous instruction can already hold
+            // the next index. The deferred offset has written no register.
+            let scale = addr.aux == 0 || addr.aux == size as u16;
+            let advanced = if scale && bias != 0 && n >= start + 2 {
+                let k = n as usize - 2;
+                let add = &b.insts[k];
+                if self.uses[k] != 0 && add.op == Op::Add && add.ty == Ty::I64 && add.a == addr.b
+                    && matches!(add.b.kind(), Kind::Int(x) if (x as i64) << addr.aux == bias)
+                {
+                    register(self.home[k])
+                } else { None }
+            } else { None };
+            if let Some(index) = advanced {
+                self.asm.indexed(load, reg, base, index, addr.aux, size);
+                None
+            } else if bias == 0 && scale {
+                let index = self.source(b, u, addr.b, X10);
                 self.asm.indexed(load, reg, base, index, addr.aux, size);
                 None
             } else {
+                let index = self.source(b, u, addr.b, X10);
                 self.asm.add_reg_lsl(X9, base, index, addr.aux as u32, true);
                 Some((X9, bias))
             }
@@ -1001,18 +1066,19 @@ impl Compiler {
     fn ldr_pageoff(&mut self, rt: u8, rn: u8, sym: u32, fix: Fix) {
         self.asm.ldr_pageoff(rt, rn, sym, fix);
     }
-    fn unsigned(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, scratch: u8) -> u8 {
-        let src = self.source(b, u, r, scratch);
+    fn zero_extended(b: &Body, r: Ref, t: Ty) -> bool {
         // These definitions write the entire word, including the high bits.
         // The ABI gives no such guarantee for a parameter or return value.
-        if let Kind::Value(v) = r.kind() {
-            let def = &b.insts[v as usize];
-            if matches!(def.op, Op::Load | Op::Trunc | Op::ZExt | Op::Cmp | Op::Select |
-                Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor)
-                && def.result().is_int() && bytes(def.result()) <= bytes(t)
-            {
-                return src;
-            }
+        let Kind::Value(v) = r.kind() else { return false };
+        let def = &b.insts[v as usize];
+        matches!(def.op, Op::Load | Op::Trunc | Op::ZExt | Op::Cmp | Op::Select |
+            Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor)
+            && def.result().is_int() && bytes(def.result()) <= bytes(t)
+    }
+    fn unsigned(&mut self, b: &Body, u: &Unit, r: Ref, t: Ty, scratch: u8) -> u8 {
+        let src = self.source(b, u, r, scratch);
+        if Self::zero_extended(b, r, t) {
+            return src;
         }
         match t {
             Ty::I8 => self.asm.uxtb(scratch, src),
@@ -1149,8 +1215,8 @@ impl Compiler {
         let (to, start, len, before) = self.ways[k];
         let first = b.blocks[to as usize].start + before;
         b.lists[start as usize..][..len as usize].iter().enumerate().all(|(j, &arg)| {
-            matches!(Ref(arg).kind(), Kind::Value(v)
-                if self.home[v as usize] == self.home[first as usize + j])
+            let dest = self.home[first as usize + j];
+            dest == NONE || matches!(Ref(arg).kind(), Kind::Value(v) if self.home[v as usize] == dest)
         })
     }
 
@@ -2634,7 +2700,7 @@ impl Compiler {
     }
 
     fn copy_ref_to(&mut self, b: &Body, u: &Unit, r: Ref, dest: u32, ty: Ty) {
-        if matches!(r.kind(), Kind::Value(v) if self.home[v as usize] == dest) {
+        if dest == NONE || matches!(r.kind(), Kind::Value(v) if self.home[v as usize] == dest) {
             return;
         }
         let d = dest as i64;
@@ -2654,7 +2720,7 @@ impl Compiler {
         } else if let Some(reg) = register(dest) {
             self.get(b, u, r, reg);
         } else {
-            let src = self.source(b, u, r, X12);
+            let src = if matches!(r.kind(), Kind::Int(0)) { 31 } else { self.source(b, u, r, X12) };
             self.store_at(Asz::X, src, SP, d);
         }
     }

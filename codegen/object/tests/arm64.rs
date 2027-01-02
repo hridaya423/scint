@@ -2813,6 +2813,78 @@ fn all_logical_immediates() {
 }
 
 #[test]
+fn local_vector_pressure() {
+    let mut m = MachO::new();
+    for (key, name) in ["local_twenty", "copy_twenty"].into_iter().enumerate() {
+        let (mut b, ps) = start(&[arg(Ty::Ptr); 2], &[]);
+        let mut live = Vec::new();
+        for k in 0..20 {
+            live.push(inst(&mut b, Op::Load, Ty::V128, 0, ps[0], Ref::NONE, 16 * k));
+        }
+        if key == 1 {
+            inst(&mut b, Op::Copy, Ty::None, 0, ps[1], ps[0], Ref::int(63).unwrap().0);
+        }
+        for (k, v) in live.into_iter().enumerate() {
+            inst(&mut b, Op::Store, Ty::V128, 0, ps[1], v, 64 + 16 * k as u32);
+        }
+        let list = b.add_list(&[]);
+        inst(&mut b, Op::Return, Ty::None, 0, Ref::NONE, Ref::NONE, list);
+        b.end();
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+        if key == 0 {
+            assert_eq!(c.frame_size, 0, "twenty local vectors should fit without spills");
+        }
+        export(&mut m, key as u32, name, &b);
+    }
+    link_run("local_vectors", &m.finish().unwrap(), r#"
+#include <string.h>
+extern void local_twenty(const void *, void *), copy_twenty(const void *, void *);
+int main(void) {
+    unsigned char src[320], dst[384] = {0};
+    for (int i = 0; i < 320; ++i) src[i] = (i * 17 + i / 16) & 255;
+    local_twenty(src, dst);
+    if (memcmp(src, dst + 64, 320)) return 1;
+    memset(dst, 0, sizeof(dst));
+    copy_twenty(src, dst);
+    return memcmp(src, dst, 63) || dst[63] || memcmp(src, dst + 64, 320);
+}
+"#, false);
+}
+
+#[test]
+fn local_cast_and_dead_edge() {
+    let (mut b, ps) = start(&[arg(Ty::Ptr), arg(Ty::I32)], &[arg(Ty::I64)]);
+    let loaded = inst(&mut b, Op::Load, Ty::I32, 0, ps[0], Ref::NONE, 0);
+    let list = b.add_list(&[1, 1, Ref::int(7).unwrap().0]);
+    inst(&mut b, Op::Jump, Ty::None, 0, Ref::NONE, Ref::NONE, list);
+    b.end();
+    b.begin(false, false);
+    param(&mut b, Ty::I64, 0);
+    let wide = inst(&mut b, Op::ZExt, Ty::I64, 0, loaded, Ref::NONE, Ty::I32 as u32);
+    let arg = inst(&mut b, Op::ZExt, Ty::I64, 0, ps[1], Ref::NONE, Ty::I32 as u32);
+    let sum = inst(&mut b, Op::Add, Ty::I64, 0, wide, arg, 0);
+    let again = inst(&mut b, Op::ZExt, Ty::I64, 0, loaded, Ref::NONE, Ty::I32 as u32);
+    let result = inst(&mut b, Op::Add, Ty::I64, 0, sum, again, 0);
+    ret_one(&mut b, result);
+    form::verify::verify_final(&b).unwrap();
+    let mut c = Compiler::default();
+    c.compile(&b, &Unit { is_local: &|_| true }).unwrap();
+    assert_eq!(c.frame_size, 16, "only the two saved registers need space");
+    let mut m = MachO::new();
+    export(&mut m, 0, "widen", &b);
+    link_run("local_cast", &m.finish().unwrap(), r#"
+#include <stdint.h>
+extern uint64_t widen(const uint32_t *, uint32_t);
+int main(void) {
+    uint32_t x = 0xfedcba98u;
+    return widen(&x, 0x87654321u) != 2ull * x + 0x87654321u;
+}
+"#, false);
+}
+
+#[test]
 fn vector_halves_with_and_without_spills() {
     let mut m = MachO::new();
     let cases = [("small", 2), ("spilled", 21), ("across", 15), ("around", 2), ("overflow", 21)];
@@ -2906,7 +2978,7 @@ fn rotate_and_fan_out_across_registers_and_spills() {
     let mut cycle = vec![1, 90, rest.0];
     cycle.extend((0..64).map(|k| values[(k + 2) % 64].0));
     for i in [65, 64, 65, 66, 68, 3] {
-        cycle.push(values[i].0);
+        cycle.push(if i == 68 { word(0).0 } else { values[i].0 });
     }
     cycle.push(vectors.last().unwrap().0);
     cycle.extend(vectors[..vectors.len() - 1].iter().map(|v| v.0));
@@ -2942,9 +3014,121 @@ int main(void) {
         if (rotate_words(n) != hash) return 1;
         for (int i = 0; i < 64; ++i) b[i] = a[(i + 2) % 64];
         int from[] = {65, 64, 65, 66, 68, 3};
-        for (int i = 0; i < 6; ++i) b[64 + i] = a[from[i]];
+        for (int i = 0; i < 6; ++i) b[64 + i] = from[i] == 68 ? 0 : a[from[i]];
         for (int i = 0; i < 38; ++i) b[70 + i] = a[70 + (i + 36) % 38];
         memcpy(a, b, sizeof a);
+    }
+}
+"#, false);
+}
+
+#[test]
+fn add_and_sub_extend_the_operand_in_place() {
+    let mut m = MachO::new();
+    let mut declarations = String::new();
+    let mut checks = String::new();
+    let mut key = 0;
+    for narrow in [Ty::I8, Ty::I16, Ty::I32] {
+        for signed in [false, true] {
+            for (op, reverse) in [(Op::Add, false), (Op::Add, true), (Op::Sub, false), (Op::Sub, true)] {
+                let (mut b, ps) = start(&[arg(Ty::I64); 2], &[arg(Ty::I64)]);
+                let lo = inst(&mut b, Op::Trunc, narrow, 0, ps[1], Ref::NONE, ty_index(Ty::I64));
+                let ext = if signed { Op::SExt } else { Op::ZExt };
+                let wide = inst(&mut b, ext, Ty::I64, 0, lo, Ref::NONE, ty_index(narrow));
+                let (x, y) = if reverse { (wide, ps[0]) } else { (ps[0], wide) };
+                let sum = inst(&mut b, op, Ty::I64, 0, x, y, 0);
+                ret_one(&mut b, sum);
+                form::verify::verify_final(&b).unwrap();
+                let mut c = Compiler::default();
+                c.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+                let fused = c.asm.code.chunks_exact(4).any(|w| {
+                    u32::from_le_bytes(w.try_into().unwrap()) & 0xbfe0_0000 == 0x8b20_0000
+                });
+                assert_eq!(fused, op == Op::Add || !reverse, "expected extended arithmetic");
+                let name = format!("fold_ext_{key}");
+                add_fn(&mut m, &mut key, &name, &b);
+                declarations += &format!("extern uint64_t {name}(uint64_t,uint64_t);\n");
+                let cast = format!("{}int{}_t", if signed { "" } else { "u" }, narrow.bytes() * 8);
+                let value = format!("(uint64_t)({cast})y");
+                let (a, b) = if reverse { (value.as_str(), "x") } else { ("x", value.as_str()) };
+                let sign = if op == Op::Sub { "-" } else { "+" };
+                checks += &format!("if ({name}(x,y) != {a} {sign} {b}) return {key};\n");
+            }
+        }
+    }
+    link_run("extend", &m.finish().unwrap(), &format!(r#"
+#include <stdint.h>
+{declarations}
+int main(void) {{
+    uint64_t x = UINT64_MAX - 8;
+    for (int i=0; i<65; ++i) {{
+        uint64_t y = i == 64 ? 0 : UINT64_MAX << i;
+        {checks}
+    }}
+    return 0;
+}}"#), false);
+}
+
+#[test]
+fn use_the_incremented_array_index() {
+    let mut m = MachO::new();
+    let mut key = 0;
+    let mut decl = String::new();
+    let mut checks = String::new();
+    for (bias, increment) in [(1i32,1),(-2,-2),(1,2),(0,2)] {
+        let name = format!("step_{key}");
+        let (mut b, args) = start(&[arg(Ty::Ptr), arg(Ty::I64)], &[arg(Ty::I64)]);
+        let j = inst(&mut b, Op::Add, Ty::I64, 0, args[1], Ref::int(increment).unwrap(), 0);
+        let addr = inst(&mut b, Op::Offset, Ty::Ptr, 3, args[0], args[1], (8*bias+8) as u32);
+        let val = inst(&mut b, Op::Load, Ty::I64, 3<<8, addr, Ref::NONE, (-8i32) as u32);
+        let r = inst(&mut b, Op::Add, Ty::I64, 0, val, j, 0);
+        ret_one(&mut b, r);
+        form::verify::verify_final(&b).unwrap();
+        let mut c = Compiler::default();
+        c.compile(&b, &Unit { is_local: &|_| false }).unwrap();
+        let indexed = c.asm.code.chunks_exact(4).any(|w| u32::from_le_bytes(w.try_into().unwrap()) & 0xffe0_fc00 == 0xf860_7800);
+        assert_eq!(indexed, i64::from(bias) == increment || bias == 0, "bias {bias} increment {increment}");
+        add_fn(&mut m, &mut key, &name, &b);
+        decl.push_str(&format!("extern long {name}(const long *, long);\n"));
+        checks.push_str(&format!("if ({name}(a, i) != a[i+({bias})] + i + ({increment})) return {key};\n"));
+    }
+    link_run("indices", &m.finish().unwrap(), &format!(r#"
+{decl}
+int main(void) {{
+    const long a[]={{11,33,55,77,99,121,143,165,187,209,231,253}};
+    for(long i=2;i<10;++i){{{checks}}}
+    return 0;
+}}
+"#), false);
+}
+
+#[test]
+fn share_pointer_bits_and_stored_index() {
+    let (mut b, args) = start(&[arg(Ty::Ptr), arg(Ty::I64)], &[arg(Ty::I64)]);
+    let jump = b.add_list(&[1, 0]);
+    inst(&mut b, Op::Jump, Ty::None, 0, Ref::NONE, Ref::NONE, jump);
+    b.end();
+    b.begin(false, false);
+    let bits = inst(&mut b, Op::Bits, Ty::I64, 0, args[0], Ref::NONE, ty_index(Ty::Ptr));
+    let next = inst(&mut b, Op::Add, Ty::I64, 0, args[1], Ref::int(1).unwrap(), 0);
+    let at = inst(&mut b, Op::Offset, Ty::Ptr, 3, args[0], args[1], 8);
+    inst(&mut b, Op::Store, Ty::I64, 3 << 8, at, next, 0);
+    let first = inst(&mut b, Op::Load, Ty::I64, 3 << 8, args[0], Ref::NONE, 0);
+    let value = inst(&mut b, Op::Add, Ty::I64, 0, bits, first, 0);
+    ret_one(&mut b, value);
+    form::verify::verify_final(&b).unwrap();
+    let mut m = MachO::new();
+    export(&mut m, 0, "advance", &b);
+    link_run("store_index", &m.finish().unwrap(), r#"
+#include <stdint.h>
+extern uintptr_t advance(long *, long);
+int main(void) {
+    for (long n = -1; n < 10; ++n) {
+        long a[12];
+        for (long j = 0; j < 12; ++j) a[j] = j + 32;
+        if (advance(a, n) != (uintptr_t)a + (n == -1 ? 0 : 32)) return 1;
+        for (long j = 0; j < 12; ++j)
+            if (a[j] != (j == n + 1 ? j : j + 32)) return 2;
     }
 }
 "#, false);
