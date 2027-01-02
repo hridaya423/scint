@@ -126,7 +126,7 @@ impl Tables {
 
 /// The table that `rust_eh_personality` reads. An address without an entry stops the program, so all calls are in it.
 pub fn exceptions(calls: &[Call], o: &mut Vec<u8>) {
-    let mut sites = Vec::with_capacity(calls.len() * 5);
+    o.clear();
     let mut handler = false;
     let mut k = 0;
     while k < calls.len() {
@@ -144,36 +144,86 @@ pub fn exceptions(calls: &[Call], o: &mut Vec<u8>) {
         };
         handler |= action == 1;
         for v in [c.start, end - c.start, pad, action] {
-            uleb(&mut sites, v as u64);
+            uleb(o, v as u64);
         }
     }
-    o.clear();
-    o.push(0xff);
+    let sites = o.len();
     if !handler {
-        o.extend_from_slice(&[0xff, 1]);
-        uleb(o, sites.len() as u64);
-        o.extend_from_slice(&sites);
+        let mut header = [0u8; 16];
+        header[0] = 0xff;
+        header[1] = 0xff;
+        header[2] = 1;
+        let mut n = sites as u64;
+        let mut hlen = 3;
+        while n >= 128 {
+            header[hlen] = n as u8 | 128;
+            n >>= 7;
+            hlen += 1;
+        }
+        header[hlen] = n as u8;
+        hlen += 1;
+        o.resize(sites + hlen, 0);
+        o.copy_within(0..sites, hlen);
+        o[..hlen].copy_from_slice(&header[..hlen]);
         return;
     }
     // One action (type 1, no other) and one type: null, which stands for everything. The types end on a multiple of 4 and their
     // distance stands in front, so the padding is found by trying.
-    let mut size = Vec::new();
-    uleb(&mut size, sites.len() as u64);
-    let body = 1 + size.len() + sites.len() + 2;
-    o.push(0x9b);
-    let mut pad = 0;
-    let distance = loop {
-        let mut d = Vec::new();
-        uleb(&mut d, (body + pad + 4) as u64);
-        if (2 + d.len() + body + pad) % 4 == 0 {
-            break d;
+    let mut size = [0u8; 10];
+    let mut n = sites as u64;
+    let mut size_len = 0;
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            size[size_len] = b;
+            size_len += 1;
+            break;
+        }
+        size[size_len] = b | 0x80;
+        size_len += 1;
+    }
+    let body = 1 + size_len + sites + 2;
+    let mut pad = 0usize;
+    let mut distance = [0u8; 10];
+    let distance_len;
+    loop {
+        let mut d = body + pad + 4;
+        let mut len = 0;
+        loop {
+            let b = (d & 0x7f) as u8;
+            d >>= 7;
+            if d == 0 {
+                distance[len] = b;
+                len += 1;
+                break;
+            }
+            distance[len] = b | 0x80;
+            len += 1;
+        }
+        if (2 + len + body + pad) % 4 == 0 {
+            distance_len = len;
+            break;
         }
         pad += 1;
-    };
-    o.extend_from_slice(&distance);
-    o.push(1);
-    o.extend_from_slice(&size);
-    o.extend_from_slice(&sites);
-    o.extend_from_slice(&[1, 0]);
-    o.resize(o.len() + pad + 4, 0);
+    }
+    let header_len = 2 + distance_len + 1 + size_len;
+    let tail_len = 2 + pad + 4;
+    o.resize(sites + header_len + tail_len, 0);
+    o.copy_within(0..sites, header_len);
+    let mut at = 0;
+    o[at] = 0xff;
+    at += 1;
+    o[at] = 0x9b;
+    at += 1;
+    o[at..at + distance_len].copy_from_slice(&distance[..distance_len]);
+    at += distance_len;
+    o[at] = 1;
+    at += 1;
+    o[at..at + size_len].copy_from_slice(&size[..size_len]);
+    at += size_len;
+    debug_assert_eq!(at, header_len);
+    let tail = header_len + sites;
+    o[tail] = 1;
+    o[tail + 1] = 0;
 }
