@@ -1318,14 +1318,35 @@ impl Compiler {
         (mask.is_power_of_two() && bit < bytes(and.ty) * 8).then_some((and.a, bit))
     }
 
+    // For a nonzero negative immediate other than INT_MIN, CMN sets the
+    // same flags as CMP against its two's complement, including carry.
+    fn compare_immediate(&mut self, reg: u8, value: u64, wide: bool) -> bool {
+        let signed = if wide { value as i64 } else { value as i32 as i64 };
+        let magnitude = signed.unsigned_abs();
+        if magnitude > 4095 && (magnitude & 4095 != 0 || magnitude >> 12 > 4095) {
+            return false;
+        }
+        if signed < 0 {
+            self.asm.adds_imm(31, reg, magnitude as u32, wide);
+        } else {
+            self.asm.subs_imm(31, reg, magnitude as u32, wide);
+        }
+        true
+    }
+
     fn integer_compare(&mut self, b: &Body, u: &Unit, i: &Inst) -> Ac {
         let t = i.ty;
         let cond = Cond::ALL[i.aux as usize];
         let narrow = matches!(t, Ty::I8 | Ty::I16);
         if narrow && matches!(cond, Cond::SLt | Cond::SLe | Cond::SGt | Cond::SGe) {
             self.get_signed(b, u, i.a, t, X9);
-            self.get_signed(b, u, i.b, t, X10);
-            self.asm.cmp_reg(X9, X10, false);
+            if !Self::bits(b, i.b).is_some_and(|v| {
+                let signed = if t == Ty::I8 { v as i8 as u64 } else { v as i16 as u64 };
+                self.compare_immediate(X9, signed, false)
+            }) {
+                self.get_signed(b, u, i.b, t, X10);
+                self.asm.cmp_reg(X9, X10, false);
+            }
             return int_cond(cond);
         }
         let lhs = if narrow { self.unsigned(b, u, i.a, t, X9) } else { self.source(b, u, i.a, X9) };
@@ -1337,8 +1358,7 @@ impl Compiler {
                 Ty::I32 => value as u32 as u64,
                 _ => value,
             };
-            if bound < 4096 {
-                self.asm.subs_imm(31, lhs, bound as u32, wide);
+            if self.compare_immediate(lhs, bound, wide) {
                 return int_cond(cond);
             }
             // Unsigned x < 2^k iff every bit above the low k bits is zero.
@@ -2126,32 +2146,35 @@ impl Compiler {
                         self.ways.swap(0, 1);
                     }
                     _ => {
-                        let l = b.list(i.c);
-                        let mut at = 2 + l[1] as usize;
+                        let mask = u64::MAX >> (64 - bytes(t) * 8);
                         let x = if matches!(t, Ty::I8 | Ty::I16) {
-                            self.get_zero(b, u, i.a, t, X9);
-                            X9
+                            self.unsigned(b, u, i.a, t, X9)
                         } else {
                             self.source(b, u, i.a, X9)
                         };
                         for k in 1..self.ways.len() {
                             let (to, start, len, before) = self.ways[k];
-                            let case = Ref(l[at]);
-                            at += 3 + len as usize;
-                            if let Kind::Int(v @ 0..=4095) = case.kind()
-                                && (t != Ty::I8 || v <= 255)
-                            {
-                                self.asm.subs_imm(31, x, v as u32, w64);
-                            } else {
+                            let case = Ref(b.lists[start as usize - 3]);
+                            let value = Self::bits(b, case).map(|v| v & mask);
+                            if value != Some(0) && !value.is_some_and(|v| self.compare_immediate(x, v, w64)) {
                                 self.get_zero(b, u, case, t, X10);
                                 self.asm.cmp_reg(x, X10, w64);
                             }
                             if direct && self.direct_edge(b, k) {
-                                self.asm.b_cond(Ac::Eq, self.blocks[to as usize]);
+                                let label = self.blocks[to as usize];
+                                if value == Some(0) {
+                                    self.asm.cbz(x, label, w64);
+                                } else {
+                                    self.asm.b_cond(Ac::Eq, label);
+                                }
                                 continue;
                             }
                             let other = self.asm.label();
-                            self.asm.b_cond(Ac::Ne, other);
+                            if value == Some(0) {
+                                self.asm.cbnz(x, other, w64);
+                            } else {
+                                self.asm.b_cond(Ac::Ne, other);
+                            }
                             self.edge(b, u, to, &b.lists[start as usize..][..len as usize], before);
                             let yes = self.blocks[to as usize];
                             self.asm.b(yes);

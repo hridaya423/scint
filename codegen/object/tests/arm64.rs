@@ -3238,3 +3238,75 @@ int main(void) {
 }
 "#, false);
 }
+
+#[test]
+fn arm_immediate_comparisons() {
+    use Cond::*;
+    let mut m = MachO::new();
+    let mut key = 0;
+    let mut decls = String::new();
+    let mut checks = String::new();
+    let mut c = Compiler::default();
+    let local = Unit { is_local: &|_| true };
+    let has = |c: &Compiler, mask, value| c.asm.code.chunks_exact(4)
+        .any(|w| u32::from_le_bytes(w.try_into().unwrap()) & mask == value);
+    for (ty, bits, imm) in [
+        (Ty::I8, 8, -64), (Ty::I16, 16, -4095), (Ty::I32, 32, -1),
+        (Ty::I32, 32, 4096), (Ty::I64, 64, -4096), (Ty::I64, 64, 4095 << 12),
+        (Ty::I64, 64, -4097), (Ty::I32, 32, i32::MIN as i64),
+    ] {
+        for (cond, op) in [
+            (Eq, "=="), (Ne, "!="), (ULt, "<"), (ULe, "<="), (UGt, ">"), (UGe, ">="),
+            (SLt, "<"), (SLe, "<="), (SGt, ">"), (SGe, ">="),
+        ] {
+            let name = format!("compare_{key}");
+            let (mut b, ps) = start(&[arg(ty)], &[arg(Ty::I64)]);
+            let rhs = b.int(imm);
+            let pred = inst(&mut b, Op::Cmp, ty, cond as u16, ps[0], rhs, 0);
+            let ans = inst(&mut b, Op::Select, Ty::I64, 0, pred, Ref::int(1).unwrap(), Ref::int(0).unwrap().0);
+            ret_one(&mut b, ans);
+            form::verify::verify_final(&b).unwrap();
+            c.compile(&b, &local).unwrap();
+            let signed = matches!(cond, SLt | SLe | SGt | SGe);
+            if (-4096..0).contains(&imm) && (bits >= 32 || signed) {
+                assert!(has(&c, 0x7f80_001f, 0x3100_001f), "missing CMN for {ty:?} {cond:?} {imm}");
+            } else if imm >= 4096 {
+                assert!(has(&c, 0x7fc0_001f, 0x7140_001f), "missing shifted CMP for {imm}");
+            }
+            add_fn(&mut m, &mut key, &name, &b);
+            let prefix = if signed { "" } else { "u" };
+            let cast = format!("({prefix}int{bits}_t)");
+            decls.push_str(&format!("extern int64_t {name}(uint64_t);\n"));
+            checks.push_str(&format!("if ({name}(x) != ({cast}x {op} {cast}({imm}LL))) return {key};\n"));
+        }
+    }
+
+    let (mut b, ps) = start(&[arg(Ty::I64)], &[arg(Ty::I64)]);
+    let cases = b.add_list(&[3, 0, Ref::int(0).unwrap().0, 1, 0, Ref::int(-1).unwrap().0, 2, 0]);
+    inst(&mut b, Op::Switch, Ty::I64, 0, ps[0], Ref::NONE, cases);
+    b.end();
+    for v in [7, 8, 9] {
+        b.begin(false, false);
+        ret_one(&mut b, Ref::int(v).unwrap());
+    }
+    form::verify::verify_final(&b).unwrap();
+    c.compile(&b, &local).unwrap();
+    assert!(has(&c, 0x7e00_0000, 0x3400_0000), "missing CBZ");
+    assert!(has(&c, 0x7f80_001f, 0x3100_001f), "missing CMN");
+    export(&mut m, key, "sparse", &b);
+    link_run("arm_immediates", &m.finish().unwrap(), &format!(r#"
+#include <stdint.h>
+{decls}
+extern int64_t sparse(uint64_t);
+int main(void) {{
+    uint64_t inputs[] = {{0, 1, 4095, 4096, 4097, 4095 << 12, -4095, -4096, -4097, -4098, -1,
+        INT32_MAX, INT32_MIN, UINT32_MAX, INT64_MAX, INT64_MIN, UINT64_MAX}};
+    for (unsigned i = 0; i < 256 + sizeof(inputs)/sizeof(*inputs); ++i) {{
+        uint64_t x = i < 256 ? 0x55ffff00 | i : inputs[i - 256];
+        if (sparse(x) != (x == 0 ? 7 : x == UINT64_MAX ? 8 : 9)) return 100;
+        {checks}
+    }}
+    return 0;
+}}
+"#), false);
+}
