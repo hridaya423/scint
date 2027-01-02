@@ -2709,7 +2709,7 @@ extern uint64_t chain(uint64_t), around_call(uint64_t);
 uint64_t clobber(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
                  uint64_t f, uint64_t g, uint64_t h, uint64_t i) {
     uint64_t r = a+2*b+3*c+4*d+5*e+6*f+7*g+8*h+9*i;
-    __asm__ volatile("mov x2,#0; mov x3,#0; mov x4,#0; mov x5,#0; mov x6,#0; mov x7,#0; mov x8,#0"
+    __asm__ volatile("mov x2,#0\n mov x3,#0\n mov x4,#0\n mov x5,#0\n mov x6,#0\n mov x7,#0\n mov x8,#0"
                      ::: "x2","x3","x4","x5","x6","x7","x8");
     return r;
 }
