@@ -33,7 +33,7 @@ pub struct Vector {
     pub shape: Shape,
     /// 0, 0x66, 0xf3 or 0xf2.
     pub prefix: u8,
-    /// The opcode follows 0f (1), 0f 38 (2) or 0f 3a (3). 0 is no instruction of the processor.
+    /// The opcode follows 0f (1), 0f 38 (2) or 0f 3a (3). 4 denotes NEON. 0 is no instruction of the processor.
     pub map: u8,
     pub op: u8,
     /// `c` is a number that follows as a byte.
@@ -230,6 +230,19 @@ impl Vector {
     pub fn bits(&self, ty: Ty, c: u32) -> u32 {
         let wide = matches!(self.operands(ty, c).0, Ty::V256) || matches!(ty, Ty::V256);
         self.needs.bit() | if !wide { 0 } else if self.is_float() || matches!(self.shape, Test(_)) { Avx.bit() } else { Avx2.bit() | Avx.bit() }
+    }
+    pub(crate) fn is_neon(&self) -> bool {
+        self.map == 4
+    }
+    pub(crate) fn max_immediate(&self) -> u32 {
+        if !self.is_neon() { return 255; }
+        match self.name {
+            "xtn16" => 8,
+            "xtn32" => 16,
+            "xtn64" => 32,
+            "ext16b" => 15,
+            _ => 255,
+        }
     }
     pub fn is_float(&self) -> bool {
         self.name.ends_with("ps") || self.name.ends_with("pd") || self.name.starts_with("cvt")

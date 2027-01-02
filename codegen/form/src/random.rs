@@ -251,7 +251,7 @@ pub fn halves(r: &mut Rng, size: usize, b: &mut Body) {
                 _ => {
                     let k = g.r.next(LIST.len());
                     let i = &LIST[k];
-                    if i.is_float() || i.map == 0 || i.needs >= Needs::Avx {
+                    if i.is_float() || i.map == 0 || i.is_neon() || i.needs >= Needs::Avx {
                         continue;
                     }
                     let c = if i.number { g.r.next(256) as u32 } else { 0 };
@@ -443,10 +443,14 @@ impl Gen<'_> {
                 Shape::Test(_) => Ty::I32,
                 Shape::Take | Shape::Shrink => Ty::V128,
                 Shape::Put | Shape::Cross => Ty::V256,
+                _ if x.is_neon() => Ty::V128,
                 _ if wide && !matches!(x.needs, Needs::Aes | Needs::Clmul) && self.r.next(2) == 0 => Ty::V256,
                 _ => Ty::V128,
             };
             let mut c = if x.number { [0, 1, 5, 10, 15, 16, 0x31, 0x4e, 0xe4][self.r.next(9)] } else { 0 };
+            if x.is_neon() && x.number {
+                c = self.r.next(x.max_immediate() as usize + 1) as u32;
+            }
             if x.name == "shufpd" {
                 c = 5 * (c & 3);
             }

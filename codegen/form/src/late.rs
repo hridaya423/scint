@@ -176,7 +176,8 @@ impl Late {
                 changed = true;
             }
         }
-        if !cfg!(target_arch = "aarch64") && b.insts.iter().any(each_lane) {
+        let avx2 = self.pairs && b.needs & Needs::Avx2.bit() != 0;
+        if (avx2 || !cfg!(target_arch = "aarch64")) && b.insts.iter().any(each_lane) {
             b.copy_into(spare, &mut self.map, &mut self.uses, |out, i| {
                 if !each_lane(&i) {
                     return i;
@@ -190,7 +191,7 @@ impl Late {
             std::mem::swap(b, spare);
             changed = true;
         }
-        if self.pairs && b.needs & Needs::Avx2.bit() != 0 && b.insts.iter().filter(|i| i.ty == Ty::V128).count() > 1 && self.find(b) {
+        if avx2 && b.insts.iter().filter(|i| i.ty == Ty::V128).count() > 1 && self.find(b) {
             Pairing::new(b, spare, self, true).run();
             std::mem::swap(b, spare);
             changed = true;

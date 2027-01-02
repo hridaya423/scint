@@ -453,6 +453,34 @@ fn vectors_do_what_the_processor_does() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn neon_immediates_match_the_interpreter() {
+    for (name, limit) in [("xtn16", 8), ("xtn32", 16), ("xtn64", 32), ("ext16b", 15)] {
+        let mut b = Body::default();
+        b.add_sig(Conv::Rust, 0, &[], &[]);
+        b.begin(false, false);
+        let n = Ref::NONE;
+        let x = b.push(Inst { op: Op::Splat, ty: Ty::V128, aux: 0, a: Ref::int(3).unwrap(), b: n, c: Ty::I8 as u32 }, 0);
+        let aux = vector::number(name);
+        let v = b.push(Inst { op: Op::Vec, ty: Ty::V128, aux, a: x, b: x, c: 0 }, 0);
+        let c = b.add_list(&[]);
+        b.push(Inst { op: Op::Return, ty: Ty::None, aux: 0, a: n, b: n, c }, 0);
+        b.end();
+        for shift in 0..=255 {
+            b.insts[v.0 as usize].c = shift;
+            let valid = shift <= limit;
+            assert_eq!(verify_final(&b).is_ok(), valid, "{name} {shift}");
+            assert_eq!(vector::compute(aux, false, &[0x55; 32], &[0x23; 32], shift).is_some(), valid, "{name} {shift}");
+        }
+        b.needs = vector::Needs::Avx.bit() | vector::Needs::Avx2.bit();
+        b.insts[x.0 as usize].ty = Ty::V256;
+        b.insts[v.0 as usize].ty = Ty::V256;
+        b.insts[v.0 as usize].c = 0;
+        assert!(verify_final(&b).unwrap_err().contains(name));
+    }
+}
+
 #[test]
 fn vector_instructions_run_and_come_back() {
     use form::vector::{LIST, Needs};

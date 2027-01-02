@@ -120,10 +120,10 @@ pub fn verify(b: &Body) -> Result<(), String> {
                     _ => matches!(i.ty, Ty::V128 | Ty::V256),
                 };
                 let (one, two) = x.operands(i.ty, i.c);
-                if !made || types[0] != one || (if two == Ty::None { i.a != i.b } else { types[1] != two }) {
+                if !made || x.is_neon() && i.ty != Ty::V128 || types[0] != one || (if two == Ty::None { i.a != i.b } else { types[1] != two }) {
                     return bad(format!("{} with other types", x.name));
                 }
-                if x.number && i.c > 255 || !x.number && i.c != 0 && i.ty != Ty::I32 || x.name.starts_with("cmpp") && i.c > 7 || x.name.starts_with("round") && i.c & 7 > 3 || x.name == "shufpd" && i.ty == Ty::V256 && !matches!(i.c, 0 | 5 | 10 | 15) {
+                if x.number && i.c > x.max_immediate() || !x.number && i.c != 0 && i.ty != Ty::I32 || x.name.starts_with("cmpp") && i.c > 7 || x.name.starts_with("round") && i.c & 7 > 3 || x.name == "shufpd" && i.ty == Ty::V256 && !matches!(i.c, 0 | 5 | 10 | 15) {
                     return bad(format!("{} with the number {}", x.name, i.c));
                 }
                 let bits = x.bits(i.ty, i.c);
