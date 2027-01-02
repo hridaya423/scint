@@ -137,3 +137,31 @@ for level in 0 3; do
     ./unsized
     rm log
 done
+
+# A library must keep its own jump-table policy when the consumer requests the opposite.
+cat >switches_main.rs <<'RS'
+fn main() {
+    for i in (0..=10).chain([u32::MAX]) {
+        println!("{} {}", switches::dispatch(i, i.wrapping_mul(86341)), switches::lookup(i));
+    }
+}
+RS
+switches="$here/../../codegen/cases/shipped/switches.rs"
+"$tc/bin/rustc" --edition 2024 --crate-type rlib "$switches"
+"$tc/bin/rustc" --edition 2024 --extern switches=libswitches.rlib switches_main.rs -o reference
+./reference > expected
+native=("$tc/bin/rustc" "-Zcodegen-backend=$backend" --edition 2024 -O)
+for tables in yes no; do
+    "${native[@]}" -Cjump-tables="$tables" --crate-type rlib "$switches"
+    app=no
+    if [[ $tables == no ]]; then app=yes; fi
+    for mode in off thin fat; do
+        "${native[@]}" -Clto="$mode" -Cjump-tables="$app" --extern switches=libswitches.rlib switches_main.rs -o switches
+        ./switches | cmp expected -
+        xcrun llvm-objdump -d --disassemble-symbols=_dispatch,_lookup switches > switches.s
+        grep -q '<_dispatch>:' switches.s
+        grep -q '<_lookup>:' switches.s
+        if grep -Eq '[[:space:]]br[[:space:]]+x[0-9]+' switches.s; then test "$tables" = yes; else test "$tables" = no; fi
+        if grep -Eq '[[:space:]]ldrh[[:space:]].*\[x[0-9]+, x' switches.s; then test "$tables" = yes; else test "$tables" = no; fi
+    done
+done
