@@ -1,6 +1,6 @@
 # The Scint website
 
-[tryscint.dev](https://tryscint.dev/) runs from this directory. The race, tables and guides use the [31 December measurements](../benchmarks/2026-12-31) of the v0.1.0 download. The Pages checks compare the installer’s archive digest and compiler ID with those measurements.
+[tryscint.dev](https://tryscint.dev/) runs from this directory. The race and Linux tables use the [Linux and WSL 2 measurements](../benchmarks/2026-12-31). The [Apple Silicon tables](benchmarks/mac.mjs) read the [Mac measurements](../benchmarks/apple-silicon). Link directly to them with `#apple-silicon`. The Pages checks compare each installer’s archive digest and compiler ID with the corresponding measurements.
 
 ## Build and check it
 

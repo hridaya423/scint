@@ -1,7 +1,7 @@
 import { open } from './gpu.mjs'
 import { pathToFileURL } from 'node:url'
 import { mkdir } from 'node:fs/promises'
-import {linux, programs, memory, wsl} from '../benchmarks/data.mjs'
+import {linux, programs, memory, wsl, mac, macBuilds, macReport} from '../benchmarks/data.mjs'
 import assert from 'node:assert/strict'
 
 const {commands,compiler} = linux
@@ -216,6 +216,9 @@ try {
   const menu=page.locator('#result-button')
   const picker=page.locator('#result-menu')
   const choose=async i=>{
+    const platform=i>=23?'mac':i>=16?'wsl':'linux'
+    const host=page.locator(`.platforms [data-platform="${platform}"]`)
+    if(await host.getAttribute('aria-pressed')!=='true') await host.click()
     await menu.click()
     const anchor=await menu.boundingBox()
     const bounds=await picker.boundingBox()
@@ -229,7 +232,7 @@ try {
   }
   assert.ok((await page.locator('#result-0 .method').textContent()).includes(compiler.slice(0,8)))
   assert.equal(await page.locator('.instructions').getByText(compiler.slice(0,8),{exact:true}).count(),1)
-  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3,3,3,3,3,3]
+  const rowCounts=[9,9,1,9,9,9,1,1,9,2,2,2,10,7,9,9,4,3,3,3,3,3,3,3,3,3,3,3,3,3,3,1,1,3,9]
   assert.equal(await picker.locator('[value]').count(),rowCounts.length)
   await menu.click()
   await picker.getByRole('tab',{name:'Test'}).click()
@@ -263,8 +266,8 @@ try {
     assert.equal(await page.locator('#result-'+i+':visible tbody tr').count(),count)
     const tools=i===16 || i===17 ? 3 : 2
     assert.equal(await page.locator('#result-'+i+' thead th').count(),tools+3)
-    assert.equal(await page.locator('#result-'+i+' th:last-child').first().textContent(),[13,14,15].includes(i)?'vs Rust':'Speedup')
-    const unit=[13,14,15].includes(i)?'MiB':[2,3,6,7,8,12,16,17,21,22].includes(i)?'ms':'s'
+    assert.equal(await page.locator('#result-'+i+' th:last-child').first().textContent(),[13,14,15,33].includes(i)?'vs Rust':'Speedup')
+    const unit=[13,14,15,33].includes(i)?'MiB':[2,3,6,7,8,12,16,17,21,22,26,27,28,29,30,32,34].includes(i)?'ms':'s'
     const units=await page.locator('#result-'+i+' tbody small').allTextContents()
     assert.equal(units.length,count*tools)
     assert.ok(units.every(u=>u===unit))
@@ -306,7 +309,29 @@ try {
       await shot(arm==='no-thp' ? 'memory-thp-off' : 'memory','#results')
     }
     if(i===16) await shot('forge','#results')
-    if(i>=18){
+    if(i>=23){
+      const panel=page.locator('#result-'+i)
+      assert.equal(await panel.locator('.article-link').getAttribute('href'),macReport)
+      assert.ok((await panel.locator('.method').textContent()).includes(mac.compiler.slice(0,8)))
+      const metric = {
+        23:['release','release'], 24:['dev','dev'], 25:['check','check'], 26:['dev','after'],
+        27:['dev','repeat'], 28:['check','repeat'], 29:['dev','broken'], 30:['dev','repair'],
+        31:['test','test'], 32:['test','test-repeat'], 33:['release','bytes']
+      }[i]
+      if(metric) {
+        const [task,field] = metric
+        const divisor = unit==='s' ? 1000 : unit==='MiB' ? 1024**2 : 1
+        for (const row of await panel.locator('tbody tr').all()) {
+          const label=await row.locator('th').innerText()
+          for(const [n,tool] of ['stock','scint'].entries()) {
+            const samples=macBuilds.filter(r=>r.project===label && r.tool===tool && r.task===task)
+            assert.equal(await row.locator('td').nth(n+1).textContent(),(median(samples.map(r=>r[field]))/divisor).toFixed(2)+unit)
+          }
+        }
+      }
+      if(i===23) await shot('apple-silicon','#results')
+    }
+    if(i>=18 && i<=22){
       const task=['release','dev','check','dev','check'][i-18]
       const field=i>=21?'repeat':task
       const rows=page.locator('#result-'+i+' tbody tr')
@@ -367,14 +392,15 @@ try {
     })
     if(warnings.length)errors.push([width,warnings])
     if(width===320 || width===375){
-      for(const i of [0,12,13,14,15,16,17,18,22]){
+      for(const i of [0,12,13,14,15,16,17,18,22,23,26,29,33,34]){
         await choose(i)
         assert.ok(await page.locator('#results').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-        if(i>=18) assert.ok(await menu.evaluate(el=>el.offsetHeight<=48),'WSL label wraps')
+        if(i>=18) assert.ok(await menu.evaluate(el=>el.offsetHeight<=48),'Platform label wraps')
         if(i===12) await shot('runtime-'+width,'#results')
         if(i===14) await shot('memory-'+width,'#results')
         if(i===15) await shot('memory-thp-off-'+width,'#results')
         if(i===18) await shot('wsl-'+width,'#results')
+        if(i===23) await shot('apple-silicon-'+width,'#results')
       }
       await choose(0)
     }

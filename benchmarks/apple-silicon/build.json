@@ -1,0 +1,16 @@
+{
+  "workspace_check_run": 53225605185,
+  "workspace_check_revision": "0b38b8b439edce7b1460992a8ad2d6ef805ba151",
+  "date": "2027-01-02",
+  "runner": "Apple M1 (Virtual)",
+  "cpus": 3,
+  "run": 53220558243,
+  "revision": "38664167d715d2cd8bec5928daa8a8accefe6bf2",
+  "compiler": "2f211a9a67f52b179cbccc0806cf50f87b114c9e",
+  "stock": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "backend": "3e4be8abb3195037",
+  "archive": "scint-0.1.0-aarch64-apple-darwin.tar.gz",
+  "archive_sha256": "52a29e5aad0a7a11c09fe3fb7664504f2db437c3ab1aad7a81fad82ade67d5ee",
+  "manifest_sha256": "37affce3a200c8d7c24017cb341a6b53f512a2c7b5fe4722148e67381bff4a96",
+  "installer_sha256": "0fd9c22f9e8bf306980270611511d812a9fd6eba6587c1e067593dc7ff4e8a57"
+}

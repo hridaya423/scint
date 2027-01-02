@@ -6,7 +6,23 @@
   position:relative
 }
 #results .results-head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap }
-#results h2 { font-size:clamp(30px,3.8vw,54px) }
+#results h2 { font-size:clamp(30px,3.8vw,54px); margin-right:auto }
+#results .platforms {
+  display:flex; align-items:stretch; gap:clamp(14px,1.75vw,28px);
+  font:400 clamp(17px,1.6vw,21px)/1.2 Pixel,monospace
+}
+#results .platforms button {
+  color:var(--steel); padding:10px 0; min-height:44px; letter-spacing:-.025em;
+  transform:none; border-radius:0; scroll-margin-top:100px
+}
+#results .platforms [aria-pressed=true] { color:white; box-shadow:inset 0 -2px #76a8ff }
+#results .platforms button:hover { color:white }
+@media(max-width:1050px) {
+  #results .platforms {order:3; width:100%; gap:24px}
+}
+@media(max-width:630px) {
+  #results .platforms {order:0; justify-content:space-between; gap:8px}
+}
 #result-select, #result-button, #result-menu {
   width:min(360px,100%); color:var(--ice);
   border:1px solid #425574; border-radius:2px; background:#080f1e;
@@ -26,12 +42,12 @@
 #result-menu {
   position:fixed; inset:auto; margin:0; padding:6px;
   box-shadow:0 12px 40px #000b,0 3px 8px #0004;
-  overflow:auto; overscroll-behavior:contain; scroll-padding-top:46px; scrollbar-width:thin;
+  height:fit-content; overflow:auto; overscroll-behavior:contain; scroll-padding-top:46px; scrollbar-width:thin;
   font:400 17px/1.3 Pixel,monospace;
 }
 #result-menu button { transform:none; letter-spacing:-.015em }
 #result-menu [role=tablist] {
-  display:grid; grid-template-columns:repeat(7,auto); margin:-6px 0 6px;
+  display:grid; grid-auto-flow:column;grid-auto-columns:1fr; margin:-6px 0 6px;
   position:sticky; top:-6px; background:inherit; z-index:1;
   border-bottom:1px solid #ffffff1c;
 }
@@ -151,6 +167,6 @@
   #results table:has(th:nth-child(6)) thead th { font-size:clamp(11px,3.4vw,15px) }
 }
 @media (forced-colors:active) {
-  #result-menu [aria-selected=true], #result-menu [aria-pressed=true] { text-decoration:underline }
+  #results .platforms [aria-pressed=true], #result-menu [aria-selected=true], #result-menu [aria-pressed=true] { text-decoration:underline }
   #results .tracks i, #results thead th::before { forced-color-adjust:none }
 }

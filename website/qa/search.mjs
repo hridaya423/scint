@@ -35,6 +35,8 @@ for(const url of urls) {
   } else {
     const tool = graph.find(node=>node['@type']==='SoftwareApplication')
     assert.equal(tool.softwareVersion,'0.1.0')
+    assert.ok(tool.operatingSystem.includes('macOS on Apple Silicon'))
+    assert.ok(tool.downloadUrl.some(u=>u.endsWith('/scint-0.1.0-aarch64-apple-darwin.tar.gz')))
     assert.ok(tool.sameAs.includes('https://github.com/hridaya423/scint'))
     assert.ok(head.includes('Scint Rust toolchain'))
     assert.ok(guide.includes('Apache 2.0') && guide.includes('hridaya423/scint'))
@@ -65,7 +67,19 @@ for (const file of ['index.html','how-it-works.html','faster-rust-builds.html','
 const home = read('index.html')
 assert.ok(home.includes('/commit/'+source.revision))
 assert.ok(home.includes('/tree/main/benchmarks/2026-12-31'))
-assert.ok(home.includes('download starts with <code>'+source.compiler.slice(0,8)+'</code>'))
+assert.ok(home.includes('commit hash starts with <code>'+source.compiler.slice(0,8)+'</code> on Linux'))
+const mac = JSON.parse(readFileSync('../benchmarks/apple-silicon/build.json','utf8'))
+const macScript = readFileSync('../scripts/install-macos.sh')
+assert.ok(macScript.includes(`digest='${mac.archive_sha256}'`))
+assert.ok(macScript.includes('build='+mac.compiler.slice(0,8)))
+assert.ok(macScript.includes(`manifest='${mac.manifest_sha256}'`))
+assert.ok(home.includes('uses compiler '+mac.compiler.slice(0,8)))
+assert.ok(home.includes('/commit/'+mac.revision))
+assert.ok(home.includes('/tree/main/benchmarks/apple-silicon'))
+assert.ok(home.includes('install-macos.sh | sh'))
+assert.ok(guide.includes(createHash('sha256').update(macScript).digest('hex')+'  install-macos.sh'))
+assert.ok(guide.includes('shasum -a 256 -c - && sh install-macos.sh'))
+assert.ok(read('llms.txt').includes('/#apple-silicon'))
 assert.ok(home.includes('uses compiler '+source.compiler.slice(0,8)))
 assert.ok(guide.includes('commit-hash starting with '+source.compiler.slice(0,8)))
 assert.ok(home.includes('Rerun the installer to update'))
@@ -76,7 +90,7 @@ for(const file of ['vehicle/rocket.webp','art/planet.webp','art/vapor-wide.webp'
   assert.ok(read(file).startsWith('RIFF'))
 }
 
-assert.equal(guide.match(/curl -fsSL/g)?.length,1)
+assert.equal(guide.match(/curl -fsSL/g)?.length,2)
 assert.doesNotMatch(guide,/install\.sh\s*\|\s*sh|\{\{\w+\}\}/)
 const data = name => readFileSync(folder+name,'utf8').trim().split('\n')
 function middle(values,count=6) {

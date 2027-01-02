@@ -1,4 +1,5 @@
-import {linux, programs, forge, memory, wsl, measured, report} from './data.mjs'
+import {macResults} from './mac.mjs'
+import {linux, programs, forge, memory, wsl, measured, report, mac, macMeasured, macReport} from './data.mjs'
 
 const change = ratios => Math.expm1(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / ratios.length)
 const percent = delta => (100 * Math.abs(delta)).toFixed(1) + '% ' + (delta > 0 ? 'more' : 'less')
@@ -24,12 +25,17 @@ export function results(median) {
   let coldRatio
   function panel(group, name, unit, note, rows, summary, withForge=false, command='') {
     const id = 'result-' + tables.length
+    const apple = group === 'Apple Silicon'
+    const platform = apple ? 'mac' : withForge || group === 'WSL 2' ? 'wsl' : 'linux'
+    const version = apple ? macMeasured : measured
+    const date = apple ? new Date(mac.date).toLocaleDateString('en-GB', {dateStyle:'medium',timeZone:'UTC'}) : '31 Dec 2026'
     const scale = Math.max(...rows.map(s => Math.max(s.stock, s.scint, s.forge ?? 0)))
     if (!withForge && group !== 'Programs') rows.sort((a, b) => b.stock - a.stock)
     if (!groups.has(group)) groups.set(group, [])
-    groups.get(group).push({id, name, command})
-    const label = withForge || group === 'Programs' && unit === 'ms' ? 'Task' : 'Project'
-    const baseline = command || group === 'WSL 2' ? 'Cargo' : 'Rust'
+    groups.get(group).push({id, name, command, platform})
+    const label = withForge || name === 'Program runtime' ? 'Task' : 'Project'
+    const isBuild = command || group === 'WSL 2' || (apple && unit !== 'MiB' && label === 'Project')
+    const baseline = isBuild ? 'Cargo' : 'Rust'
     const units = unit === 'MiB' ? 'Size in MiB' : unit === 's' ? 'Time in seconds' : 'Time in milliseconds'
     const peak = scale/(unit === 's' ? 1000 : 1)
     const magnitude = 10**Math.floor(Math.log10(peak/4))
@@ -38,6 +44,7 @@ export function results(median) {
       `<span style="left:${100*i*step/peak}%">${Number((i*step).toPrecision(4))}${unit}</span>`
     ).join('')
     tables.push(`<div id="${id}" class="result-panel"${tables.length ? ' hidden' : ''}>
+      <p class="results-source">${version} <span>vs Rust 1.100.0 · ${date}</span></p>
       <p class="results-note">${summary}</p>
       <table style="--step:${100*step/peak}%"><caption class="bm-sr">${name}. ${units}.</caption>
         <thead><tr><th scope="col">${label}</th><th class="tracks" aria-hidden="true"><div class="ruler">${ticks}</div></th><th scope="col">${baseline}</th>${withForge ? '<th scope="col">Forge</th>' : ''}<th scope="col">Scint</th><th scope="col">${unit==='MiB'?'vs '+baseline:'Speedup'}</th></tr></thead>
@@ -46,8 +53,9 @@ export function results(median) {
       <details class="method">
         <summary>How we measured</summary>
         <div class="answer"><p>${note}</p>
-        <p>${measured} uses compiler ${compiler.slice(0,8)}. The baseline is Cargo with Rust 1.100.0. All bars share one scale.${withForge ? ' Speedup compares Scint with standard Rust.' : ''}</p></div>
+        <p>${version} uses compiler ${(apple ? mac.compiler : compiler).slice(0,8)}. The baseline is Cargo with Rust 1.100.0. All bars share one scale.${withForge ? ' Speedup compares Scint with standard Rust.' : ''}</p></div>
       </details>
+      <a class="article-link" href="${apple ? macReport : report}">Raw data</a>
     </div>`)
   }
   const cargo = [
@@ -152,13 +160,14 @@ export function results(median) {
       `Ubuntu on an Intel Core i9-13900K with eight Cargo jobs, files on the Linux filesystem and Windows directories on PATH. ${note} We used all six tool orders and weighted the three projects equally. The host was shared.`,
       rows, `On WSL 2, Scint ran this command <strong>${speed('stock')}× as fast</strong> as stock Cargo and ${speed('previous')}× as fast as the 30 December build across three projects.`)
   }
+  macResults(panel, median, change, percent)
   const sections = [...groups.entries()]
   const labels = {Programs:'Output', 'Build memory':'RAM', 'Forge comparison':'Forge', 'WSL 2':'WSL'}
   const options = sections.map(([group, items]) =>
     `<optgroup label="${group}">${items.map(({id,name,command})=>`<option data-command="${command}" value="${id}">${name}</option>`).join('')}</optgroup>`
   ).join('')
-  const tabs = sections.map(([group], i) =>
-    `<button role="tab" id="category-${i}" aria-controls="choices-${i}">${labels[group] ?? group}</button>`
+  const tabs = sections.map(([group, items], i) =>
+    `<button role="tab" data-platform="${items[0].platform}" id="category-${i}" aria-controls="choices-${i}">${labels[group] ?? group}</button>`
   ).join('')
   const choices = sections.map(([, items], i) =>
     `<div role="tabpanel" id="choices-${i}" aria-labelledby="category-${i}">
@@ -168,6 +177,11 @@ export function results(median) {
   return {coldRatio,ram,html:`<section class="results" aria-labelledby="results-title" id="results">
     <div class="results-head">
       <h2 id="results-title">Benchmarks</h2>
+      <div class="platforms" role="group" aria-label="Benchmark platform" hidden>
+        <button data-platform="linux" data-group="Build">Linux</button>
+        <button data-platform="wsl" data-group="WSL 2">WSL 2</button>
+        <button data-platform="mac" data-group="Apple Silicon" id="apple-silicon">Apple Silicon</button>
+      </div>
       <select aria-label="Benchmark" id="result-select">${options}</select>
       <button id="result-button" type="button" hidden aria-haspopup="dialog" aria-controls="result-menu" popovertarget="result-menu">
         <span class="bm-sr">Benchmark, </span><span class="selection"></span>
@@ -178,9 +192,7 @@ export function results(median) {
         ${choices}
       </div>
     </div>
-    <p class="results-source">${measured} <span>vs Rust 1.100.0 · 31 Dec 2026</span></p>
     ${tables.join('\n')}
-    <a class="article-link" href="${report}">Raw data</a>
   </section>
   <script>{{picker}}</script>`}
 }

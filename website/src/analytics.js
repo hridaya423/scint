@@ -55,10 +55,11 @@
         if (label === 'Install Scint') capture('Install copy clicked')
       }
     }, true)
-    const install = document.querySelector('.instructions details')
-    install?.addEventListener('toggle', () => {
-      if (install.open) capture('Install instructions opened')
-    })
+    for (const install of document.querySelectorAll('.instructions details:has([data-label="Install Scint"])')) {
+      install.addEventListener('toggle', () => {
+        if (install.open) capture('Install instructions opened')
+      })
+    }
     const questions = ['Overview', 'Project changes', 'Build speed', 'Memory', 'Production use', 'Platforms', 'Switching back']
     for (const [i, item] of document.querySelectorAll('#faq details').entries()) {
       const question = questions[i]

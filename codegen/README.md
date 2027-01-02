@@ -1,7 +1,6 @@
 # Scint's code generator
 
-Linux v0.1.0 uses the [standalone backend](#standalone-linux-compiler) for both dev and release builds.
-It emits x86-64 machine code directly. The compiler reports unsupported inputs as errors.
+Scint v0.1.0 generates native code for both dev and release builds on [Linux](#standalone-linux-compiler) and [Apple Silicon](#standalone-apple-silicon-compiler). The compiler reports unsupported inputs as errors.
 Use stock Rust in a separate target directory to check a result.
 
 The older plugin replaces LLVM for eligible unoptimized crates. In that configuration
@@ -33,6 +32,32 @@ python3 scripts/native-abi/check.py "$tc" --backend backend/*hostcodegen-*
 
 Add `--require-backend` to fail if LLVM compiled every function.
 Use `--no-debug-info` to test dependency builds. The release build uses LLVM as a control.
+
+## Standalone Apple Silicon compiler
+
+The Mac preview ships a patched Cargo, rustc, rustdoc and a standard library built by Scint.
+The driver emits ARM64 Mach-O objects directly. Apple’s linker joins them into the executable.
+The standalone driver has no LLVM fallback.
+
+On an Apple Silicon Mac with Xcode Command Line Tools, rustup, Homebrew OpenSSL and Python 3.11 or later, run these commands from the repository root. Choose a new build directory outside the source tree.
+
+```sh
+rustup toolchain install 1.100.0 --profile minimal --component llvm-tools
+export RUSTUP_TOOLCHAIN=1.100.0
+work=$(mktemp -d)
+python3 toolchain/dist-opt/build-standalone-macos.py "$work/boot" "$work/standalone" --train --thin-lto
+OPENSSL_DIR=$(brew --prefix openssl) bash scripts/build-macos.sh "$work/cargo"
+cp "$work/cargo/target/release/cargo" "$work/standalone/bin/cargo"
+python3 scripts/apple/compare.py "$work/standalone" "$work/check.jsonl" --projects hexyl --rounds 1
+```
+
+Training records which paths the compiler takes while building fd, mini-redis, serde and heapless.
+The bootstrap compiler uses those counts to optimize the Scint driver. Omit `--train` and
+`--thin-lto` for a shorter edit cycle. Use both for the [published comparison](../benchmarks/apple-silicon).
+
+To package that build, run `python3 toolchain/dist-opt/package-macos.py "$work/standalone" "$work/boot/rust" HEAD "$work/dist"`.
+The packaging step checks the backend revision, library paths and ad hoc signatures, then writes a tarball and its SHA-256 checksum.
+[The installer test](../scripts/test-macos-preview.sh) expects the exact archive pinned by the installer.
 
 ## Standalone Linux compiler
 

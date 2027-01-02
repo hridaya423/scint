@@ -1,13 +1,13 @@
 import {createHash} from 'node:crypto'
 import {readFileSync, writeFileSync, copyFileSync} from 'node:fs'
-import {linux, forge, programs, measured, raw, report, revision} from './benchmarks/data.mjs'
+import {linux, forge, programs, measured, raw, report, revision, mac, macReport} from './benchmarks/data.mjs'
 
 const modified = '2026-12-31'
 const origin = 'https://tryscint.dev'
 const repo = 'https://github.com/hridaya423/scint'
 const release = repo + '/releases/download/v0.1.0'
 const title = 'Scint Rust toolchain · Faster builds with Cargo'
-const summary = 'Scint is a free Rust toolchain for x86-64 Linux and WSL 2. Compare cold builds, checks, tests and program speed with stock Rust 1.100.0.'
+const summary = 'Scint is a free Rust toolchain for Apple Silicon, Linux and WSL 2. Compare build times, checks, tests and program speed with stock Rust 1.100.0.'
 const publisher = {'@type':'Organization', name:'Scint', url:origin+'/', sameAs:[repo]}
 const read = file => readFileSync(file,'utf8')
 const write = (file, contents) => writeFileSync('dist/'+file,contents)
@@ -108,9 +108,9 @@ export function publishSearch(median,ram,coldRatio,pages) {
   const software = {
     '@type':'SoftwareApplication', name:'Scint', alternateName:'Scint Rust toolchain',
     url:origin+'/', sameAs:[repo], description:summary,
-    applicationCategory:'DeveloperApplication', operatingSystem:'x86-64 Linux with glibc, including WSL 2',
+    applicationCategory:'DeveloperApplication', operatingSystem:['x86-64 Linux with glibc, including WSL 2','macOS on Apple Silicon'],
     softwareVersion:'0.1.0', releaseNotes:repo+'/releases/tag/v0.1.0',
-    downloadUrl:release+'/scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz',
+    downloadUrl:[release+'/scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz',release+'/scint-0.1.0-aarch64-apple-darwin.tar.gz'],
     license:repo+'/blob/v0.1.0/LICENSE', isAccessibleForFree:true,
     offers:{'@type':'Offer',price:'0',priceCurrency:'USD'}, publisher
   }
@@ -127,20 +127,29 @@ export function publishSearch(median,ram,coldRatio,pages) {
 
 - [Install Scint](${origin}/#get-started): Requirements, checksum and rustup commands.
 - [Source](${repo}): Apache-2.0, build instructions and upstream licenses.
-- [Release](${repo}/releases/tag/v0.1.0): Installer, archive and checksum.
+- [Release](${repo}/releases/tag/v0.1.0): Installers, archives and checksums for Linux and Mac.
 
 ## Guides
 
 `
   const installerHash = createHash('sha256').update(readFileSync('../scripts/install-preview.sh')).digest('hex')
-  const benchmark = `Scint v0.1.0 ships the build we measured at ${revision}. Across nine Linux projects, clean release builds ran ${coldRatio}× as fast as stock Rust 1.100.0.`
+  const benchmark = `The Scint v0.1.0 Linux download matches the build we measured at ${revision}. Across nine Linux projects, clean release builds ran ${coldRatio}× as fast as stock Rust 1.100.0.`
+  const macInstallerHash = createHash('sha256').update(readFileSync('../scripts/install-macos.sh')).digest('hex')
   const full = ['# Scint Rust toolchain',benchmark,'Website: '+origin+'/\nSource: '+repo+'\nLicense and credits: '+repo+'/blob/main/NOTICE',
     ...questions.map(q=>'## '+q.name+'\n\n'+q.acceptedAnswer.text),
-    '## Installation\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "'+installerHash+'  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
+    '## Installation on Linux or WSL 2\n\n'+text(home.match(/<details name="platform">[^]*?<\/details>/)[0].split('<pre')[0])+'\n\nStart in an empty directory. The first command checks the installer before running it. If the checksum fails, stop and compare the file with '+repo+'/blob/main/scripts/install-preview.sh.\n\n    curl -fsSL '+release+'/install.sh -o install.sh && echo "'+installerHash+'  install.sh" | sha256sum -c - && sh install.sh\n    rustc +scint-0.1.0 -vV\n    cargo new --lib scint-demo\n    cd scint-demo\n    cargo +scint-0.1.0 check\n    cargo +scint-0.1.0 test --locked\n    cargo +scint-0.1.0 build --release --locked',
     'To update an earlier v0.1.0 installation, rerun the installer. The compiler should report a commit-hash starting with '+linux.compiler.slice(0,8)+'. If rustup cannot find Scint, run rustup toolchain list and check that scint-0.1.0 appears. Use the same shell and user account you installed it with.',
     'The first check creates Cargo.lock. The sample library has one unit test. Look for “1 passed” and then a successful release build. This example builds a library, so there is no executable to launch.',
     'The installer verifies the archive and its files. To verify the archive yourself, download it and its .sha256 file from '+repo+'/releases/tag/v0.1.0 and run the following command in that directory.',
-    '    sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256']
+    '    sha256sum -c scint-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256',
+    '## Installation on Apple Silicon',
+    'Open a native ARM64 terminal on macOS with rustup and the Xcode Command Line Tools. Start in an empty directory. Check the Mac installer against its SHA-256 digest before running it.',
+    '    curl -fsSL '+release+'/install-macos.sh -o install-macos.sh && echo "'+macInstallerHash+'  install-macos.sh" | shasum -a 256 -c - && sh install-macos.sh\n    rustc +scint-0.1.0 -vV',
+    'The commit hash starts with '+mac.compiler.slice(0,8)+'. Test your own project in a separate target directory. Some inline assembly still fails to compile. Keep stock Rust for production.',
+    '    CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 test',
+    'Verify the Mac archive manually with its adjacent checksum file.',
+    '    shasum -a 256 -c scint-0.1.0-aarch64-apple-darwin.tar.gz.sha256',
+    'Mac build times, executable sizes and program runtime on three projects: '+macReport]
   for(const [path,name,description,article] of guides) {
     const url = origin+path
     const page = story.replace(/<article>[^]*?<\/article>/,()=>article.replace('</article>',
@@ -169,7 +178,8 @@ export function publishSearch(median,ram,coldRatio,pages) {
 ${benchmark}
 
 - [Results](${origin}/#results): Linux and WSL 2 build times, program runtime, executable size and whole-build memory.
-- [Raw data](${report}): Method, timings, correctness checks and verification script.
+- [Linux and WSL 2 data](${report}): Method, timings, correctness checks and verification script.
+- [Apple Silicon](${origin}/#apple-silicon): Build times, tests, executable sizes and program runtime. [Mac data](${macReport}).
 
 ## Optional
 
@@ -177,7 +187,7 @@ ${benchmark}
 `)
   write('llms-full.txt',full.join('\n\n').replaceAll('&lt;','<').replaceAll('&gt;','>')+'\n')
   write('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+
-    urls.map(path=>'  <url><loc>'+origin+path+'</loc><lastmod>'+modified+'</lastmod></url>').join('\n')+'\n</urlset>\n')
+    urls.map(path=>'  <url><loc>'+origin+path+'</loc><lastmod>'+(['/', '/how-it-works', '/faster-rust-builds'].includes(path) ? mac.date : modified)+'</lastmod></url>').join('\n')+'\n</urlset>\n')
   write('robots.txt','User-agent: *\nAllow: /\n\nSitemap: '+origin+'/sitemap.xml\n')
   write('rocket.html',read('dist/rocket.html').replace('</head>','<meta name="robots" content="noindex,follow"></head>'))
   write('404.html','<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found · Scint</title><style>body{background:#02040a;color:white;font:18px system-ui;margin:12vw}a{color:#91baff}</style><h1>Page not found</h1><a href="/">Back to Scint</a></html>')

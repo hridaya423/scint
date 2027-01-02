@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#01040b">
 <link rel="canonical" href="https://tryscint.dev/">
 <title>Scint · Faster Rust builds with Cargo</title>
-<meta name="description" content="Compare nine Rust projects on Linux. Try Scint v0.1.0 alongside your usual Cargo toolchain.">
+<meta name="description" content="Compare Rust build times on Linux, WSL 2 and Apple Silicon. Try Scint v0.1.0 alongside your usual Cargo toolchain.">
 <style>{{css}}</style>
 <script type="module">{{starsScript}}</script>
 </head>
@@ -87,7 +87,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>What is Scint?</summary>
         <div class="answer">
-          <p>Scint is a free, open-source Rust toolchain. It pairs Cargo and rustc 1.100.0 with its own x86-64 code generator and the Wild linker. The installed compiler runs without LLVM.</p>
+          <p>Scint is a free, open-source Rust toolchain. It pairs Cargo and rustc 1.100.0 with its own code generator. On Linux it emits x86-64 code and links with Wild. On Apple Silicon it emits ARM64 code and uses the Mac linker. Both compilers run without LLVM.</p>
           <p>It costs $0 to download and use. You don’t need an account. You’ll find the source at <a href="https://github.com/hridaya423/scint">hridaya423/scint</a>. Scint’s own code uses the <a href="https://github.com/hridaya423/scint/blob/main/LICENSE">Apache 2.0 license</a>. Bundled tools keep <a href="https://github.com/hridaya423/scint/blob/main/NOTICE">their own licenses</a>.</p>
         </div>
       </details>
@@ -106,7 +106,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>Will my build use less memory?</summary>
         <div class="answer">
-          <p>It depends on the project. Scint used less peak RAM building dufs and more building hyperfine. <a href="cargo-build-memory.html">Compare peak memory on nine projects</a> and see how to measure Cargo and its child processes together.</p>
+          <p>It depends on the project. On Linux, Scint used less peak RAM building dufs and more building hyperfine. <a href="cargo-build-memory.html">Compare peak memory on nine projects</a> and see how to measure Cargo and its child processes together.</p>
         </div>
       </details>
       <details>
@@ -118,7 +118,7 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details>
         <summary>Which platforms can I try?</summary>
         <div class="answer">
-          <p>v0.1.0 runs on x86-64 Linux with glibc, including Ubuntu under WSL 2. Native Windows and macOS builds aren’t available for this version.</p>
+          <p>v0.1.0 runs on x86-64 Linux with glibc, including Ubuntu under WSL 2. The <a href="#get-started">Mac preview</a> runs natively on Apple Silicon. Some crates still use assembly the compiler can’t translate. Intel Macs and native Windows builds aren’t supported.</p>
         </div>
       </details>
       <details>
@@ -165,18 +165,28 @@ if ((!location.hash || location.hash==='#top') && !matchMedia('(prefers-reduced-
       <details name="platform">
         <summary>Install on Linux or WSL 2 (x86-64)</summary>
         <div class="answer">
-          <p>Install rustup, curl, tar, sha256sum, a C toolchain, OpenSSL 3 and zlib. See the <a href="https://github.com/hridaya423/scint/blob/v0.1.0/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release files</a>.</p>
+          <p>Install rustup, curl, tar, sha256sum, a C toolchain, OpenSSL 3 and zlib. See the <a href="https://github.com/hridaya423/scint/blob/main/scripts/install-preview.sh">installer</a> or <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release files</a>.</p>
           <pre data-label="Install Scint">curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install.sh | sh</pre>
           <p>Already on v0.1.0? Rerun the installer to update, then test your project.</p>
+          <pre data-label="Run your tests">CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
+        </div>
+      </details>
+      <details name="platform" id="mac-install">
+        <summary>Mac preview (Apple Silicon)</summary>
+        <div class="answer">
+          <p>Use a native ARM64 terminal with rustup and the Xcode Command Line Tools. Read the <a href="https://github.com/hridaya423/scint/blob/main/scripts/install-macos.sh">Mac installer</a> or see the <a href="#apple-silicon">Apple Silicon benchmarks</a>.</p>
+          <pre data-label="Install Scint">curl -fsSL https://github.com/<wbr>hridaya423/scint/<wbr>releases/download/<wbr>v0.1.0/install-macos.sh | sh</pre>
+          <p>This is an early build. Run your tests in a separate target directory and compare the output with your usual toolchain.</p>
           <pre data-label="Run your tests">CARGO_TARGET_DIR=target/<wbr>scint-0.1.0 cargo +scint-0.1.0 test</pre>
         </div>
       </details>
       <details name="platform">
         <summary>Verify the download</summary>
         <div class="answer">
-          <p>Download the archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run this command in the directory that holds both files. The installer also checks every file it extracts.</p>
-          <pre data-label="Check the archive">sha256sum -c scint-0.1.0-x86_64-<wbr>unknown-linux-gnu.tar.gz.sha256</pre>
-          <p>Run <code>rustc +scint-0.1.0 -vV</code>. The commit hash for the v0.1.0 download starts with <code>{{releaseHash}}</code>.</p>
+          <p>Download your archive and its <code>.sha256</code> file from the <a href="https://github.com/hridaya423/scint/releases/tag/v0.1.0">release page</a>. Run the command for your platform in the folder with both files.</p>
+          <pre data-label="Linux or WSL 2">sha256sum -c scint-0.1.0-x86_64-<wbr>unknown-linux-gnu.tar.gz.sha256</pre>
+          <pre data-label="Apple Silicon">shasum -a 256 -c scint-0.1.0-<wbr>aarch64-apple-darwin.tar.gz.sha256</pre>
+          <p>Run <code>rustc +scint-0.1.0 -vV</code>. The commit hash starts with <code>{{releaseHash}}</code> on Linux and <code>{{macHash}}</code> on Mac.</p>
         </div>
       </details>
     </div>

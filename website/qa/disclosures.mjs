@@ -73,7 +73,12 @@ try {
   assert.equal(await page.locator('nav .star').getAttribute('href'),'https://github.com/hridaya423/scint')
   assert.equal(await page.locator('footer .star').getAttribute('href'),'https://github.com/hridaya423/scint')
   assert.equal(await page.locator('footer .sponsor').getAttribute('href'),'https://github.com/sponsors/hridaya423')
-  assert.equal(await page.locator('.instructions .copy').count(),3)
+  assert.equal(await page.locator('.instructions .copy').count(),6)
+  const mac=page.locator('#mac-install')
+  await mac.locator('summary').click()
+  assert.ok(await mac.evaluate(el=>el.open))
+  assert.equal(await mac.locator('pre').first().textContent(),'curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install-macos.sh | sh')
+  await mac.locator('summary').click()
   assert.equal(await page.locator('nav [href="#faq"]').count(),0)
   assert.equal(await page.locator('footer [href="#faq"]').count(),1)
   assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).overscrollBehaviorY),'none')
@@ -91,6 +96,23 @@ try {
       assert.ok(Math.abs((await first.boundingBox()).y-top)<=1,'Install control moved at '+width)
     }
   }
+  for(const width of [320,1280]){
+    await page.setViewportSize({width,height:880})
+    await mac.locator('summary').click()
+    await mac.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    assert.ok(await mac.evaluate(el=>el.open && el.scrollWidth<=el.clientWidth+1))
+    await page.waitForFunction(()=>{
+      const moon=document.querySelector('.moon')
+      const canvas=moon.querySelector('.landscape')
+      return moon.classList.contains('landed') &&
+        Math.abs(canvas.width/canvas.height-moon.clientWidth/moon.clientHeight)<.01
+    })
+    await page.screenshot({path:`qa/output/install-mac-${width}.png`})
+    await mac.locator('summary').click()
+  }
+  await page.goto(url+'#apple-silicon')
+  assert.equal(await page.locator('#apple-silicon').getAttribute('aria-pressed'),'true')
+  assert.equal(await page.locator('#result-button .selection').textContent(),'Clean release')
   for(const width of [320,360,390,480,600,601,720,800,1024,1440]){
     await page.setViewportSize({width,height:810})
     const valid=await page.locator('header').first().evaluate(header=>{

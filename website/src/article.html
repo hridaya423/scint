@@ -31,7 +31,9 @@ cargo +scint-0.1.0 check</pre>
     <h2>What if you edited a file?</h2>
     <p>After a one-line edit to ripgrep, a check took {{editStock}} ms with stock Rust and {{editScint}} ms with Scint. That’s the comparison to use if you run a check every time you save. The much shorter time above applies only to a check immediately after a build with no edits.</p>
     <p>To test invalidation, introduce a type error in a file the check covers. Verify both toolchains reject it, undo the edit, then rerun the checks. Keep stock Rust for production while Scint is in preview.</p>
-    <h2 id="method">What we measured</h2>
+    <h2>What changes on a Mac?</h2>
+    <p>The Apple Silicon preview compiles Rust to ARM64 instructions and writes Mach-O objects. The system linker combines them into an executable. We timed the Mac build separately against stock Rust on the same machine. See the <a href="liftoff.html#apple-silicon">Mac benchmarks</a>, including how long the resulting programs took to run.</p>
+    <h2 id="method">What we measured on Linux</h2>
     <p>On 31 December 2026, we tested ripgrep on a Linux VM with eight vCPUs. We ran stock Rust and the 30 and 31 December builds of Scint in all six orders. We kept downloaded sources and started each build with an empty target and fresh caches. The table compares stock Rust with the 31 December download. The clock starts when we run the check.</p>
     <table>
       <caption>Time to check after a build, in milliseconds</caption>

@@ -3,7 +3,7 @@
   <img alt="Scint" src=".github/assets/banner-light.svg" width="100%">
 </picture>
 
-<p align="center"><strong>Current preview · Scint v0.1.0</strong><br>Rust 1.100.0 for x86-64 Linux with glibc, including WSL 2.</p>
+<p align="center"><strong>Current preview · Scint v0.1.0</strong><br>Rust 1.100.0 for Linux, WSL 2 and <a href="#apple-silicon">Apple Silicon</a>.</p>
 
 <p align="center">
   <a href="https://tryscint.dev/">Website</a> ·
@@ -16,7 +16,7 @@ Building [Just](https://github.com/casey/just) from scratch took a minute and se
 
 That’s why we time both the build and the program. Across nine Linux projects, [Scint v0.1.0](benchmarks/2026-12-31) ran clean release builds **2.69× as fast** as Rust 1.100.0 and dev builds **1.71× as fast**.
 
-Scint is a free, open-source Rust toolchain. It keeps Cargo and rustc, generates x86-64 machine code without LLVM and links with Wild. You can [try it](#try-it-on-your-project) on one command without changing your project's manifest, lockfile or default toolchain.
+Scint is a free, open-source Rust toolchain. It keeps Cargo and rustc and generates x86-64 and ARM64 machine code without LLVM. You can [try it](#try-it-on-your-project) on one command without changing your project's manifest, lockfile or default toolchain.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/builds-dark.svg">
@@ -44,17 +44,31 @@ Clean release builds on x86-64 Linux with eight vCPUs and dependencies already d
 
 ## Try it on your project
 
-Use [Scint v0.1.0](https://github.com/hridaya423/scint/releases/tag/v0.1.0), updated 31 December 2026. On Windows, run these commands inside an x86-64 Ubuntu shell in WSL 2. The current preview has no native macOS or Windows build.
+Choose your platform. Both [v0.1.0 downloads](https://github.com/hridaya423/scint/releases/tag/v0.1.0) install alongside [rustup](https://rustup.rs/) and leave your default toolchain alone.
 
-Install [rustup](https://rustup.rs/), a C toolchain, `curl`, `tar`, `sha256sum`, OpenSSL 3, and zlib first.
+### Apple Silicon
+
+Open a native ARM64 terminal on your Mac. You’ll need rustup and the Xcode Command Line Tools. Run `xcode-select --install` if you don’t have them.
+
+```sh
+curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install-macos.sh | sh
+```
+
+The [Mac installer](scripts/install-macos.sh) checks the archive and the extracted files before linking the toolchain. This is an early preview. Read the [Mac results and limits](benchmarks/apple-silicon) before trying a large workspace.
+
+### Linux and WSL 2
+
+Use an x86-64 Linux shell with glibc, rustup, a C toolchain, `curl`, `tar`, `sha256sum`, OpenSSL 3 and zlib. On Windows, use Ubuntu under WSL 2.
 
 ```sh
 curl -fsSL https://github.com/hridaya423/scint/releases/download/v0.1.0/install.sh | sh
 ```
 
-The [installer](scripts/install-preview.sh) checks the archive against the pinned SHA-256 digest `4cce6cad50c397696a2d8d9e25c13cc738edd1ffee399292c77f25b1ef0357fe`, verifies every extracted file, and links `scint-0.1.0` in rustup. Your default toolchain stays unchanged. You can also [download the files yourself](https://github.com/hridaya423/scint/releases/tag/v0.1.0).
+The [Linux installer](scripts/install-preview.sh) verifies the archive and every extracted file. Rerun it to update an older preview.
 
-Already using v0.1.0? Run the installer again. It keeps the earlier files and points the rustup link at the new build. Run `rustc +scint-0.1.0 -vV` and confirm that `commit-hash` starts with `8202312f`.
+### Run your own code
+
+Check `rustc +scint-0.1.0 -vV`. The commit hash starts with `8202312f` on Linux and `2f211a9a` on Apple Silicon.
 
 From a project directory, give Scint its own target directory so its artifacts stay separate from stock Cargo. Run your test suite first, then try a release build.
 
@@ -66,6 +80,16 @@ CARGO_TARGET_DIR=target/scint-0.1.0 cargo +scint-0.1.0 build --release
 Omit `+scint-0.1.0` to return to your usual toolchain. Keep stock Rust for production while you compare results.
 
 ## Benchmarks
+
+### Apple Silicon preview
+
+Across hexyl, ripgrep and Just on an Apple M1 (Virtual) runner, clean release builds ran **4.03× as fast** as stock Rust 1.100.0. Dev builds ran **1.66× as fast** and clean checks ran **1.47× as fast**.
+
+The three executables used **55.0% more disk space**. Across nine tasks they took **11.8% more time** to run. All 432 timed launches matched stock on standard output and standard error.
+
+[Mac timings and test results](benchmarks/apple-silicon) · [Interactive Mac charts](https://tryscint.dev/#apple-silicon)
+
+### Linux and WSL 2
 
 We timed whole Cargo commands from launch to exit, including the rustup proxy, on Debian 13 Linux VMs with eight AMD EPYC vCPUs. Every run used `--frozen -j8`, local downloaded sources, and each project's own build profiles. Measured release runs started after one warmup with fresh targets and empty build caches. Each row reports the geometric mean of per-project medians across all six orders of stock Rust and the 30 and 31 December builds of Scint, giving small and large crates equal weight.
 
@@ -92,6 +116,8 @@ Want to measure your own project? [Find out what’s taking time in Cargo](https
 
 ## How it works
 
+The diagram shows the Linux build. On a Mac, Scint generates ARM64 objects and calls Apple’s linker.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/architecture-dark.svg">
   <img alt="Cargo plans the build. rustc checks and lowers changed code. Scint emits x86-64 code. Wild links it with fresh dependencies." src=".github/assets/architecture-light.svg" width="100%">
@@ -99,19 +125,19 @@ Want to measure your own project? [Find out what’s taking time in Cargo](https
 
 Cargo plans the build, skips fresh dependencies, and shares saved dependency metadata between `build` and `check`. When few crates are ready to compile, Cargo lends idle cores to rustc.
 
-Inside rustc, Scint cuts repeated work during method lookup and type resolution. Clean `cargo check` ran **1.56× as fast** as stock Rust even though rustc skips machine code generation for the checked crate.
+Inside rustc, Scint cuts repeated work during method lookup and type resolution. On Linux, a clean `cargo check` ran **1.56× as fast** as stock Rust even though rustc skips machine code generation for the checked crate.
 
-For dev and release builds, the [Scint backend](codegen) lowers Rust MIR to x86-64 ELF objects through its own optimizer. It optimizes parts of a large crate in parallel, writes DWARF debug information, and emits `-Cinstrument-coverage` maps directly. The installed compiler runs without LLVM.
+For dev and release builds, the [Scint backend](codegen) lowers Rust MIR through its own optimizer and emits x86-64 ELF on Linux or ARM64 Mach-O on Apple Silicon. It optimizes parts of a large crate in parallel, writes DWARF debug information, and emits `-Cinstrument-coverage` maps directly. The installed compiler runs without LLVM.
 
-A patched [Wild](https://github.com/wild-linker/wild) linker joins the compiled objects and fresh dependency libraries into the final executable.
+On Linux, a patched [Wild](https://github.com/wild-linker/wild) linker joins the compiled objects and fresh dependency libraries into the final executable.
 
 ## Tradeoffs and limits
 
-The v0.1.0 download runs on x86-64 Linux with glibc, including WSL 2. There’s no native macOS or Windows package. The native backend rejects unsupported target features, sanitizers and LLVM bitcode requests, including `-Clinker-plugin-lto` on executables.
+Scint supports x86-64 Linux with glibc, WSL 2 and Apple Silicon. Intel Macs and native Windows builds are outside this preview. Some crates use assembly the Mac backend can’t translate yet. The native backend rejects unsupported target features, sanitizers and LLVM bitcode requests, including `-Clinker-plugin-lto` on executables.
 
-Across seven projects, the release executables from Scint were **18.0% larger** on average, ranging from +0.1% for Tokei to +40.7% for hyperfine. Keep stock Rust for production builds.
+Across seven Linux projects, the release executables from Scint were **18.0% larger** on average, ranging from +0.1% for Tokei to +40.7% for hyperfine. Keep stock Rust for production builds.
 
-We measured Cargo and its child processes together by proportional set size. Across nine projects, Scint used **3.4% less peak RAM** than stock Rust on average. Its largest individual process used **15.9% more**. The compiler keeps transparent huge pages enabled and bypasses mimalloc arenas for allocations larger than 2 MiB.
+On Linux we measured Cargo and its child processes together by proportional set size. Across nine projects, Scint used **3.4% less peak RAM** than stock Rust on average. Its largest individual process used **15.9% more**. The compiler keeps transparent huge pages enabled and bypasses mimalloc arenas for allocations larger than 2 MiB.
 
 Setting `MIMALLOC_ALLOW_THP=0` brought peak RAM to **15.1% below stock**. Builds took **7.2% longer** than default Scint and produced identical machine code in all seven executables. See [whole-build memory](benchmarks/2026-12-31#whole-build-memory) for per-project peaks.
 
@@ -124,12 +150,12 @@ A wrong answer matters more than a slow build. If a build fails or behaves diffe
 rustup toolchain uninstall scint-0.1.0
 ```
 
-Rustup removes only the toolchain link. The extracted files remain in `${XDG_DATA_HOME:-$HOME/.local/share}/scint/0.1.0-x86_64-unknown-linux-gnu-8202312f`, and the installer keeps earlier versions in their own directories. Delete those directories and your project's `target/scint-0.1.0` when you are finished.
+Rustup removes only the toolchain link. Scint keeps extracted files under `${XDG_DATA_HOME:-$HOME/.local/share}/scint/`, in a directory for each build. Once you’ve checked which versions you still use, you can remove the others and your project’s `target/scint-0.1.0`.
 
 </details>
 
 ## Build from source
 
-Start with the [Linux compiler guide](codegen/README.md#standalone-linux-compiler). The [source preparation script](toolchain/dist-opt/prepare-sources.sh) applies [the patches](toolchain/patches/v1) to pinned revisions of Rust, Cargo, and Wild. Bootstrapping and profile training use stock Rust 1.100.0 and LLVM tools.
+Follow the [Apple Silicon](codegen/README.md#standalone-apple-silicon-compiler) or [Linux](codegen/README.md#standalone-linux-compiler) build instructions. The [source preparation script](toolchain/dist-opt/prepare-sources.sh) applies [the patches](toolchain/patches/v1) to pinned revisions of Rust, Cargo, and Wild. Bootstrapping and profile training use stock Rust 1.100.0 and LLVM tools.
 
 [Website source](website) · [Apache 2.0 license](LICENSE) · [Credits and upstream licenses](NOTICE)

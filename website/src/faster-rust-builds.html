@@ -16,7 +16,7 @@ CARGO_TARGET_DIR="$stock" cargo build --release --locked --timings</pre>
   <p>If you can use nightly Rust and want to experiment with dev builds, <a href="https://github.com/rust-lang/rustc_codegen_cranelift">Cranelift</a> lets you change rustc’s code generator for the dev profile. That leaves your release build alone. If you want to try a complete toolchain for both dev and release builds, Scint also changes how Cargo schedules work and reuses artifacts. We haven’t timed these two backends against each other.</p>
   <p>In our ripgrep test, a dev build after a one-line edit went from {{editStock}} ms with stock Rust to {{editScint}} ms with {{measured}}. That includes linking. The v0.1.0 installer now gives you this build.</p>
   <h2>What if I have to compile from scratch?</h2>
-  <p>On x86-64 Linux with glibc, <a href="/#get-started">install the Scint preview</a> and run the same build in another empty directory. Scint uses rustc with a different code generator and linker. It runs alongside your usual rustup toolchain.</p>
+  <p>On Apple Silicon or x86-64 Linux with glibc, <a href="/#get-started">install the Scint preview</a> and run the same build in another empty directory. Scint uses rustc with its own code generator. On Linux it also switches the linker to Wild. It runs alongside your usual rustup toolchain.</p>
   <pre>scint=$(mktemp -d)
 CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 build --release --locked --timings
 CARGO_TARGET_DIR="$scint" cargo +scint-0.1.0 test --locked</pre>

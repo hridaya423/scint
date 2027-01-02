@@ -1,6 +1,6 @@
 import { publishSearch } from "./search.mjs"
 import { results } from './benchmarks/results.mjs'
-import {linux, measured, raw, report} from './benchmarks/data.mjs'
+import {linux, mac, measured, raw, report} from './benchmarks/data.mjs'
 import { build } from 'esbuild'
 import { readFileSync as read, writeFileSync, mkdirSync, copyFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -22,7 +22,7 @@ for (let i = 0; i<395; i++) {
 }
 execFileSync(process.execPath,['art/planet.mjs'])
 const {commands,rounds} = linux
-if (![linux.revision,linux.compiler].every(hash=>/^[0-9a-f]{40}$/.test(hash)))
+if (![linux.revision,linux.compiler,mac.revision,mac.compiler].every(hash=>/^[0-9a-f]{40}$/.test(hash)))
   throw new Error('Missing or invalid compiler or source hash')
 const ms = value => value.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1})
 function median(samples, count=rounds){
@@ -40,7 +40,7 @@ function task(id,project,name,description){
 }
 const check=task('check-after-build','ripgrep','Check after a build','Run cargo check on ripgrep right after compiling it.')
 const repeat=task('repeat-check','ripgrep','Repeat check','Check ripgrep again with no edits.')
-const release=task('release','just','Cold builds','Building “just” from scratch gave us our biggest speedup.')
+const release=task('release','just','Cold builds','Building “just” from scratch on Linux gave us our biggest speedup.')
 const tasks=[release,task('edit-dev','ripgrep','Rebuild after an edit','Change one line of code in ripgrep and build it again.'),check,repeat]
 const buttons=tasks.map(({name},i)=>
   `<button type="button" role="radio" aria-checked="${i===0}" tabindex="${i?-1:0}" data-task="${i}"><span>${name}</span><span>${['Cold build','Rebuild','Check','Recheck'][i]}</span></button>`
@@ -61,6 +61,7 @@ const source = text('src/flight.html')
   .replace('{{starsScript}}',()=>text('src/stars.js'))
   .replace('{{benchmarks}}',()=>race)
   .replace('{{releaseHash}}',linux.compiler.slice(0,8))
+  .replace('{{macHash}}',mac.compiler.slice(0,8))
   .replace('{{stars}}',`<svg viewBox="0 0 1600 980" preserveAspectRatio="xMidYMid slice" class="stars" fill="#bbd6ff" aria-hidden="true">${stars.join('')}</svg>`)
 const mark=source.match(/<svg id="scint-mark"[^]*?<\/svg>/)[0]
 const hare=mark.match(/<path [^>]+\/>/)[0]

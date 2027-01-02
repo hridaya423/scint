@@ -6,7 +6,15 @@ const groups = [...menu.querySelectorAll('[role=tabpanel]')]
 const choices = [...menu.querySelectorAll('[value]')]
 const panels = document.querySelectorAll('.result-panel')
 
+const platforms = document.querySelector('#results .platforms')
+const hostButtons = [...platforms.querySelectorAll('button')]
+const lastResult = new Map()
 function showResult() {
+  const current = groups.indexOf(choices[select.selectedIndex].parentNode)
+  const host = tabs[current].dataset.platform
+  lastResult.set(host, select.value)
+  for (const button of hostButtons) button.setAttribute('aria-pressed', button.dataset.platform === host)
+  for (const tab of tabs) tab.hidden = tab.dataset.platform !== host
   for (const panel of panels) panel.hidden = panel.id !== select.value
   for (const choice of choices) choice.setAttribute('aria-pressed', choice.value === select.value)
   trigger.querySelector('.selection').textContent = select.selectedOptions[0].textContent
@@ -34,9 +42,22 @@ function place() {
   menu.style.width = width + 'px'
   menu.style.top = above ? 'auto' : bottom + 7 + 'px'
   menu.style.bottom = above ? h - top + 7 + 'px' : 'auto'
-  menu.style.maxHeight = Math.max(0, (above ? top : h - bottom) - 19) + 'px'
+  menu.style.maxHeight = Math.max(0, Math.min(300, (above ? top : h - bottom) - 19)) + 'px'
 }
 
+function platform(host) {
+  const name = hostButtons.find(b => b.dataset.platform === host).dataset.group
+  const index = [...select.children].findIndex(g => g.label === name)
+  select.value = lastResult.get(host) ?? groups[index].firstElementChild.value
+  showResult()
+}
+function linkedPlatform() {
+  if (location.hash === '#apple-silicon') platform('mac')
+}
+platforms.hidden = false
+for (const button of hostButtons) button.addEventListener('click', () => platform(button.dataset.platform))
+window.addEventListener('hashchange', linkedPlatform)
+linkedPlatform()
 select.addEventListener('change', showResult)
 window.addEventListener('pageshow', showResult)
 showResult()
@@ -86,19 +107,21 @@ if ('showPopover' in menu) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
     const {key, target} = event
     const i = tabs.findIndex(tab => tab.tabIndex === 0)
+    const available = tabs.filter(tab => !tab.hidden)
     const row = [...groups[i].children]
     if (key === 'ArrowRight' || key === 'ArrowLeft') {
-      const next = (i + (key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
-      category(next)
-      tabs[next].focus()
+      const at = available.indexOf(tabs[i])
+      const next = available[(at + (key === 'ArrowRight' ? 1 : -1) + available.length) % available.length]
+      category(tabs.indexOf(next))
+      next.focus()
     } else if (key === 'ArrowDown' || key === 'ArrowUp') {
       const next = row.indexOf(target) + (key === 'ArrowDown' ? 1 : -1)
       if (next < 0) tabs[i].focus()
       else row[next % row.length].focus()
     } else if (key === 'Home' || key === 'End') {
-      const list = tabs.includes(target) ? tabs : row
+      const list = tabs.includes(target) ? available : row
       const last = key === 'Home' ? 0 : list.length - 1
-      if (list === tabs) category(last)
+      if (list === available) category(tabs.indexOf(list[last]))
       list[last].focus()
     } else if (key.length === 1 && key !== ' ') {
       const char = key.toLowerCase()
@@ -107,8 +130,9 @@ if ('showPopover' in menu) {
       const start = choices.indexOf(target) + (search.length === 1 ? 1 : 0)
       for (let n = 0; n < choices.length; n++) {
         const item = choices.at((start + n) % choices.length)
-        if (item.textContent.toLowerCase().startsWith(search)) {
-          category(groups.indexOf(item.parentNode))
+        const group = groups.indexOf(item.parentNode)
+        if (!tabs[group].hidden && item.textContent.toLowerCase().startsWith(search)) {
+          category(group)
           item.focus()
           break
         }
